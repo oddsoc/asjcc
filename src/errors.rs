@@ -108,6 +108,10 @@ pub enum TokenisingError {
     InvalidIntegerLiteral,
     InvalidIdentifier(String),
     UnterminatedBlockComment,
+    UnterminatedString,
+    UnterminatedCharLiteral,
+    NewlineInStringLiteral,
+    NewlineInCharLiteral,
     InvalidCharLiteral,
 }
 
@@ -163,6 +167,9 @@ pub enum TypeCheckingError {
     FunctionArray,
     EmptyInitialiserList,
     IncompatibleElementInArrayInitialiser,
+    InvalidArrayInitialiser,
+    CompoundInitialiserForScalar,
+    StringInitialiserTooLong,
 }
 
 #[derive(Debug, Clone)]
@@ -232,6 +239,18 @@ impl TokenisingError {
             }
             TokenisingError::UnterminatedBlockComment => {
                 "unterminated block comment".to_string()
+            }
+            TokenisingError::UnterminatedString => {
+                "unterminated string literal".to_string()
+            }
+            TokenisingError::UnterminatedCharLiteral => {
+                "unterminated character literal".to_string()
+            }
+            TokenisingError::NewlineInStringLiteral => {
+                "newline in string literal".to_string()
+            }
+            TokenisingError::NewlineInCharLiteral => {
+                "newline in character literal".to_string()
             }
             TokenisingError::InvalidCharLiteral => {
                 "invalid character literal".to_string()
@@ -380,6 +399,18 @@ impl TypeCheckingError {
             }
             TypeCheckingError::IncompatibleElementInArrayInitialiser => {
                 "incompatible element in array initialiser".to_string()
+            }
+            TypeCheckingError::InvalidArrayInitialiser => {
+                "an array must be initialised with an initialiser list, or a \
+                 string literal if it is an array of characters"
+                    .to_string()
+            }
+            TypeCheckingError::CompoundInitialiserForScalar => {
+                "cannot initialise a scalar with an initialiser list"
+                    .to_string()
+            }
+            TypeCheckingError::StringInitialiserTooLong => {
+                "string literal is too long for array".to_string()
             }
         }
     }

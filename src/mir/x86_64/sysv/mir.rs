@@ -31,7 +31,9 @@ use crate::mir::abi::Abi;
 use crate::walk::Pass;
 use crate::walk::mir::MirVisitor;
 
-use crate::types::{TypeRef, alignment_of, is_double_type, is_signed, size_of};
+use crate::types::{
+    TypeRef, alignment_of, is_array_type, is_double_type, is_signed, size_of,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct MirId(pub usize);
@@ -257,6 +259,7 @@ pub enum Op {
     Movsd(MirId, MirId),
     MovAbs(MirId, MirId, usize),
     Movsx(MirId, MirId, usize),
+    Movzx(MirId, MirId, usize),
     Cvttsd2si(MirId, MirId, usize),
     Cvtsi2sd(MirId, MirId, usize),
     Not(MirId, usize),
@@ -313,6 +316,11 @@ pub enum Object {
         value: u64,
     },
     InitDouble(f64),
+    InitString {
+        size: usize,
+        value: Vec<u8>,
+    },
+    InitSym(String),
 }
 
 #[derive(Debug, PartialEq, Clone)]
@@ -514,18 +522,28 @@ impl MirGenerator {
     }
 
     fn not(&mut self, lhs: TacId, dst: TacId) -> MirId {
+        let double = self.is_double(lhs);
         let v0 = self.expr(lhs);
         let v1 = self.expr(dst);
-        let v2 =
-            self.alloc(Mir::Operand(Operand::Imm(0), self.operand_size(v0)));
-        let v3 = self.cmp(v2, v0);
-        self.emit(v3);
-        let v4 = self.mov(v2, v1);
-        self.emit(v4);
-        self.alloc(Mir::Op(Op::Setcc {
-            cond: CondCode::Eq,
-            dst: v1,
-        }))
+
+        let v2 = if double {
+            let xmm1 =
+                self.alloc(Mir::Operand(Operand::Reg(Register::Xmm1), 8));
+            let v3 = self.alloc(Mir::Op(Op::Xorpd(xmm1, xmm1)));
+            self.emit(v3);
+            self.comisd(v0, xmm1)
+        } else {
+            let zero = self
+                .alloc(Mir::Operand(Operand::Imm(0), self.operand_size(v0)));
+            self.cmp(zero, v0)
+        };
+        self.emit(v2);
+
+        let v4 =
+            self.alloc(Mir::Operand(Operand::Imm(0), self.operand_size(v1)));
+        let v5 = self.mov(v4, v1);
+        self.emit(v5);
+        self.check_cond(CondCode::Eq, double, v1)
     }
 
     fn integer(&mut self, ty: &TypeRef, value: u64) -> MirId {
@@ -1513,9 +1531,7 @@ impl MirGenerator {
                         self.alloc(Mir::Op(Op::Movsx(v0, v2, dst_size)))
                     };
                     self.emit(v3);
-                    let r11 = self
-                        .alloc(Mir::Operand(Operand::Reg(Register::R11), 8));
-                    self.mov(r11, v1)
+                    self.mov(v2, v1)
                 } else {
                     self.mov(v0, v1)
                 }
@@ -1530,7 +1546,14 @@ impl MirGenerator {
                 self.double_to_ulong(ty, *src, *dst)
             }
             Tac::Op(tac::Op::IntToDouble { src, dst }) => {
-                let signed = matches!(&self.tac_arena[*src], Tac::Operand(tac::Operand::Pseudo(ty, _)) if is_signed(ty));
+                let signed = match &self.tac_arena[*src] {
+                    Tac::Operand(
+                        tac::Operand::Pseudo(ty, _)
+                        | tac::Operand::Sym(ty, _)
+                        | tac::Operand::Integer { ty, .. },
+                    ) => is_signed(ty),
+                    _ => false,
+                };
                 self.int_to_double(signed, *src, *dst)
             }
             Tac::Op(tac::Op::Jump(label)) => self.jump(*label),
@@ -1657,7 +1680,7 @@ impl MirGenerator {
     }
 
     fn static_init(&mut self, init: TacId) -> Option<MirId> {
-        if let Tac::Object(tac::Object::StaticInit(_ty, expr)) =
+        if let Tac::Object(tac::Object::StaticInit(ty, expr)) =
             &self.tac_arena[init]
         {
             match &self.tac_arena[*expr] {
@@ -1669,6 +1692,16 @@ impl MirGenerator {
                 }
                 Tac::Operand(tac::Operand::Double(value)) => {
                     Some(self.alloc(Mir::Object(Object::InitDouble(*value))))
+                }
+                Tac::Operand(tac::Operand::Str(value)) => {
+                    Some(self.alloc(Mir::Object(Object::InitString {
+                        size: size_of(ty),
+                        value: value.clone(),
+                    })))
+                }
+                Tac::Operand(tac::Operand::Sym(_, name)) => {
+                    let name = name.clone();
+                    Some(self.alloc(Mir::Object(Object::InitSym(name))))
                 }
                 _ => None,
             }
@@ -1690,6 +1723,13 @@ impl MirGenerator {
                 (std::mem::take(list), *align)
             }
             _ => return,
+        };
+
+        let stack_align = self.abi.stack_alignment();
+        let alignment = if is_array_type(ty) && size_of(ty) >= stack_align {
+            stack_align
+        } else {
+            alignment
         };
 
         let mut inits: Vec<MirId> = Vec::new();
@@ -1801,11 +1841,11 @@ impl Fixup {
     ) {
         let arena = &mut stage.mir.arena;
         let dst_is_mem = is_memory(&arena[dst.0]);
-        let src_is_large_imm = is_large_immediate(&arena[src.0]);
+        let src_is_imm = is_immediate(&arena[src.0]);
         let src_size = operand_size(arena, src);
         let dst_size = size;
 
-        let v0 = if src_is_large_imm && src_size > dst_size {
+        let v0 = if src_is_imm && src_size > dst_size {
             match &arena[src.0] {
                 Mir::Operand(Operand::Imm(val), _) => {
                     let mask = if dst_size >= 8 {
@@ -1856,15 +1896,15 @@ impl Fixup {
                     arena,
                     Mir::Operand(Operand::Reg(Register::R11), 4),
                 );
-                result.push(alloc_mir(
-                    arena,
-                    Mir::Op(Op::Mov(v1, r11d, v1_size)),
-                ));
+                let op = if v1_size < 4 {
+                    Op::Movzx(v1, r11d, 4)
+                } else {
+                    Op::Mov(v1, r11d, v1_size)
+                };
+                result.push(alloc_mir(arena, Mir::Op(op)));
             }
 
-            let r11 =
-                alloc_mir(arena, Mir::Operand(Operand::Reg(Register::R11), 8));
-            result.push(alloc_mir(arena, Mir::Op(Op::Mov(r11, dst, dst_size))));
+            result.push(alloc_mir(arena, Mir::Op(Op::Mov(v2, dst, dst_size))));
         } else {
             result.push(alloc_mir(arena, Mir::Op(Op::Mov(v1, dst, dst_size))));
         }

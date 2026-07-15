@@ -226,6 +226,7 @@ pub enum Op {
 pub enum Operand {
     Integer { ty: TypeRef, value: u64 },
     Double(f64),
+    Str(Vec<u8>),
     Pseudo(TypeRef, String),
     PlainOperand(TacId),
     DereferencedPtr(TacId),
@@ -297,6 +298,7 @@ pub struct TacGenerator {
     tmp_idx: usize,
     label_map: HashMap<String, usize>,
     fp_consts: HashMap<Fp64Bits, usize>,
+    str_consts: HashMap<Vec<u8>, usize>,
     pub arena: Vec<Tac>,
     tac_code: Vec<TacId>,
     symtab: Option<SymTab>,
@@ -311,6 +313,7 @@ impl AirGenerator for TacGenerator {
             tmp_idx: 0,
             label_map: HashMap::new(),
             fp_consts: HashMap::new(),
+            str_consts: HashMap::new(),
             arena: Vec::new(),
             tac_code: Vec::new(),
             symtab: None,
@@ -370,6 +373,21 @@ impl TacGenerator {
 
         let name = format!(".L{idx}");
         self.alloc(Tac::Operand(Operand::Sym(double_type(), name)))
+    }
+
+    fn const_string(&mut self, bytes: &[u8]) -> TacId {
+        let idx = if let Some(idx) = self.str_consts.get(bytes) {
+            *idx
+        } else {
+            let idx = self.incr_label_idx();
+            self.str_consts.insert(bytes.to_vec(), idx);
+            idx
+        };
+
+        self.alloc(Tac::Operand(Operand::Sym(
+            array_type(&char_type(), bytes.len() + 1),
+            format!(".L{idx}"),
+        )))
     }
 
     fn named_label(&mut self, name: &str) -> TacId {
@@ -520,7 +538,7 @@ impl TacGenerator {
         incr: bool,
     ) -> TacId {
         let loc = self.expr(arena, lhs);
-        let val = self.expr_and_convert(arena, lhs);
+        let val = self.convert(loc, ty);
 
         let old_val = self.tmp_var(ty.clone());
         let copy = self.alloc(Tac::Op(Op::Copy {
@@ -1639,6 +1657,16 @@ impl TacGenerator {
             return src;
         }
 
+        // There are no conversions between double and the character types, go
+        // via int instead.
+        if (is_char_type(from_ty) && is_double_type(to_ty))
+            || (is_double_type(from_ty) && is_char_type(to_ty))
+        {
+            let int_ty = int_type(true);
+            let as_int = self.cast(from_ty, &int_ty, lhs);
+            return self.cast(&int_ty, to_ty, &as_int);
+        }
+
         let name = format!(".tmp.{}", self.tmp_idx);
         self.tmp_idx += 1;
         let dst =
@@ -1862,6 +1890,21 @@ impl TacGenerator {
         let ty = type_of(arena, expr_id);
         let result: TacId;
         match &node.kind {
+            AstKind::ConstChar(val) => {
+                result = self.alloc(Tac::Operand(Operand::Integer {
+                    ty: type_of(arena, expr_id),
+                    value: *val as u64,
+                }));
+            }
+            AstKind::ConstUnsignedChar(val) => {
+                result = self.alloc(Tac::Operand(Operand::Integer {
+                    ty: type_of(arena, expr_id),
+                    value: *val as u64,
+                }));
+            }
+            AstKind::ConstString(bytes) => {
+                result = self.const_string(bytes);
+            }
             AstKind::ConstInt(val) => {
                 result = self.alloc(Tac::Operand(Operand::Integer {
                     ty: type_of(arena, expr_id),
@@ -2369,6 +2412,59 @@ impl TacGenerator {
         self.emit(jump);
     }
 
+    fn array_string_init<'a>(
+        arena: &'a AstArena,
+        init: AstId,
+    ) -> Option<&'a [u8]> {
+        if let AstKind::Initialiser {
+            value: Some(expr), ..
+        } = &arena[init].kind
+            && let AstKind::ConstString(bytes) = &arena[*expr].kind
+        {
+            Some(bytes)
+        } else {
+            None
+        }
+    }
+
+    fn copy_string(
+        &mut self,
+        bytes: &[u8],
+        dst: TacId,
+        offset: usize,
+        size: usize,
+    ) {
+        let mut pos = 0;
+
+        while pos < size {
+            let ty = match size - pos {
+                8.. => long_type(false),
+                4..8 => int_type(false),
+                _ => unsigned_char_type(),
+            };
+            let width = size_of(&ty);
+
+            let mut chunk = [0u8; 8];
+            for (i, b) in bytes.iter().skip(pos).take(width).enumerate() {
+                chunk[i] = *b;
+            }
+
+            let src = self.alloc(Tac::Operand(Operand::Integer {
+                ty: ty.clone(),
+                value: u64::from_le_bytes(chunk),
+            }));
+            let copy = self.alloc(Tac::Op(Op::CopyToOffset {
+                ty,
+                src,
+                dst,
+                off: offset + pos,
+            }));
+            self.emit(copy);
+
+            pos += width;
+        }
+    }
+
     fn compound_elem(
         &mut self,
         arena: &AstArena,
@@ -2415,6 +2511,10 @@ impl TacGenerator {
                 self.emit(op);
                 *offset += scalar_size;
             }
+        } else if let Some(bytes) = Self::array_string_init(arena, init_ref) {
+            let size = size_of(&arena[init_ref].ty);
+            self.copy_string(bytes, *dst, *offset, size);
+            *offset += size;
         } else {
             let elem_ty = arena[init_ref].ty.clone();
             let elem_size = size_of(&elem_ty);
@@ -2498,6 +2598,15 @@ impl TacGenerator {
                             offset += elem_size;
                         }
                     }
+                } else if let Some(bytes) =
+                    Self::array_string_init(arena, init_ref)
+                {
+                    let name = Self::pseudo_name(self.scopes(), s);
+                    let array = self.alloc(Tac::Operand(Operand::Pseudo(
+                        node.ty.clone(),
+                        name,
+                    )));
+                    self.copy_string(bytes, array, 0, size_of(&node.ty));
                 } else {
                     let name = {
                         let symtab = self.scopes();
@@ -2644,11 +2753,10 @@ impl TacGenerator {
                     ));
 
                     let init_list: Vec<TacId> = vec![scalar_init];
-                    let scalar_ty = innermost_base_type(&ty);
 
                     let list = self.alloc(Tac::Object(Object::StaticInitList(
                         init_list,
-                        size_of(&scalar_ty),
+                        alignment_of(&ty),
                     )));
                     let data = self.alloc(Tac::Object(Object::Data(
                         ty,
@@ -2693,6 +2801,33 @@ impl TacGenerator {
             .collect()
     }
 
+    fn emit_str_consts(&mut self) -> Vec<TacId> {
+        let mut str_consts: Vec<_> =
+            std::mem::take(&mut self.str_consts).into_iter().collect();
+        str_consts.sort_by_key(|(_, idx)| *idx);
+
+        str_consts
+            .into_iter()
+            .map(|(bytes, idx)| {
+                let ty = array_type(&char_type(), bytes.len() + 1);
+                let value = self.alloc(Tac::Operand(Operand::Str(bytes)));
+                let init = self
+                    .alloc(Tac::Object(Object::StaticInit(ty.clone(), value)));
+                let list = self.alloc(Tac::Object(Object::StaticInitList(
+                    vec![init],
+                    alignment_of(&ty),
+                )));
+                self.alloc(Tac::Object(Object::Data(
+                    ty,
+                    format!(".L{idx}"),
+                    false,
+                    true,
+                    list,
+                )))
+            })
+            .collect()
+    }
+
     fn symbols(
         &mut self,
         arena: &AstArena,
@@ -2713,6 +2848,7 @@ impl TacGenerator {
         }
 
         code.extend(self.emit_fp_consts());
+        code.extend(self.emit_str_consts());
 
         code
     }
@@ -2785,7 +2921,7 @@ impl TacGenerator {
 
                 return self.alloc(Tac::Object(Object::StaticInitList(
                     list,
-                    scalar_size,
+                    alignment_of(ty),
                 )));
             }
             AstKind::Initialiser {
@@ -2797,16 +2933,58 @@ impl TacGenerator {
             AstKind::Cast { expr, .. } => {
                 return self.static_init(arena, ty, *expr);
             }
+            AstKind::ConstString(bytes) => {
+                let string =
+                    self.alloc(Tac::Operand(Operand::Str(bytes.clone())));
+                init_list.push(self.alloc(Tac::Object(Object::StaticInit(
+                    ty.clone(),
+                    string,
+                ))));
+                return self.alloc(Tac::Object(Object::StaticInitList(
+                    init_list,
+                    alignment_of(ty),
+                )));
+            }
+            AstKind::AddrOf { expr } => {
+                let AstKind::ConstString(bytes) = &arena[*expr].kind else {
+                    unreachable!()
+                };
+                let sym = self.const_string(bytes);
+                init_list.push(
+                    self.alloc(Tac::Object(Object::StaticInit(
+                        ty.clone(),
+                        sym,
+                    ))),
+                );
+                return self.alloc(Tac::Object(Object::StaticInitList(
+                    init_list,
+                    alignment_of(ty),
+                )));
+            }
+            AstKind::ConstChar(v) => {
+                if is_double_type(ty) {
+                    value = (*v as f64).to_bits();
+                } else {
+                    value = *v as u64;
+                }
+            }
+            AstKind::ConstUnsignedChar(v) => {
+                if is_double_type(ty) {
+                    value = (*v as f64).to_bits();
+                } else {
+                    value = *v as u64;
+                }
+            }
             AstKind::ConstInt(v) => {
                 if is_double_type(ty) {
-                    value = ((*v as u64) as f64).to_bits();
+                    value = (*v as f64).to_bits();
                 } else {
                     value = *v as u64;
                 }
             }
             AstKind::ConstLong(v) => {
                 if is_double_type(ty) {
-                    value = ((*v as u64) as f64).to_bits();
+                    value = (*v as f64).to_bits();
                 } else {
                     value = *v as u64;
                 }
@@ -2858,6 +3036,9 @@ impl TacGenerator {
 
         init_list.push(scalar_init);
 
-        self.alloc(Tac::Object(Object::StaticInitList(init_list, size_of(ty))))
+        self.alloc(Tac::Object(Object::StaticInitList(
+            init_list,
+            alignment_of(ty),
+        )))
     }
 }

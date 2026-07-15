@@ -32,6 +32,12 @@ impl Abi for SysvAbi {
     fn pointer_alignment(&self) -> usize {
         8
     }
+    fn char_size(&self) -> usize {
+        1
+    }
+    fn char_alignment(&self) -> usize {
+        1
+    }
     fn int_size(&self) -> usize {
         4
     }

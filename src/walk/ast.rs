@@ -44,12 +44,16 @@ impl Tree for AstStage<'_> {
             AstKind::CompoundInitialiser(initialiser) => {
                 initialiser.initialisers.get(index).copied()
             }
-            AstKind::ConstInt(_)
+            AstKind::ConstChar(_)
+            | AstKind::ConstUnsignedChar(_)
+            | AstKind::ConstInt(_)
             | AstKind::ConstUnsignedInt(_)
             | AstKind::ConstLong(_)
             | AstKind::ConstUnsignedLong(_)
             | AstKind::ConstDouble(_)
+            | AstKind::ConstString(_)
             | AstKind::Void
+            | AstKind::Char
             | AstKind::Int
             | AstKind::Double
             | AstKind::Identifier { .. }
@@ -222,6 +226,10 @@ pub trait AstVisitor {
             AstKind::CompoundInitialiser(_) => {
                 self.visit_compound_initialiser(stage, id)
             }
+            AstKind::ConstChar(_) => self.visit_const_char(stage, id),
+            AstKind::ConstUnsignedChar(_) => {
+                self.visit_const_unsigned_char(stage, id)
+            }
             AstKind::ConstInt(_) => self.visit_const_int(stage, id),
             AstKind::ConstUnsignedInt(_) => {
                 self.visit_const_unsigned_int(stage, id)
@@ -231,7 +239,9 @@ pub trait AstVisitor {
                 self.visit_const_unsigned_long(stage, id)
             }
             AstKind::ConstDouble(_) => self.visit_const_double(stage, id),
+            AstKind::ConstString(_) => self.visit_const_string(stage, id),
             AstKind::Void => self.visit_void(stage, id),
+            AstKind::Char => self.visit_char(stage, id),
             AstKind::Int => self.visit_int(stage, id),
             AstKind::Double => self.visit_double(stage, id),
             AstKind::Pointer { .. } => self.visit_pointer(stage, id),
@@ -309,6 +319,22 @@ pub trait AstVisitor {
         Ok(())
     }
 
+    fn visit_const_char(
+        &mut self,
+        _stage: &mut AstStage<'_>,
+        _id: AstId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn visit_const_unsigned_char(
+        &mut self,
+        _stage: &mut AstStage<'_>,
+        _id: AstId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
     fn visit_const_int(
         &mut self,
         _stage: &mut AstStage<'_>,
@@ -349,7 +375,23 @@ pub trait AstVisitor {
         Ok(())
     }
 
+    fn visit_const_string(
+        &mut self,
+        _stage: &mut AstStage<'_>,
+        _id: AstId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
     fn visit_void(
+        &mut self,
+        _stage: &mut AstStage<'_>,
+        _id: AstId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn visit_char(
         &mut self,
         _stage: &mut AstStage<'_>,
         _id: AstId,

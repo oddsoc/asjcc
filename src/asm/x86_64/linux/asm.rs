@@ -65,6 +65,9 @@ fn is_init_zero(arena: &MirArena, init: MirId) -> bool {
     match &arena[init] {
         Mir::Object(Object::InitInteger { value, .. }) => *value == 0,
         Mir::Object(Object::InitDouble(v)) => v.to_bits() == 0,
+        Mir::Object(Object::InitString { value, .. }) => {
+            value.iter().all(|b| *b == 0)
+        }
         _ => false,
     }
 }
@@ -178,7 +181,12 @@ impl<'a> AsmMir<'a> {
                 fmt_binary_size(f, arena, "mov", *size, *src, *dst)
             }
             Op::Movsd(src, dst) => fmt_binary(f, arena, "movsd", *src, *dst),
-            Op::Movsx(src, dst, size) => fmt_movsx(f, arena, *src, *dst, *size),
+            Op::Movsx(src, dst, size) => {
+                fmt_extend(f, arena, "movs", *src, *dst, *size)
+            }
+            Op::Movzx(src, dst, size) => {
+                fmt_extend(f, arena, "movz", *src, *dst, *size)
+            }
             Op::MovAbs(src, dst, size) => {
                 fmt_binary_size(f, arena, "movabs", *size, *src, *dst)
             }
@@ -367,9 +375,10 @@ fn fmt_unary_size(
     )
 }
 
-fn fmt_movsx(
+fn fmt_extend(
     f: &mut std::fmt::Formatter<'_>,
     arena: &MirArena,
+    mnemonic: &str,
     src: MirId,
     dst: MirId,
     dst_size: usize,
@@ -384,13 +393,29 @@ fn fmt_movsx(
     fmt_inst(
         f,
         format_args!(
-            "\tmovs{}{}\t{}, {}",
+            "\t{}{}{}\t{}, {}",
+            mnemonic,
             src_suffix,
             SizeSuffix(dst_size),
             AsmMir { arena, id: src },
             AsmMir { arena, id: dst }
         ),
     )
+}
+
+fn escape_ascii(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    for &b in bytes {
+        match b {
+            b'"' | b'\\' => {
+                out.push('\\');
+                out.push(b as char);
+            }
+            0x20..=0x7E => out.push(b as char),
+            _ => write!(out, "\\{:03o}", b).unwrap(),
+        }
+    }
+    out
 }
 
 fn fmt_init_value(
@@ -420,6 +445,17 @@ fn fmt_init_value(
                 _ => unreachable!(),
             }
             *size
+        }
+        Mir::Object(Object::InitString { size, value }) => {
+            writeln!(f, "\t.ascii \"{}\"", escape_ascii(value)).unwrap();
+            if *size > value.len() {
+                writeln!(f, "\t.zero {}", size - value.len()).unwrap();
+            }
+            *size
+        }
+        Mir::Object(Object::InitSym(name)) => {
+            writeln!(f, "\t.quad {}", name).unwrap();
+            8
         }
         _ => unreachable!(),
     }

@@ -46,6 +46,7 @@ impl Tree for MirStage {
                 | Op::Mov(a, b, ..)
                 | Op::MovAbs(a, b, ..)
                 | Op::Movsx(a, b, ..)
+                | Op::Movzx(a, b, ..)
                 | Op::Cvttsd2si(a, b, ..)
                 | Op::Cvtsi2sd(a, b, ..)
                 | Op::Imul(a, b, ..)
@@ -121,7 +122,10 @@ impl Tree for MirStage {
             Mir::Object(obj) => match obj {
                 Object::Function { mir, .. } => mir.get(index).copied(),
                 Object::Data { inits, .. } => inits.get(index).copied(),
-                Object::InitInteger { .. } | Object::InitDouble(_) => None,
+                Object::InitInteger { .. }
+                | Object::InitDouble(_)
+                | Object::InitString { .. }
+                | Object::InitSym(_) => None,
             },
             Mir::Meta(meta) => match meta {
                 Meta::Label(_) => None,
@@ -147,6 +151,7 @@ pub trait MirVisitor {
             Mir::Op(Op::Movsd(..)) => self.visit_movsd(stage, id),
             Mir::Op(Op::MovAbs(..)) => self.visit_mov_abs(stage, id),
             Mir::Op(Op::Movsx(..)) => self.visit_movsx(stage, id),
+            Mir::Op(Op::Movzx(..)) => self.visit_movzx(stage, id),
             Mir::Op(Op::Cvttsd2si(..)) => self.visit_cvttsd2si(stage, id),
             Mir::Op(Op::Cvtsi2sd(..)) => self.visit_cvtsi2sd(stage, id),
             Mir::Op(Op::Not(..)) => self.visit_not(stage, id),
@@ -195,6 +200,10 @@ pub trait MirVisitor {
             Mir::Object(Object::InitDouble(_)) => {
                 self.visit_init_double(stage, id)
             }
+            Mir::Object(Object::InitString { .. }) => {
+                self.visit_init_string(stage, id)
+            }
+            Mir::Object(Object::InitSym(_)) => self.visit_init_sym(stage, id),
             Mir::Meta(Meta::Label(_)) => self.visit_label(stage, id),
         }
     }
@@ -240,6 +249,14 @@ pub trait MirVisitor {
     }
 
     fn visit_movsx(
+        &mut self,
+        _s: &mut MirStage,
+        _id: MirId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn visit_movzx(
         &mut self,
         _s: &mut MirStage,
         _id: MirId,
@@ -572,6 +589,22 @@ pub trait MirVisitor {
     }
 
     fn visit_init_integer(
+        &mut self,
+        _s: &mut MirStage,
+        _id: MirId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn visit_init_string(
+        &mut self,
+        _s: &mut MirStage,
+        _id: MirId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn visit_init_sym(
         &mut self,
         _s: &mut MirStage,
         _id: MirId,

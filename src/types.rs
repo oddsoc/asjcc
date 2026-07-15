@@ -51,6 +51,9 @@ pub enum TypeKind {
     Undefined,
     Pointer,
     Void,
+    Char,
+    SignedChar,
+    UnsignedChar,
     Int,
     Long,
     LongLong,
@@ -71,6 +74,28 @@ pub fn undefined_type() -> TypeRef {
         size: 0,
         flags: 0,
     })
+}
+
+fn base_char_type(kind: TypeKind, flags: u8) -> TypeRef {
+    Rc::new(Type {
+        kind,
+        basetype: None,
+        alignment: abi().char_alignment(),
+        size: abi().char_size(),
+        flags: flags | IS_SCALAR | IS_ARITHMETIC,
+    })
+}
+
+pub fn char_type() -> TypeRef {
+    base_char_type(TypeKind::Char, IS_SIGNED)
+}
+
+pub fn signed_char_type() -> TypeRef {
+    base_char_type(TypeKind::SignedChar, IS_SIGNED)
+}
+
+pub fn unsigned_char_type() -> TypeRef {
+    base_char_type(TypeKind::UnsignedChar, 0)
 }
 
 pub fn int_type(is_signed: bool) -> TypeRef {
@@ -229,8 +254,19 @@ pub fn is_match(ty0: &TypeRef, ty1: &TypeRef) -> bool {
     *ty0 == *ty1
 }
 
+pub fn is_char_type(ty: &TypeRef) -> bool {
+    matches!(
+        ty.kind,
+        TypeKind::Char | TypeKind::SignedChar | TypeKind::UnsignedChar
+    )
+}
+
 pub fn is_int_type(ty: &TypeRef) -> bool {
-    matches!(ty.kind, TypeKind::Int | TypeKind::Long | TypeKind::LongLong)
+    is_char_type(ty)
+        || matches!(
+            ty.kind,
+            TypeKind::Int | TypeKind::Long | TypeKind::LongLong
+        )
 }
 
 pub fn is_double_type(ty: &TypeRef) -> bool {
@@ -308,7 +344,18 @@ fn get_common_pointer_type(
     }
 }
 
+fn promoted_type(ty: &TypeRef) -> TypeRef {
+    if is_char_type(ty) {
+        int_type(true)
+    } else {
+        ty.clone()
+    }
+}
+
 fn get_common_type(ty0: &TypeRef, ty1: &TypeRef) -> TypeRef {
+    let ty0 = &promoted_type(ty0);
+    let ty1 = &promoted_type(ty1);
+
     if *ty0 == *ty1 {
         return ty0.clone();
     }
@@ -352,10 +399,6 @@ pub fn has_type(arena: &AstArena, id: AstId) -> bool {
 
 fn cast_to(arena: &mut AstArena, expr: AstId, ty: &TypeRef) -> AstId {
     if type_of(arena, expr) == *ty {
-        return expr;
-    }
-
-    if let AstKind::Cast { .. } = &arena[expr].kind {
         return expr;
     }
 
@@ -687,12 +730,26 @@ impl TypeAnnotator {
                     ));
                 }
 
+                let cond_ty = promoted_type(&cond_ty);
+                let new_cond = cast_to(arena, new_cond, &cond_ty);
                 arena[*cond] = arena[new_cond].clone();
 
                 for &case_id in cases {
                     let case_kind = arena[case_id].kind.clone();
                     if let AstKind::Case { expr, .. } = &case_kind {
-                        let e = cast_to(arena, *expr, &cond_ty);
+                        let (e, expr_ty) =
+                            self.annotate_and_convert(arena, symtab, *expr)?;
+
+                        if !is_int_type(&expr_ty) {
+                            return Err(arena.node_error(
+                                case_id,
+                                TypeChecking(
+                                    TypeCheckingError::NonIntegerSwitchExprType,
+                                ),
+                            ));
+                        }
+
+                        let e = cast_to(arena, e, &cond_ty);
                         arena[*expr] = arena[e].clone();
                     }
                 }
@@ -702,6 +759,10 @@ impl TypeAnnotator {
 
             AstKind::Void => {
                 node_ty = void_type();
+            }
+
+            AstKind::Char => {
+                node_ty = char_type();
             }
 
             AstKind::Int => {
@@ -1010,7 +1071,10 @@ impl TypeAnnotator {
                     ));
                 }
 
+                let lhs_ty = promoted_type(&lhs_ty);
+                let lhs = cast_to(arena, lhs, &lhs_ty);
                 arena[*left] = arena[lhs].clone();
+                let rhs = cast_to(arena, rhs, &promoted_type(&rhs_ty));
                 arena[*right] = arena[rhs].clone();
 
                 node_ty = lhs_ty;
@@ -1094,7 +1158,8 @@ impl TypeAnnotator {
 
                 arena[*left] = arena[lhs].clone();
 
-                let (mhs, mhs_ty) = self.annotate(arena, symtab, *middle)?;
+                let (mhs, mhs_ty) =
+                    self.annotate_and_convert(arena, symtab, *middle)?;
 
                 if !is_scalar_type(&mhs_ty) {
                     return Err(arena.node_error(
@@ -1103,7 +1168,8 @@ impl TypeAnnotator {
                     ));
                 }
 
-                let (rhs, rhs_ty) = self.annotate(arena, symtab, *right)?;
+                let (rhs, rhs_ty) =
+                    self.annotate_and_convert(arena, symtab, *right)?;
 
                 if !is_scalar_type(&rhs_ty) {
                     return Err(arena.node_error(
@@ -1161,6 +1227,8 @@ impl TypeAnnotator {
                     ));
                 }
 
+                let inner_ty = promoted_type(&inner_ty);
+                let new_inner = cast_to(arena, new_inner, &inner_ty);
                 arena[*inner] = arena[new_inner].clone();
 
                 node_ty = inner_ty;
@@ -1203,6 +1271,8 @@ impl TypeAnnotator {
                     ));
                 }
 
+                let inner_ty = promoted_type(&inner_ty);
+                let new_inner = cast_to(arena, new_inner, &inner_ty);
                 arena[*inner] = arena[new_inner].clone();
 
                 node_ty = inner_ty;
@@ -1316,6 +1386,18 @@ impl TypeAnnotator {
                 node_ty = array_type(&base_ty, len.get());
             }
 
+            AstKind::ConstChar(_) => {
+                node_ty = char_type();
+            }
+
+            AstKind::ConstUnsignedChar(_) => {
+                node_ty = unsigned_char_type();
+            }
+
+            AstKind::ConstString(bytes) => {
+                node_ty = array_type(&char_type(), bytes.len() + 1);
+            }
+
             AstKind::ConstInt(_) => {
                 node_ty = int_type(true);
             }
@@ -1335,7 +1417,15 @@ impl TypeAnnotator {
             AstKind::Initialiser { type_spec, value } => {
                 let (_, type_spec_ty) =
                     self.annotate(arena, symtab, *type_spec)?;
-                if let Some(expr) = value {
+                if is_array_type(&type_spec_ty) {
+                    if let Some(expr) = value {
+                        self.annotate_string_initialiser(
+                            arena,
+                            *expr,
+                            &type_spec_ty,
+                        )?;
+                    }
+                } else if let Some(expr) = value {
                     let (e, _ty) =
                         self.annotate_and_convert(arena, symtab, *expr)?;
                     let cast_expr =
@@ -1350,6 +1440,15 @@ impl TypeAnnotator {
                     self.annotate(arena, symtab, initialiser.type_spec)?;
                 node_ty = type_spec_ty.clone();
 
+                if !is_array_type(&type_spec_ty) {
+                    return Err(arena.node_error(
+                        id,
+                        TypeChecking(
+                            TypeCheckingError::CompoundInitialiserForScalar,
+                        ),
+                    ));
+                }
+
                 if initialiser.initialisers.is_empty() {
                     return Err(arena.node_error(
                         id,
@@ -1357,16 +1456,7 @@ impl TypeAnnotator {
                     ));
                 }
 
-                let base_ty = if is_array_type(&type_spec_ty)
-                    || is_pointer_type(&type_spec_ty)
-                {
-                    base_type(&type_spec_ty).ok_or(arena.node_error(
-                        id,
-                        TypeChecking(TypeCheckingError::EmptyInitialiserList),
-                    ))?
-                } else {
-                    unreachable!();
-                };
+                let base_ty = as_base_type(&type_spec_ty);
 
                 for expr in &initialiser.initialisers {
                     let (e, ty) = self.annotate(arena, symtab, *expr)?;
@@ -1390,6 +1480,28 @@ impl TypeAnnotator {
         arena[id].ty = node_ty.clone();
 
         Ok((id, node_ty))
+    }
+
+    fn annotate_string_initialiser(
+        &mut self,
+        arena: &mut AstArena,
+        expr: AstId,
+        ty: &TypeRef,
+    ) -> Result<(), Error> {
+        let error = match (&arena[expr].kind, &ty.kind) {
+            (AstKind::ConstString(bytes), TypeKind::Array(len))
+                if is_char_type(&as_base_type(ty)) =>
+            {
+                if bytes.len() <= *len {
+                    arena[expr].ty = ty.clone();
+                    return Ok(());
+                }
+                TypeCheckingError::StringInitialiserTooLong
+            }
+            _ => TypeCheckingError::InvalidArrayInitialiser,
+        };
+
+        Err(arena.node_error(expr, TypeChecking(error)))
     }
 
     fn type_convert(&mut self, ty: &TypeRef) -> Result<TypeRef, Error> {

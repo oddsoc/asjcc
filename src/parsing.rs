@@ -665,7 +665,19 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                         &self.arena[initialiser].kind,
                         AstKind::CompoundInitialiser(_)
                     ) {
-                        self.array_initialiser_braced(initialiser, ts)?;
+                        if self.string_initialiser(initialiser, ts)? {
+                        } else if peek!(self, Tag::ConstString, _) {
+                            // Not something a string can initialise, leave it
+                            // to the type checker to reject.
+                            let value = Some(self.expr(0)?);
+                            self.arena[initialiser].kind =
+                                AstKind::Initialiser {
+                                    type_spec: ts,
+                                    value,
+                                };
+                        } else {
+                            self.array_initialiser_braced(initialiser, ts)?;
+                        }
                     } else {
                         self.initialiser(initialiser, ts)?;
                     }
@@ -747,6 +759,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         let mut has_int = false;
         let mut long_count = 0;
         let mut has_double = false;
+        let mut has_char = false;
 
         for spec in type_specs {
             match spec.as_str() {
@@ -767,7 +780,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                     is_unsigned = true;
                 }
                 "int" => {
-                    if has_int || has_double {
+                    if has_int || has_double || has_char {
                         return Err(error(Parsing(
                             ParsingError::InvalidTypeSpecifier,
                         )));
@@ -775,7 +788,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                     has_int = true;
                 }
                 "long" => {
-                    if long_count >= 2 || has_double {
+                    if long_count >= 2 || has_double || has_char {
                         return Err(error(Parsing(
                             ParsingError::InvalidTypeSpecifier,
                         )));
@@ -790,6 +803,14 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                     }
                     has_double = true;
                 }
+                "char" => {
+                    if has_char || has_int || has_double || long_count > 0 {
+                        return Err(error(Parsing(
+                            ParsingError::InvalidTypeSpecifier,
+                        )));
+                    }
+                    has_char = true;
+                }
                 "void" => {
                     if type_specs.len() > 1 {
                         return Err(error(Parsing(
@@ -803,7 +824,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         }
 
         if has_double {
-            if is_signed || is_unsigned || has_int {
+            if is_signed || is_unsigned || has_int || has_char {
                 return Err(error(Parsing(ParsingError::InvalidTypeSpecifier)));
             }
 
@@ -816,6 +837,21 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             };
 
             let node = self.alloc(AstKind::Double);
+            self.arena[node].ty = ty;
+            return Ok(node);
+        }
+
+        if has_char {
+            // Plain char is a distinct type from both signed and unsigned char.
+            let ty = if is_signed {
+                signed_char_type()
+            } else if is_unsigned {
+                unsigned_char_type()
+            } else {
+                char_type()
+            };
+
+            let node = self.alloc(AstKind::Char);
             self.arena[node].ty = ty;
             return Ok(node);
         }
@@ -1018,6 +1054,10 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         let is_array =
             matches!(&self.arena[type_spec].kind, AstKind::Array { .. });
 
+        if self.accept_string_initialiser(type_spec)?.is_some() {
+            return Ok(());
+        }
+
         if is_array {
             if peek!(self, Tag::LeftBrace) {
                 self.skip_initialiser()?;
@@ -1194,6 +1234,11 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
         for idx in 0..max_elems {
             if idx > 0 {
+                // There may be fewer elements than the array can hold, in which
+                // case the enclosing list deals with whatever comes next.
+                if !peek!(self, Tag::Comma) || peek2!(self, Tag::RightBrace) {
+                    break;
+                }
                 expect!(self, Tag::Comma);
             }
 
@@ -1222,6 +1267,116 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         }
 
         self.arena[initialiser].kind = AstKind::CompoundInitialiser(ci);
+
+        Ok(())
+    }
+
+    fn is_char_array(&self, type_spec: AstId) -> bool {
+        if let AstKind::Array {
+            type_spec: elem_type_spec,
+            ..
+        } = &self.arena[type_spec].kind
+        {
+            matches!(&self.arena[*elem_type_spec].kind, AstKind::Char)
+        } else {
+            false
+        }
+    }
+
+    fn accept_string_initialiser(
+        &mut self,
+        type_spec: AstId,
+    ) -> Result<Option<AstId>, Error> {
+        let is_braced =
+            peek!(self, Tag::LeftBrace) && peek2!(self, Tag::ConstString, _);
+
+        if !self.is_char_array(type_spec)
+            || !(is_braced || peek!(self, Tag::ConstString, _))
+        {
+            return Ok(None);
+        }
+
+        let start = self.snapshot();
+
+        if is_braced {
+            expect!(self, Tag::LeftBrace);
+        }
+
+        let string = self.const_string()?;
+
+        let is_whole = if is_braced {
+            accept!(self, Tag::Comma);
+            accept!(self, Tag::RightBrace)
+        } else {
+            peek!(self, Tag::Comma)
+                || peek!(self, Tag::RightBrace)
+                || peek!(self, Tag::Semicolon)
+        };
+
+        if is_whole {
+            Ok(Some(string))
+        } else {
+            self.restore_state(&start);
+            Ok(None)
+        }
+    }
+
+    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
+    fn string_initialiser(
+        &mut self,
+        initialiser: AstId,
+        type_spec: AstId,
+    ) -> Result<bool, Error> {
+        let Some(string) = self.accept_string_initialiser(type_spec)? else {
+            return Ok(false);
+        };
+
+        if let AstKind::Array {
+            dimension: None,
+            len,
+            ..
+        } = &self.arena[type_spec].kind
+            && let AstKind::ConstString(bytes) = &self.arena[string].kind
+        {
+            len.set(bytes.len() + 1);
+        }
+
+        self.arena[initialiser].kind = AstKind::Initialiser {
+            type_spec,
+            value: Some(string),
+        };
+
+        Ok(true)
+    }
+
+    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
+    fn scalar_initialiser_braced(
+        &mut self,
+        initialiser: AstId,
+        type_spec: AstId,
+    ) -> Result<(), Error> {
+        let mut initialisers: Vec<AstId> = Vec::new();
+
+        expect!(self, Tag::LeftBrace);
+
+        while !peek!(self, Tag::RightBrace) {
+            let elem_initialiser = self.build_initialiser_for(type_spec)?;
+            self.initialiser(elem_initialiser, type_spec)?;
+            initialisers.push(elem_initialiser);
+
+            if !accept!(self, Tag::Comma) {
+                break;
+            }
+        }
+
+        expect!(self, Tag::RightBrace);
+
+        self.arena[initialiser].kind =
+            AstKind::CompoundInitialiser(CompoundInitialiser {
+                type_spec,
+                initialisers,
+                max_initialisers: None,
+            });
 
         Ok(())
     }
@@ -1263,13 +1418,19 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         );
 
         if is_array && is_compound {
-            if peek!(self, Tag::LeftBrace) {
+            if self.string_initialiser(initialiser, type_spec)? {
+                Ok(())
+            } else if peek!(self, Tag::LeftBrace) {
                 self.array_initialiser_braced(initialiser, type_spec)
             } else {
                 self.array_initialiser(initialiser, type_spec)
             }
         } else if !is_array {
-            self.expr_initialiser(initialiser, type_spec)
+            if peek!(self, Tag::LeftBrace) {
+                self.scalar_initialiser_braced(initialiser, type_spec)
+            } else {
+                self.expr_initialiser(initialiser, type_spec)
+            }
         } else {
             unreachable!()
         }
@@ -1323,6 +1484,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             peek_tag!(self),
             Tag::Unsigned
                 | Tag::Signed
+                | Tag::Char
                 | Tag::Int
                 | Tag::Long
                 | Tag::Double
@@ -1349,7 +1511,9 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
     fn type_specifier(&mut self) -> Result<String, Error> {
-        if accept!(self, Tag::Int) {
+        if accept!(self, Tag::Char) {
+            Ok("char".to_string())
+        } else if accept!(self, Tag::Int) {
             Ok("int".to_string())
         } else if accept!(self, Tag::Long) {
             Ok("long".to_string())
@@ -2057,6 +2221,10 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             self.const_unsigned_long_long()?
         } else if peek!(self, Tag::ConstDouble, _) {
             self.const_double()?
+        } else if peek!(self, Tag::ConstChar, _) {
+            self.const_char()?
+        } else if peek!(self, Tag::ConstString, _) {
+            self.const_string()?
         } else if accept!(self, Tag::Tilde) {
             let subexpr = self.factor()?;
             return Ok(self.alloc(AstKind::Complement { expr: subexpr }));
@@ -2199,6 +2367,53 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         let value = yank!(self, Tag::ConstDouble);
         let node = self.alloc(AstKind::ConstDouble(value));
         self.arena[node].ty = double_type();
+
+        Ok(node)
+    }
+
+    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
+    fn const_char(&mut self) -> Result<AstId, Error> {
+        expect!(self, Tag::ConstChar, _);
+        let value: i32 = yank!(self, Tag::ConstChar);
+
+        // A character constant is an int, but the value of one that fits in a
+        // byte is that of a (signed) char converted to an int.
+        let value = if (0..=0xFF).contains(&value) {
+            value as i8 as i32
+        } else {
+            value
+        };
+
+        let node = self.alloc(AstKind::ConstInt(value));
+        self.arena[node].ty = int_type(true);
+
+        Ok(node)
+    }
+
+    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
+    fn const_string(&mut self) -> Result<AstId, Error> {
+        let mut bytes: Vec<u8> = Vec::new();
+
+        // Adjacent string literals are concatenated. Each one is decoded on its
+        // own so that an escape sequence can't run on into the next literal.
+        while accept!(self, Tag::ConstString, _) {
+            let token = self.state.tokens[0].unwrap();
+            let literal = token.as_str(self.buf);
+
+            if yank!(self, Tag::ConstString) {
+                bytes.extend(
+                    Tokeniser::string_literal_bytes(literal)
+                        .map_err(|e| error_at(token.loc, e.class))?,
+                );
+            } else {
+                let contents = &literal[1..literal.len() - 1];
+                bytes.extend_from_slice(contents.as_bytes());
+            }
+        }
+
+        let ty = array_type(&char_type(), bytes.len() + 1);
+        let node = self.alloc(AstKind::ConstString(bytes));
+        self.arena[node].ty = ty;
 
         Ok(node)
     }

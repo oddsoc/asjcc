@@ -106,6 +106,7 @@ impl Tree for AirStage {
             Tac::Operand(op) => match op {
                 Operand::Integer { .. }
                 | Operand::Double(_)
+                | Operand::Str(_)
                 | Operand::Pseudo(..)
                 | Operand::Sym(..) => None,
                 Operand::PlainOperand(id) | Operand::DereferencedPtr(id) => {
@@ -212,6 +213,7 @@ pub trait AirVisitor {
                 self.visit_integer(stage, id)
             }
             Tac::Operand(Operand::Double(_)) => self.visit_double(stage, id),
+            Tac::Operand(Operand::Str(_)) => self.visit_str(stage, id),
             Tac::Operand(Operand::Pseudo(..)) => self.visit_pseudo(stage, id),
             Tac::Operand(Operand::PlainOperand(_)) => {
                 self.visit_plain_operand(stage, id)
@@ -535,6 +537,14 @@ pub trait AirVisitor {
     }
 
     fn visit_double(
+        &mut self,
+        _s: &mut AirStage,
+        _id: TacId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn visit_str(
         &mut self,
         _s: &mut AirStage,
         _id: TacId,

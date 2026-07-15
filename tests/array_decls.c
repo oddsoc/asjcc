@@ -199,3 +199,38 @@ int a30[4294967296] = { 1, 2, 3, };
 // ==============================
 //int a13[2] = { 1, 2, 3 };
 
+
+// ==============================
+// 31. Partial row with its braces omitted
+// ==============================
+int a31[2][3] = { 1, 2, 3, 4 };
+
+// ==============================
+// 32. Flexible array of char, string literal includes the null byte
+// ==============================
+char a32[] = "abc";
+
+// ==============================
+// 33. String literal enclosed in braces
+// ==============================
+char a33[] = { "abc", };
+
+// ==============================
+// 34. Flexible 2D: strings and braced rows, should count 4
+// ==============================
+unsigned char a34[][4] = { "abcd", { "ef" }, "g" "h", { 'i', 'j' } };
+
+// ==============================
+// 35. Strings that are elements rather than an initialiser for the row
+// ==============================
+char *a35[2][2] = { "a", "b", "c" };
+
+// ==============================
+// The pointer types only match if the flexible arrays were sized correctly
+// ==============================
+int check_sizes(void) {
+    char (*p32)[4] = &a32;
+    char (*p33)[4] = &a33;
+    unsigned char (*p34)[4][4] = &a34;
+    return 0;
+}
