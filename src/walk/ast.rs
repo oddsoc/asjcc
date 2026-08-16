@@ -81,8 +81,20 @@ impl Tree for AstStage<'_> {
                     None
                 }
             }
-            AstKind::Return { expr } | AstKind::ExprStmt { expr } => {
-                if index == 0 { Some(*expr) } else { None }
+            AstKind::Return { expr } => {
+                if index == 0 {
+                    *expr
+                } else {
+                    None
+                }
+            }
+            AstKind::ExprStmt { expr }
+            | AstKind::SizeOf { operand: expr, .. } => {
+                if index == 0 {
+                    Some(*expr)
+                } else {
+                    None
+                }
             }
             AstKind::If {
                 cond,
@@ -298,6 +310,7 @@ pub trait AstVisitor {
             AstKind::Call { .. } => self.visit_call(stage, id),
             AstKind::Subscript { .. } => self.visit_subscript(stage, id),
             AstKind::Cast { .. } => self.visit_cast(stage, id),
+            AstKind::SizeOf { .. } => self.visit_size_of(stage, id),
             AstKind::AddrOf { .. } => self.visit_addr_of(stage, id),
             AstKind::Deref { .. } => self.visit_deref(stage, id),
         }
@@ -824,6 +837,14 @@ pub trait AstVisitor {
     }
 
     fn visit_cast(
+        &mut self,
+        _stage: &mut AstStage<'_>,
+        _id: AstId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn visit_size_of(
         &mut self,
         _stage: &mut AstStage<'_>,
         _id: AstId,

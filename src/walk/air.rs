@@ -41,7 +41,7 @@ impl Tree for AirStage {
                     if index == 0 {
                         Some(*func)
                     } else if index == args.len() + 1 {
-                        Some(*dst)
+                        *dst
                     } else {
                         args.get(index - 1).copied()
                     }
@@ -97,7 +97,7 @@ impl Tree for AirStage {
                 }
                 Op::Return(_, expr) => {
                     if index == 0 {
-                        Some(*expr)
+                        *expr
                     } else {
                         None
                     }

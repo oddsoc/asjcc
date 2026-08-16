@@ -922,7 +922,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         self.state.fn_param = true;
 
         if !accept!(self, Tag::RightParen) {
-            if accept!(self, Tag::Void) {
+            if peek!(self, Tag::Void) && peek2!(self, Tag::RightParen) {
+                expect!(self, Tag::Void);
                 expect!(self, Tag::RightParen);
             } else {
                 loop {
@@ -1480,8 +1481,12 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     }
 
     fn is_type_spec(&self) -> bool {
+        Self::is_type_spec_tag(&peek_tag!(self))
+    }
+
+    fn is_type_spec_tag(tag: &Tag) -> bool {
         matches!(
-            peek_tag!(self),
+            tag,
             Tag::Unsigned
                 | Tag::Signed
                 | Tag::Char
@@ -1824,8 +1829,13 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
     fn return_stmt(&mut self) -> Result<AstId, Error> {
         expect!(self, Tag::Return);
-        let expr = self.expr(0)?;
-        expect!(self, Tag::Semicolon);
+        let expr = if accept!(self, Tag::Semicolon) {
+            None
+        } else {
+            let value = self.expr(0)?;
+            expect!(self, Tag::Semicolon);
+            Some(value)
+        };
         Ok(self.alloc(AstKind::Return { expr }))
     }
 
@@ -2246,6 +2256,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         } else if accept!(self, Tag::Decr) {
             let subexpr = self.factor()?;
             return self.pre_decr(subexpr);
+        } else if accept!(self, Tag::SizeOf) {
+            return self.size_of();
         } else if accept!(self, Tag::LeftParen) {
             if self.is_declspec() {
                 return self.cast_expr();
@@ -2299,6 +2311,25 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             type_spec: Some(type_spec),
             expr,
         }))
+    }
+
+    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
+    fn size_of(&mut self) -> Result<AstId, Error> {
+        let is_type_name = peek!(self, Tag::LeftParen)
+            && self.state.tokens[2]
+                .as_ref()
+                .is_some_and(|token| Self::is_type_spec_tag(&token.tag));
+
+        let operand = if is_type_name {
+            expect!(self, Tag::LeftParen);
+            let type_spec = self.type_name()?;
+            expect!(self, Tag::RightParen);
+            type_spec
+        } else {
+            self.factor()?
+        };
+
+        Ok(self.alloc(AstKind::SizeOf { operand, size: 0 }))
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]

@@ -38,7 +38,7 @@ pub enum Op {
         ty: TypeRef,
         func: TacId,
         args: Vec<TacId>,
-        dst: TacId,
+        dst: Option<TacId>,
     },
     DoubleToInt {
         ty: TypeRef,
@@ -204,7 +204,7 @@ pub enum Op {
         expr: TacId,
         label: TacId,
     },
-    Return(TypeRef, TacId),
+    Return(TypeRef, Option<TacId>),
     GetAddr {
         ty: TypeRef,
         src: TacId,
@@ -871,23 +871,27 @@ impl TacGenerator {
         self.emit(jump_else);
         let then_val = self.expr_and_convert(arena, middle);
         let result = self.tmp_var(ty.clone());
-        let copy_then = self.alloc(Tac::Op(Op::Copy {
-            ty: ty.clone(),
-            src: then_val,
-            dst: result,
-        }));
-        self.emit(copy_then);
+        if !is_void_type(ty) {
+            let copy_then = self.alloc(Tac::Op(Op::Copy {
+                ty: ty.clone(),
+                src: then_val,
+                dst: result,
+            }));
+            self.emit(copy_then);
+        }
         let end_label = self.label();
         let jump_end = self.alloc(Tac::Op(Op::Jump(end_label)));
         self.emit(jump_end);
         self.emit(else_label);
         let else_val = self.expr_and_convert(arena, rhs);
-        let copy_else = self.alloc(Tac::Op(Op::Copy {
-            ty: ty.clone(),
-            src: else_val,
-            dst: result,
-        }));
-        self.emit(copy_else);
+        if !is_void_type(ty) {
+            let copy_else = self.alloc(Tac::Op(Op::Copy {
+                ty: ty.clone(),
+                src: else_val,
+                dst: result,
+            }));
+            self.emit(copy_else);
+        }
         self.emit(end_label);
         result
     }
@@ -1449,7 +1453,7 @@ impl TacGenerator {
             ty: node.ty.clone(),
             func,
             args: arg_vals,
-            dst: result,
+            dst: (!is_void_type(&node.ty)).then_some(result),
         }));
         self.emit(call);
 
@@ -2093,7 +2097,11 @@ impl TacGenerator {
             } => {
                 let val = self.expr_and_convert(arena, *lhs);
                 let from_ty = type_of(arena, *lhs);
-                result = self.cast(&from_ty, &node.ty, &val);
+                result = if is_void_type(&node.ty) {
+                    self.tmp_var(node.ty.clone())
+                } else {
+                    self.cast(&from_ty, &node.ty, &val)
+                };
             }
 
             AstKind::Initialiser {
@@ -2101,6 +2109,13 @@ impl TacGenerator {
                 value: Some(lhs),
             } => {
                 result = self.expr_and_convert(arena, *lhs);
+            }
+
+            AstKind::SizeOf { size, .. } => {
+                result = self.alloc(Tac::Operand(Operand::Integer {
+                    ty,
+                    value: *size as u64,
+                }));
             }
 
             AstKind::Deref { expr: lhs } => {
@@ -2129,6 +2144,7 @@ impl TacGenerator {
     fn function(
         &mut self,
         arena: &AstArena,
+        node: &Ast,
         name: &Token,
         sym: Option<SymId>,
         params: &[AstId],
@@ -2164,11 +2180,19 @@ impl TacGenerator {
                 }
             }
 
-            let zero = self.alloc(Tac::Operand(Operand::Integer {
-                ty: int_type(true),
-                value: 0,
-            }));
-            let ret = self.alloc(Tac::Op(Op::Return(int_type(true), zero)));
+            let is_void = matches!(
+                &node.ty.kind,
+                TypeKind::Function { return_ty, .. } if is_void_type(return_ty)
+            );
+            let ret = if is_void {
+                self.alloc(Tac::Op(Op::Return(void_type(), None)))
+            } else {
+                let zero = self.alloc(Tac::Operand(Operand::Integer {
+                    ty: int_type(true),
+                    value: 0,
+                }));
+                self.alloc(Tac::Op(Op::Return(int_type(true), Some(zero))))
+            };
             self.emit(ret);
 
             let body_tac: Vec<TacId> =
@@ -2358,8 +2382,13 @@ impl TacGenerator {
         self.emit(break_label);
     }
 
-    fn return_stmt(&mut self, arena: &AstArena, ty: &TypeRef, lhs: AstId) {
-        let ret_val = self.expr_and_convert(arena, lhs);
+    fn return_stmt(
+        &mut self,
+        arena: &AstArena,
+        ty: &TypeRef,
+        lhs: Option<AstId>,
+    ) {
+        let ret_val = lhs.map(|expr| self.expr_and_convert(arena, expr));
         let ret = self.alloc(Tac::Op(Op::Return(ty.clone(), ret_val)));
         self.emit(ret);
     }
@@ -2641,7 +2670,7 @@ impl TacGenerator {
                 type_spec: _,
             } => {
                 if let Some(ident) = name {
-                    self.function(arena, ident, *sym, params, block)
+                    self.function(arena, node, ident, *sym, params, block)
                 }
             }
             AstKind::Block { body } => self.block(arena, body),

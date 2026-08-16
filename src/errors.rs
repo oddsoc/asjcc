@@ -170,6 +170,13 @@ pub enum TypeCheckingError {
     InvalidArrayInitialiser,
     CompoundInitialiserForScalar,
     StringInitialiserTooLong,
+    VoidVariable,
+    IncompleteType,
+    IncompleteArrayElement,
+    PointerToIncompleteType,
+    ExpectedPointerType,
+    ReturnValueFromVoidFunction,
+    MissingReturnValue,
 }
 
 #[derive(Debug, Clone)]
@@ -411,6 +418,28 @@ impl TypeCheckingError {
             }
             TypeCheckingError::StringInitialiserTooLong => {
                 "string literal is too long for array".to_string()
+            }
+            TypeCheckingError::VoidVariable => {
+                "a variable or parameter cannot have type void".to_string()
+            }
+            TypeCheckingError::IncompleteType => {
+                "cannot take the size of an incomplete or function type"
+                    .to_string()
+            }
+            TypeCheckingError::IncompleteArrayElement => {
+                "cannot have an array of an incomplete type".to_string()
+            }
+            TypeCheckingError::PointerToIncompleteType => {
+                "cannot use a pointer to an incomplete type here".to_string()
+            }
+            TypeCheckingError::ExpectedPointerType => {
+                "expected a pointer type".to_string()
+            }
+            TypeCheckingError::ReturnValueFromVoidFunction => {
+                "a void function cannot return a value".to_string()
+            }
+            TypeCheckingError::MissingReturnValue => {
+                "a non-void function must return a value".to_string()
             }
         }
     }

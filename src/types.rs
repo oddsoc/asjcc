@@ -282,6 +282,21 @@ pub fn is_pointer_type(ty: &TypeRef) -> bool {
     matches!(ty.kind, TypeKind::Pointer)
 }
 
+pub fn is_void_type(ty: &TypeRef) -> bool {
+    matches!(ty.kind, TypeKind::Void)
+}
+
+pub fn is_void_pointer_type(ty: &TypeRef) -> bool {
+    is_pointer_type(ty) && is_void_type(&as_base_type(ty))
+}
+
+pub fn is_complete_type(ty: &TypeRef) -> bool {
+    !matches!(
+        ty.kind,
+        TypeKind::Void | TypeKind::Function { .. } | TypeKind::Array(0)
+    )
+}
+
 pub fn is_array_type(ty: &TypeRef) -> bool {
     matches!(ty.kind, TypeKind::Array(_))
 }
@@ -312,6 +327,8 @@ fn convert_by_assignment(
     } else if (is_arithmetic_type(&type_of(arena, id))
         && is_arithmetic_type(ty))
         || (is_null_pointer_const_expr(arena, id) && is_pointer_type(ty))
+        || (is_void_pointer_type(&type_of(arena, id)) && is_pointer_type(ty))
+        || (is_pointer_type(&type_of(arena, id)) && is_void_pointer_type(ty))
     {
         Ok(cast_to(arena, id, ty))
     } else {
@@ -332,15 +349,34 @@ fn get_common_pointer_type(
 
     if *ty0 == *ty1 {
         Ok(ty0.clone())
-    } else if is_null_pointer_const_expr(arena, e0) {
+    } else if is_pointer_type(&ty1) && is_null_pointer_const_expr(arena, e0) {
         Ok(ty1.clone())
-    } else if is_null_pointer_const_expr(arena, e1) {
+    } else if is_pointer_type(&ty0) && is_null_pointer_const_expr(arena, e1) {
         Ok(ty0.clone())
+    } else if (is_void_pointer_type(&ty0) && is_pointer_type(&ty1))
+        || (is_pointer_type(&ty0) && is_void_pointer_type(&ty1))
+    {
+        Ok(pointer_type(&void_type()))
     } else {
         Err(arena.node_error(
             e0,
             TypeChecking(TypeCheckingError::IncompatibleExprTypes),
         ))
+    }
+}
+
+fn expect_arithmetic_pointer(
+    arena: &AstArena,
+    id: AstId,
+    ty: &TypeRef,
+) -> Result<(), Error> {
+    if is_pointer_type(ty) && !is_complete_type(&as_base_type(ty)) {
+        Err(arena.node_error(
+            id,
+            TypeChecking(TypeCheckingError::PointerToIncompleteType),
+        ))
+    } else {
+        Ok(())
     }
 }
 
@@ -553,6 +589,13 @@ impl TypeAnnotator {
             } => {
                 let (_, ty) = self.annotate(arena, symtab, *type_spec)?;
 
+                if is_void_type(&ty) {
+                    return Err(arena.node_error(
+                        id,
+                        TypeChecking(TypeCheckingError::VoidVariable),
+                    ));
+                }
+
                 arena[id].ty = ty.clone();
                 node_ty = ty;
 
@@ -570,14 +613,19 @@ impl TypeAnnotator {
                 let (_, ty) =
                     self.annotate_and_convert(arena, symtab, *type_spec)?;
 
+                if is_void_type(&ty) {
+                    return Err(arena.node_error(
+                        id,
+                        TypeChecking(TypeCheckingError::VoidVariable),
+                    ));
+                }
+
                 self.decls.insert(arena.token_str(name).to_string());
 
                 node_ty = ty;
             }
 
             AstKind::Return { expr } => {
-                let (e, _expr_ty) =
-                    self.annotate_and_convert(arena, symtab, *expr)?;
                 let mut ty = undefined_type();
 
                 if let Some(sym) = self.current_fn
@@ -588,9 +636,29 @@ impl TypeAnnotator {
                     ty = return_ty.clone();
                 }
 
-                let new_expr = convert_by_assignment(arena, e, &ty)?;
-                let _cast_new_expr = cast_to(arena, new_expr, &ty);
-                arena[*expr] = arena[_cast_new_expr].clone();
+                match expr {
+                    Some(_) if is_void_type(&ty) => {
+                        return Err(arena.node_error(
+                            id,
+                            TypeChecking(
+                                TypeCheckingError::ReturnValueFromVoidFunction,
+                            ),
+                        ));
+                    }
+                    Some(expr) => {
+                        let (e, _) =
+                            self.annotate_and_convert(arena, symtab, *expr)?;
+                        let new_expr = convert_by_assignment(arena, e, &ty)?;
+                        arena[*expr] = arena[new_expr].clone();
+                    }
+                    None if !is_void_type(&ty) => {
+                        return Err(arena.node_error(
+                            id,
+                            TypeChecking(TypeCheckingError::MissingReturnValue),
+                        ));
+                    }
+                    None => {}
+                }
 
                 node_ty = ty;
             }
@@ -812,7 +880,7 @@ impl TypeAnnotator {
                 arena[*left] = arena[lhs].clone();
                 arena[*right] = arena[rhs].clone();
 
-                node_ty = int_type(false);
+                node_ty = int_type(true);
             }
 
             AstKind::CompoundAssign { left, right }
@@ -866,6 +934,9 @@ impl TypeAnnotator {
                 let (rhs, rhs_ty) =
                     self.annotate_and_convert(arena, symtab, *right)?;
 
+                expect_arithmetic_pointer(arena, id, &lhs_ty)?;
+                expect_arithmetic_pointer(arena, id, &rhs_ty)?;
+
                 if is_pointer_type(&lhs_ty) && is_int_type(&rhs_ty) {
                     let _cast_rhs = cast_to(arena, rhs, &long_type(true));
                     arena[*right] = arena[_cast_rhs].clone();
@@ -904,6 +975,9 @@ impl TypeAnnotator {
                         TypeChecking(TypeCheckingError::ExpectedScalarType),
                     ));
                 }
+
+                expect_arithmetic_pointer(arena, id, &lhs_ty)?;
+                expect_arithmetic_pointer(arena, id, &rhs_ty)?;
 
                 if is_arithmetic_type(&lhs_ty) && is_arithmetic_type(&rhs_ty) {
                     let common_ty = get_common_type(&lhs_ty, &rhs_ty);
@@ -951,6 +1025,9 @@ impl TypeAnnotator {
                         TypeChecking(TypeCheckingError::ExpectedScalarType),
                     ));
                 }
+
+                expect_arithmetic_pointer(arena, id, &lhs_ty)?;
+                expect_arithmetic_pointer(arena, id, &rhs_ty)?;
 
                 if is_arithmetic_type(&lhs_ty) && is_arithmetic_type(&rhs_ty) {
                     let common_ty = get_common_type(&lhs_ty, &rhs_ty);
@@ -1126,6 +1203,13 @@ impl TypeAnnotator {
                             )));
                         }
                         rhs_ty.clone()
+                    } else if !is_equality && !is_match(&lhs_ty, &rhs_ty) {
+                        return Err(arena.node_error(
+                            id,
+                            TypeChecking(
+                                TypeCheckingError::IncompatibleExprTypes,
+                            ),
+                        ));
                     } else {
                         get_common_pointer_type(arena, lhs, rhs)?
                     }
@@ -1138,7 +1222,7 @@ impl TypeAnnotator {
                 let rhs = cast_to(arena, rhs, &common_ty);
                 arena[*right] = arena[rhs].clone();
 
-                node_ty = int_type(false);
+                node_ty = int_type(true);
             }
 
             AstKind::Ternary {
@@ -1161,17 +1245,14 @@ impl TypeAnnotator {
                 let (mhs, mhs_ty) =
                     self.annotate_and_convert(arena, symtab, *middle)?;
 
-                if !is_scalar_type(&mhs_ty) {
-                    return Err(arena.node_error(
-                        id,
-                        TypeChecking(TypeCheckingError::ExpectedScalarType),
-                    ));
-                }
-
                 let (rhs, rhs_ty) =
                     self.annotate_and_convert(arena, symtab, *right)?;
 
-                if !is_scalar_type(&rhs_ty) {
+                let is_void = is_void_type(&mhs_ty) && is_void_type(&rhs_ty);
+
+                if !is_void
+                    && (!is_scalar_type(&mhs_ty) || !is_scalar_type(&rhs_ty))
+                {
                     return Err(arena.node_error(
                         id,
                         TypeChecking(TypeCheckingError::ExpectedScalarType),
@@ -1185,12 +1266,13 @@ impl TypeAnnotator {
                     ));
                 }
 
-                let common_ty =
-                    if is_pointer_type(&mhs_ty) || is_pointer_type(&rhs_ty) {
-                        get_common_pointer_type(arena, mhs, rhs)?
-                    } else {
-                        get_common_type(&mhs_ty, &rhs_ty)
-                    };
+                let common_ty = if is_void {
+                    void_type()
+                } else if is_pointer_type(&mhs_ty) || is_pointer_type(&rhs_ty) {
+                    get_common_pointer_type(arena, mhs, rhs)?
+                } else {
+                    get_common_type(&mhs_ty, &rhs_ty)
+                };
 
                 let mhs = cast_to(arena, mhs, &common_ty);
                 arena[*middle] = arena[mhs].clone();
@@ -1256,7 +1338,24 @@ impl TypeAnnotator {
 
                 arena[*inner] = arena[new_inner].clone();
 
-                let ty = base_type(&inner_ty).expect("expected a pointer");
+                if !is_pointer_type(&inner_ty) {
+                    return Err(arena.node_error(
+                        id,
+                        TypeChecking(TypeCheckingError::ExpectedPointerType),
+                    ));
+                }
+
+                let ty = as_base_type(&inner_ty);
+
+                if is_void_type(&ty) {
+                    return Err(arena.node_error(
+                        id,
+                        TypeChecking(
+                            TypeCheckingError::PointerToIncompleteType,
+                        ),
+                    ));
+                }
+
                 node_ty = ty;
             }
 
@@ -1293,6 +1392,8 @@ impl TypeAnnotator {
                     ));
                 }
 
+                expect_arithmetic_pointer(arena, id, &inner_ty)?;
+
                 arena[*inner] = arena[new_inner].clone();
 
                 node_ty = inner_ty;
@@ -1326,10 +1427,41 @@ impl TypeAnnotator {
                         ));
                     }
 
-                    let new_inner = cast_to(arena, new_inner, &ty);
-                    arena[*inner] = arena[new_inner].clone();
+                    if !is_void_type(&ty) {
+                        if !is_scalar_type(&ty) || !is_scalar_type(&inner_ty) {
+                            return Err(arena.node_error(
+                                id,
+                                TypeChecking(
+                                    TypeCheckingError::ExpectedScalarType,
+                                ),
+                            ));
+                        }
+
+                        let new_inner = cast_to(arena, new_inner, &ty);
+                        arena[*inner] = arena[new_inner].clone();
+                    }
+
                     node_ty = ty;
                 }
+            }
+
+            AstKind::SizeOf { operand, .. } => {
+                let (_, ty) = self.annotate(arena, symtab, *operand)?;
+
+                if !is_complete_type(&ty) {
+                    return Err(arena.node_error(
+                        id,
+                        TypeChecking(TypeCheckingError::IncompleteType),
+                    ));
+                }
+
+                // Folding the operand can change its type, so the size has to
+                // be recorded now.
+                arena[id].kind = AstKind::SizeOf {
+                    operand: *operand,
+                    size: size_of(&ty),
+                };
+                node_ty = long_type(false);
             }
 
             AstKind::Call { expr: callee, args } => {
@@ -1378,6 +1510,13 @@ impl TypeAnnotator {
                     return Err(arena.node_error(
                         id,
                         TypeChecking(TypeCheckingError::FunctionArray),
+                    ));
+                }
+
+                if is_void_type(&base_ty) {
+                    return Err(arena.node_error(
+                        id,
+                        TypeChecking(TypeCheckingError::IncompleteArrayElement),
                     ));
                 }
 

@@ -110,7 +110,7 @@ pub enum AstKind {
         sym: Option<SymId>,
     },
     Return {
-        expr: AstId,
+        expr: Option<AstId>,
     },
     If {
         cond: AstId,
@@ -279,6 +279,10 @@ pub enum AstKind {
         type_spec: Option<AstId>,
         expr: AstId,
     },
+    SizeOf {
+        operand: AstId,
+        size: usize,
+    },
     AddrOf {
         expr: AstId,
     },
@@ -358,7 +362,7 @@ impl<'src> AstArena<'src> {
             AstKind::Identifier { name, .. } => Some(*name),
             AstKind::GoTo { label } => Some(*label),
             AstKind::Label { name, .. } => Some(*name),
-            AstKind::Return { expr } => self.key_token(*expr),
+            AstKind::Return { expr } => expr.and_then(|e| self.key_token(e)),
             AstKind::If { cond, .. } => self.key_token(*cond),
             AstKind::While { cond, .. } => self.key_token(*cond),
             AstKind::DoWhile { cond, .. } => self.key_token(*cond),
@@ -399,6 +403,7 @@ impl<'src> AstArena<'src> {
             AstKind::Complement { expr } => self.key_token(*expr),
             AstKind::Negate { expr } => self.key_token(*expr),
             AstKind::Not { expr } => self.key_token(*expr),
+            AstKind::SizeOf { operand, .. } => self.key_token(*operand),
             AstKind::AddrOf { expr } => self.key_token(*expr),
             AstKind::Deref { expr } => self.key_token(*expr),
             AstKind::PreIncr { expr } => self.key_token(*expr),

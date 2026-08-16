@@ -408,21 +408,21 @@ fn fold_node(arena: &mut AstArena, id: AstId) -> AstId {
                 }
                 (AstKind::ConstLong(lhs), AstKind::ConstLong(rhs)) => {
                     let res = if *lhs == *rhs { 1 } else { 0 };
-                    as_const_long(arena, res, scope)
+                    as_const_int(arena, res, scope)
                 }
                 (
                     AstKind::ConstUnsignedInt(lhs),
                     AstKind::ConstUnsignedInt(rhs),
                 ) => {
                     let res = if *lhs == *rhs { 1 } else { 0 };
-                    as_const_unsigned_int(arena, res, scope)
+                    as_const_int(arena, res, scope)
                 }
                 (
                     AstKind::ConstUnsignedLong(lhs),
                     AstKind::ConstUnsignedLong(rhs),
                 ) => {
                     let res = if *lhs == *rhs { 1 } else { 0 };
-                    as_const_unsigned_long(arena, res, scope)
+                    as_const_int(arena, res, scope)
                 }
                 _ => id,
             }
@@ -435,21 +435,21 @@ fn fold_node(arena: &mut AstArena, id: AstId) -> AstId {
                 }
                 (AstKind::ConstLong(lhs), AstKind::ConstLong(rhs)) => {
                     let res = if *lhs != *rhs { 1 } else { 0 };
-                    as_const_long(arena, res, scope)
+                    as_const_int(arena, res, scope)
                 }
                 (
                     AstKind::ConstUnsignedInt(lhs),
                     AstKind::ConstUnsignedInt(rhs),
                 ) => {
                     let res = if *lhs != *rhs { 1 } else { 0 };
-                    as_const_unsigned_int(arena, res, scope)
+                    as_const_int(arena, res, scope)
                 }
                 (
                     AstKind::ConstUnsignedLong(lhs),
                     AstKind::ConstUnsignedLong(rhs),
                 ) => {
                     let res = if *lhs != *rhs { 1 } else { 0 };
-                    as_const_unsigned_long(arena, res, scope)
+                    as_const_int(arena, res, scope)
                 }
                 _ => id,
             }
@@ -462,21 +462,21 @@ fn fold_node(arena: &mut AstArena, id: AstId) -> AstId {
                 }
                 (AstKind::ConstLong(lhs), AstKind::ConstLong(rhs)) => {
                     let res = if *lhs < *rhs { 1 } else { 0 };
-                    as_const_long(arena, res, scope)
+                    as_const_int(arena, res, scope)
                 }
                 (
                     AstKind::ConstUnsignedInt(lhs),
                     AstKind::ConstUnsignedInt(rhs),
                 ) => {
                     let res = if *lhs < *rhs { 1 } else { 0 };
-                    as_const_unsigned_int(arena, res, scope)
+                    as_const_int(arena, res, scope)
                 }
                 (
                     AstKind::ConstUnsignedLong(lhs),
                     AstKind::ConstUnsignedLong(rhs),
                 ) => {
                     let res = if *lhs < *rhs { 1 } else { 0 };
-                    as_const_unsigned_long(arena, res, scope)
+                    as_const_int(arena, res, scope)
                 }
                 _ => id,
             }
@@ -489,21 +489,21 @@ fn fold_node(arena: &mut AstArena, id: AstId) -> AstId {
                 }
                 (AstKind::ConstLong(lhs), AstKind::ConstLong(rhs)) => {
                     let res = if *lhs <= *rhs { 1 } else { 0 };
-                    as_const_long(arena, res, scope)
+                    as_const_int(arena, res, scope)
                 }
                 (
                     AstKind::ConstUnsignedInt(lhs),
                     AstKind::ConstUnsignedInt(rhs),
                 ) => {
                     let res = if *lhs <= *rhs { 1 } else { 0 };
-                    as_const_unsigned_int(arena, res, scope)
+                    as_const_int(arena, res, scope)
                 }
                 (
                     AstKind::ConstUnsignedLong(lhs),
                     AstKind::ConstUnsignedLong(rhs),
                 ) => {
                     let res = if *lhs <= *rhs { 1 } else { 0 };
-                    as_const_unsigned_long(arena, res, scope)
+                    as_const_int(arena, res, scope)
                 }
                 _ => id,
             }
@@ -516,21 +516,21 @@ fn fold_node(arena: &mut AstArena, id: AstId) -> AstId {
                 }
                 (AstKind::ConstLong(lhs), AstKind::ConstLong(rhs)) => {
                     let res = if *lhs > *rhs { 1 } else { 0 };
-                    as_const_long(arena, res, scope)
+                    as_const_int(arena, res, scope)
                 }
                 (
                     AstKind::ConstUnsignedInt(lhs),
                     AstKind::ConstUnsignedInt(rhs),
                 ) => {
                     let res = if *lhs > *rhs { 1 } else { 0 };
-                    as_const_unsigned_int(arena, res, scope)
+                    as_const_int(arena, res, scope)
                 }
                 (
                     AstKind::ConstUnsignedLong(lhs),
                     AstKind::ConstUnsignedLong(rhs),
                 ) => {
                     let res = if *lhs > *rhs { 1 } else { 0 };
-                    as_const_unsigned_long(arena, res, scope)
+                    as_const_int(arena, res, scope)
                 }
                 _ => id,
             }
@@ -543,21 +543,21 @@ fn fold_node(arena: &mut AstArena, id: AstId) -> AstId {
                 }
                 (AstKind::ConstLong(lhs), AstKind::ConstLong(rhs)) => {
                     let res = if *lhs >= *rhs { 1 } else { 0 };
-                    as_const_long(arena, res, scope)
+                    as_const_int(arena, res, scope)
                 }
                 (
                     AstKind::ConstUnsignedInt(lhs),
                     AstKind::ConstUnsignedInt(rhs),
                 ) => {
                     let res = if *lhs >= *rhs { 1 } else { 0 };
-                    as_const_unsigned_int(arena, res, scope)
+                    as_const_int(arena, res, scope)
                 }
                 (
                     AstKind::ConstUnsignedLong(lhs),
                     AstKind::ConstUnsignedLong(rhs),
                 ) => {
                     let res = if *lhs >= *rhs { 1 } else { 0 };
-                    as_const_unsigned_long(arena, res, scope)
+                    as_const_int(arena, res, scope)
                 }
                 _ => id,
             }
@@ -610,6 +610,9 @@ fn fold_node(arena: &mut AstArena, id: AstId) -> AstId {
             }
             _ => id,
         },
+        AstKind::SizeOf { size, .. } => {
+            as_const_unsigned_long(arena, *size as u64, scope)
+        }
         AstKind::Cast { expr: inner, .. } => {
             let ty = arena[id].ty.clone();
 
@@ -757,7 +760,11 @@ pub fn is_const_expr(arena: &AstArena, id: AstId) -> bool {
 }
 
 pub fn is_null_pointer_const_expr(arena: &AstArena, id: AstId) -> bool {
-    if is_const_int_expr(arena, id) && const_int_value(arena, id) == 0 {
+    let ty = &arena[id].ty;
+
+    if !is_int_type(ty) && !is_void_pointer_type(ty) {
+        false
+    } else if is_const_int_expr(arena, id) && const_int_value(arena, id) == 0 {
         true
     } else {
         is_const_unsigned_int_expr(arena, id)
@@ -1015,6 +1022,14 @@ impl AstVisitor for Folder {
     }
 
     fn visit_complement(
+        &mut self,
+        s: &mut AstStage<'_>,
+        id: AstId,
+    ) -> Result<(), Error> {
+        self.fold(s, id)
+    }
+
+    fn visit_size_of(
         &mut self,
         s: &mut AstStage<'_>,
         id: AstId,

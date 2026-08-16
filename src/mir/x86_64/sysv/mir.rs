@@ -1280,7 +1280,7 @@ impl MirGenerator {
         ty: &TypeRef,
         func: TacId,
         args: &[TacId],
-        dst: TacId,
+        dst: Option<TacId>,
     ) -> MirId {
         let arg_regs = [
             Register::Rdi,
@@ -1346,15 +1346,20 @@ impl MirGenerator {
         }
 
         let v1 = self.expr(func);
-        let v2 = self.alloc(Mir::Op(Op::Call(v1)));
-        self.emit(v2);
+        let mut last = self.alloc(Mir::Op(Op::Call(v1)));
 
         let pop_bytes = 8 * stack_args.len() + stack_padding;
 
         if pop_bytes > 0 {
-            let v3 = self.alloc(Mir::Op(Op::PopBytes(pop_bytes)));
-            self.emit(v3);
+            self.emit(last);
+            last = self.alloc(Mir::Op(Op::PopBytes(pop_bytes)));
         }
+
+        let Some(dst) = dst else {
+            return last;
+        };
+
+        self.emit(last);
 
         let v4 = self.expr(dst);
 
@@ -1752,7 +1757,11 @@ impl MirGenerator {
         }
     }
 
-    fn return_stmt(&mut self, ty: &TypeRef, lhs: TacId) -> MirId {
+    fn return_stmt(&mut self, ty: &TypeRef, lhs: Option<TacId>) -> MirId {
+        let Some(lhs) = lhs else {
+            return self.alloc(Mir::Op(Op::Ret));
+        };
+
         let v0 = self.expr(lhs);
 
         if is_double_type(ty) {
