@@ -83,10 +83,4 @@ impl Abi for SysvAbi {
     fn stack_alignment(&self) -> usize {
         16
     }
-    fn max_gp_arg_regs(&self) -> usize {
-        6
-    }
-    fn max_fp_arg_regs(&self) -> usize {
-        8
-    }
 }

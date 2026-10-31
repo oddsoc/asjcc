@@ -57,6 +57,7 @@ impl Tree for AirStage {
                 | Op::Not { src, dst, .. }
                 | Op::Copy { src, dst, .. }
                 | Op::CopyToOffset { src, dst, .. }
+                | Op::CopyFromOffset { src, dst, .. }
                 | Op::GetAddr { src, dst, .. }
                 | Op::Load { src, dst, .. }
                 | Op::Store { src, dst, .. } => match index {
@@ -109,7 +110,9 @@ impl Tree for AirStage {
                 | Operand::Str(_)
                 | Operand::Pseudo(..)
                 | Operand::Sym(..) => None,
-                Operand::PlainOperand(id) | Operand::DereferencedPtr(id) => {
+                Operand::PlainOperand(id)
+                | Operand::DereferencedPtr(id)
+                | Operand::SubObject { base: id, .. } => {
                     if index == 0 {
                         Some(*id)
                     } else {
@@ -198,6 +201,9 @@ pub trait AirVisitor {
             Tac::Op(Op::CopyToOffset { .. }) => {
                 self.visit_copy_to_offset(stage, id)
             }
+            Tac::Op(Op::CopyFromOffset { .. }) => {
+                self.visit_copy_from_offset(stage, id)
+            }
             Tac::Op(Op::Jump(_)) => self.visit_jump(stage, id),
             Tac::Op(Op::JumpOnZero { .. }) => {
                 self.visit_jump_on_zero(stage, id)
@@ -220,6 +226,9 @@ pub trait AirVisitor {
             }
             Tac::Operand(Operand::DereferencedPtr(_)) => {
                 self.visit_dereferenced_ptr(stage, id)
+            }
+            Tac::Operand(Operand::SubObject { .. }) => {
+                self.visit_sub_object(stage, id)
             }
             Tac::Operand(Operand::Sym(..)) => self.visit_sym(stage, id),
             Tac::Object(Object::StaticInit(..)) => {
@@ -464,6 +473,14 @@ pub trait AirVisitor {
         Ok(())
     }
 
+    fn visit_copy_from_offset(
+        &mut self,
+        _s: &mut AirStage,
+        _id: TacId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
     fn visit_jump(
         &mut self,
         _s: &mut AirStage,
@@ -569,6 +586,14 @@ pub trait AirVisitor {
     }
 
     fn visit_dereferenced_ptr(
+        &mut self,
+        _s: &mut AirStage,
+        _id: TacId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn visit_sub_object(
         &mut self,
         _s: &mut AirStage,
         _id: TacId,

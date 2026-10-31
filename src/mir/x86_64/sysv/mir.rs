@@ -32,7 +32,8 @@ use crate::walk::Pass;
 use crate::walk::mir::MirVisitor;
 
 use crate::types::{
-    TypeRef, alignment_of, is_array_type, is_double_type, is_signed, size_of,
+    TypeKind, TypeRef, alignment_of, as_base_type, double_type, is_array_type,
+    is_double_type, is_signed, is_struct_type, long_type, size_of,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -248,7 +249,7 @@ pub enum Operand {
         off: i32,
     },
     Reg(Register),
-    Sym(String),
+    Sym(String, i32),
 }
 
 #[derive(Debug, PartialEq, Clone)]
@@ -334,6 +335,38 @@ pub enum Mir {
     Operand(Operand, usize),
     Object(Object),
     Meta(Meta),
+}
+
+const GP_ARG_REGS: [Register; 6] = [
+    Register::Rdi,
+    Register::Rsi,
+    Register::Rdx,
+    Register::Rcx,
+    Register::R8,
+    Register::R9,
+];
+
+const FP_ARG_REGS: [Register; 8] = [
+    Register::Xmm0,
+    Register::Xmm1,
+    Register::Xmm2,
+    Register::Xmm3,
+    Register::Xmm4,
+    Register::Xmm5,
+    Register::Xmm6,
+    Register::Xmm7,
+];
+
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum Class {
+    Integer,
+    Sse,
+}
+
+struct ArgLocs {
+    // The register, the argument, and which eightbyte of it goes there.
+    regs: Vec<(Register, TacId, usize)>,
+    stack: Vec<TacId>,
 }
 
 type VarMap = HashMap<String, MirId>;
@@ -704,10 +737,10 @@ impl MirGenerator {
         let v0 = self.expr(lhs);
         let v1 = self.expr(rhs);
         let v2 = self.expr(dst);
-        let rbx = self.alloc(Mir::Operand(Operand::Reg(Register::Rbx), 8));
+        let r10 = self.alloc(Mir::Operand(Operand::Reg(Register::R10), 8));
         let rdx = self.alloc(Mir::Operand(Operand::Reg(Register::Rdx), 8));
 
-        let v3 = self.mov(v0, rbx);
+        let v3 = self.mov(v0, r10);
         self.emit(v3);
         let v4 = self.mov(v1, rdx);
         self.emit(v4);
@@ -735,16 +768,16 @@ impl MirGenerator {
 
         let v10 = self.alloc(Mir::Operand(
             Operand::Idx {
-                base: rbx,
+                base: r10,
                 index: rdx,
                 scale,
                 off: 0,
             },
             8,
         ));
-        let v11 = self.alloc(Mir::Op(Op::Lea(v10, rbx, 8)));
+        let v11 = self.alloc(Mir::Op(Op::Lea(v10, r10, 8)));
 
-        self.op_res(v11, rbx, v2)
+        self.op_res(v11, r10, v2)
     }
 
     fn subtract(
@@ -1019,6 +1052,68 @@ impl MirGenerator {
         self.mov(v0, v1)
     }
 
+    fn copy_struct(&mut self, ty: &TypeRef, src: TacId, dst: TacId) -> MirId {
+        let v0 = self.expr(src);
+        let v1 = self.expr(dst);
+        self.copy_bytes(v0, v1, size_of(ty))
+    }
+
+    // Refers to part of an object in memory.
+    fn part_of(&mut self, object: MirId, off: usize, size: usize) -> MirId {
+        let off = off as i32;
+        let part = match &self.arena[object.0] {
+            Mir::Operand(Operand::Mem(base, base_off), _) => {
+                Operand::Mem(*base, base_off + off)
+            }
+            Mir::Operand(Operand::Sym(name, base_off), _) => {
+                Operand::Sym(name.clone(), base_off + off)
+            }
+            _ => unreachable!(),
+        };
+        self.alloc(Mir::Operand(part, size))
+    }
+
+    // Copies exactly this many bytes, as what follows may not be accessible.
+    // Only r11 is overwritten. The last move is returned rather than emitted.
+    fn copy_bytes(&mut self, src: MirId, dst: MirId, size: usize) -> MirId {
+        let mut pos = 0;
+
+        loop {
+            let width = match size - pos {
+                8.. => 8,
+                4..8 => 4,
+                _ => 1,
+            };
+            let v0 = self.part_of(src, pos, width);
+            let v1 = self.part_of(dst, pos, width);
+            let v2 = self.mov(v0, v1);
+
+            pos += width;
+            if pos >= size {
+                return v2;
+            }
+            self.emit(v2);
+        }
+    }
+
+    fn copy_from_offset(
+        &mut self,
+        ty: &TypeRef,
+        src: TacId,
+        off: usize,
+        dst: TacId,
+    ) -> MirId {
+        let v0 = self.expr(src);
+        let v1 = self.part_of(v0, off, size_of(ty));
+        let v2 = self.expr(dst);
+
+        if is_struct_type(ty) {
+            self.copy_bytes(v1, v2, size_of(ty))
+        } else {
+            self.mov(v1, v2)
+        }
+    }
+
     fn copy_to_offset(
         &mut self,
         ty: &TypeRef,
@@ -1027,20 +1122,12 @@ impl MirGenerator {
         off: usize,
     ) -> MirId {
         let v0 = self.expr(lhs);
-
         let v1 = self.expr(dst);
-        let base_off = match &self.arena[v1.0] {
-            Mir::Operand(Operand::Mem(_, base_off), _) => *base_off,
-            _ => unreachable!(),
-        };
+        let v2 = self.part_of(v1, off, size_of(ty));
 
-        let rbp = self.alloc(Mir::Operand(Operand::Reg(Register::Rbp), 8));
-        let v2 = self.alloc(Mir::Operand(
-            Operand::Mem(rbp, base_off + off as i32),
-            size_of(ty),
-        ));
-
-        if is_double_type(ty) {
+        if is_struct_type(ty) {
+            self.copy_bytes(v0, v2, size_of(ty))
+        } else if is_double_type(ty) {
             let xmm0 =
                 self.alloc(Mir::Operand(Operand::Reg(Register::Xmm0), 8));
             let v3 = self.alloc(Mir::Op(Op::Movsd(v0, xmm0)));
@@ -1248,31 +1335,115 @@ impl MirGenerator {
         }
     }
 
-    fn classify_args(
-        &self,
-        args: &[TacId],
-    ) -> (Vec<TacId>, Vec<TacId>, Vec<TacId>) {
-        let mut gp_reg_args: Vec<TacId> = Vec::new();
-        let mut fp_reg_args: Vec<TacId> = Vec::new();
-        let mut stack_args: Vec<TacId> = Vec::new();
+    fn operand_type(&self, id: TacId) -> TypeRef {
+        match &self.tac_arena[id] {
+            Tac::Operand(
+                tac::Operand::Integer { ty, .. }
+                | tac::Operand::Pseudo(ty, _)
+                | tac::Operand::Sym(ty, _),
+            ) => ty.clone(),
+            Tac::Operand(tac::Operand::Double(_)) => double_type(),
+            _ => unreachable!(),
+        }
+    }
 
-        for arg in args {
-            if self.is_double(*arg) {
-                if fp_reg_args.len() < self.abi.max_fp_arg_regs() {
-                    fp_reg_args.push(*arg);
-                } else {
-                    stack_args.push(*arg);
-                }
-            } else {
-                if gp_reg_args.len() < self.abi.max_gp_arg_regs() {
-                    gp_reg_args.push(*arg);
-                } else {
-                    stack_args.push(*arg);
-                }
+    fn assign_args(&self, args: &[TacId], first_gp_reg: usize) -> ArgLocs {
+        let mut locs = ArgLocs {
+            regs: Vec::new(),
+            stack: Vec::new(),
+        };
+        let mut gp_regs = GP_ARG_REGS[first_gp_reg..].iter();
+        let mut fp_regs = FP_ARG_REGS.iter();
+
+        for &arg in args {
+            let ty = self.operand_type(arg);
+            let classes = classify(&ty);
+            let nr_fp = classes.iter().filter(|c| **c == Class::Sse).count();
+            let nr_gp = classes.len() - nr_fp;
+
+            // An argument is never split between registers and the stack.
+            if classes.is_empty()
+                || nr_gp > gp_regs.len()
+                || nr_fp > fp_regs.len()
+            {
+                locs.stack.push(arg);
+                continue;
+            }
+
+            for (idx, class) in classes.iter().enumerate() {
+                let reg = match class {
+                    Class::Integer => *gp_regs.next().unwrap(),
+                    Class::Sse => *fp_regs.next().unwrap(),
+                };
+                locs.regs.push((reg, arg, idx));
             }
         }
 
-        (gp_reg_args, fp_reg_args, stack_args)
+        locs
+    }
+
+    fn return_regs(classes: &[Class]) -> Vec<Register> {
+        let mut gp_regs = [Register::Rax, Register::Rdx].into_iter();
+        let mut fp_regs = [Register::Xmm0, Register::Xmm1].into_iter();
+
+        classes
+            .iter()
+            .map(|class| match class {
+                Class::Integer => gp_regs.next().unwrap(),
+                Class::Sse => fp_regs.next().unwrap(),
+            })
+            .collect()
+    }
+
+    // Loads an eightbyte of a value into a register. One which only partly
+    // belongs to the value goes via the stack, so that the bytes after the
+    // value aren't read.
+    fn load_eightbyte(&mut self, value: MirId, idx: usize, reg: Register) {
+        let size = (self.operand_size(value) - idx * 8).min(8);
+        let v0 = if idx > 0 || size < self.operand_size(value) {
+            self.part_of(value, idx * 8, size)
+        } else {
+            value
+        };
+
+        let v0 = if matches!(size, 1 | 4 | 8) {
+            v0
+        } else {
+            let slot = self.stack_variable(&long_type(false), ".eightbyte");
+            let copy = self.copy_bytes(v0, slot, size);
+            self.emit(copy);
+            slot
+        };
+
+        let v1 = self.reg_for(reg, v0);
+        let v2 = self.mov_reg(v0, v1, reg);
+        self.emit(v2);
+    }
+
+    fn store_eightbyte(&mut self, reg: Register, value: MirId, idx: usize) {
+        let size = (self.operand_size(value) - idx * 8).min(8);
+        let v0 = self.part_of(value, idx * 8, size);
+
+        if matches!(size, 1 | 4 | 8) {
+            let v1 = self.reg_for(reg, v0);
+            let v2 = self.mov_reg(v1, v0, reg);
+            self.emit(v2);
+        } else {
+            let slot = self.stack_variable(&long_type(false), ".eightbyte");
+            let v1 = self.reg_for(reg, slot);
+            let v2 = self.mov(v1, slot);
+            self.emit(v2);
+            let copy = self.copy_bytes(slot, v0, size);
+            self.emit(copy);
+        }
+    }
+
+    fn mov_reg(&mut self, src: MirId, dst: MirId, reg: Register) -> MirId {
+        if FP_ARG_REGS.contains(&reg) {
+            self.alloc(Mir::Op(Op::Movsd(src, dst)))
+        } else {
+            self.mov(src, dst)
+        }
     }
 
     fn call(
@@ -1282,54 +1453,40 @@ impl MirGenerator {
         args: &[TacId],
         dst: Option<TacId>,
     ) -> MirId {
-        let arg_regs = [
-            Register::Rdi,
-            Register::Rsi,
-            Register::Rdx,
-            Register::Rcx,
-            Register::R8,
-            Register::R9,
-        ];
-        let fp_arg_regs = [
-            Register::Xmm0,
-            Register::Xmm1,
-            Register::Xmm2,
-            Register::Xmm3,
-            Register::Xmm4,
-            Register::Xmm5,
-            Register::Xmm6,
-            Register::Xmm7,
-        ];
+        let returns_in_memory =
+            dst.is_some() && is_struct_type(ty) && classify(ty).is_empty();
 
-        let (gp_reg_args, fp_reg_args, stack_args) = self.classify_args(args);
+        let locs = self.assign_args(args, returns_in_memory as usize);
 
+        let stack_size: usize = locs
+            .stack
+            .iter()
+            .map(|arg| stack_arg_size(&self.operand_type(*arg)))
+            .sum();
         let stack_align = self.abi.stack_alignment();
         let stack_padding =
-            (stack_align - (stack_args.len() * 8 % stack_align)) % stack_align;
+            (stack_align - (stack_size % stack_align)) % stack_align;
 
         if stack_padding != 0 {
             let v0 = self.alloc(Mir::Op(Op::PushBytes(stack_padding)));
             self.emit(v0);
         }
 
-        for (i, arg) in gp_reg_args.iter().enumerate() {
+        for arg in locs.stack.iter().rev() {
+            let ty = self.operand_type(*arg);
             let v1 = self.expr(*arg);
-            let v2 = self.reg_for(arg_regs[i], v1);
-            let op_size = self.operand_size(v2);
-            let v3 = self.alloc(Mir::Op(Op::Mov(v1, v2, op_size)));
-            self.emit(v3);
-        }
-
-        for (i, arg) in fp_reg_args.iter().enumerate() {
-            let v1 = self.expr(*arg);
-            let v2 = self.reg_for(fp_arg_regs[i], v1);
-            let v3 = self.alloc(Mir::Op(Op::Movsd(v1, v2)));
-            self.emit(v3);
-        }
-
-        for arg in stack_args.iter().rev() {
-            let v1 = self.expr(*arg);
-            if is_register(&self.arena[v1.0]) || is_immediate(&self.arena[v1.0])
+            if is_struct_type(&ty) {
+                let v2 =
+                    self.alloc(Mir::Op(Op::PushBytes(stack_arg_size(&ty))));
+                self.emit(v2);
+                let rsp =
+                    self.alloc(Mir::Operand(Operand::Reg(Register::Rsp), 8));
+                let v3 = self
+                    .alloc(Mir::Operand(Operand::Mem(rsp, 0), size_of(&ty)));
+                let v4 = self.copy_bytes(v1, v3, size_of(&ty));
+                self.emit(v4);
+            } else if is_register(&self.arena[v1.0])
+                || is_immediate(&self.arena[v1.0])
             {
                 let v2 = self.push(v1);
                 self.emit(v2);
@@ -1345,10 +1502,22 @@ impl MirGenerator {
             }
         }
 
+        for (reg, arg, idx) in locs.regs {
+            let v1 = self.expr(arg);
+            self.load_eightbyte(v1, idx, reg);
+        }
+
+        if returns_in_memory && let Some(dst) = dst {
+            let v1 = self.expr(dst);
+            let rdi = self.alloc(Mir::Operand(Operand::Reg(Register::Rdi), 8));
+            let v2 = self.alloc(Mir::Op(Op::Lea(v1, rdi, 8)));
+            self.emit(v2);
+        }
+
         let v1 = self.expr(func);
         let mut last = self.alloc(Mir::Op(Op::Call(v1)));
 
-        let pop_bytes = 8 * stack_args.len() + stack_padding;
+        let pop_bytes = stack_size + stack_padding;
 
         if pop_bytes > 0 {
             self.emit(last);
@@ -1359,9 +1528,22 @@ impl MirGenerator {
             return last;
         };
 
+        if returns_in_memory {
+            return last;
+        }
+
         self.emit(last);
 
         let v4 = self.expr(dst);
+
+        if is_struct_type(ty) {
+            let regs = Self::return_regs(&classify(ty));
+            for (idx, reg) in regs.into_iter().enumerate() {
+                self.store_eightbyte(reg, v4, idx);
+            }
+            // The last store has to be the one returned.
+            return self.mir_ids.pop().unwrap();
+        }
 
         if is_double_type(ty) {
             let v5 = self.reg_for(Register::Xmm0, v4);
@@ -1395,6 +1577,10 @@ impl MirGenerator {
         let rax = self.alloc(Mir::Operand(Operand::Reg(Register::Rax), 8));
         let v3 = self.alloc(Mir::Operand(Operand::Mem(rax, 0), size_of(ty)));
 
+        if is_struct_type(ty) {
+            return self.copy_bytes(v3, v1, size_of(ty));
+        }
+
         self.mov(v3, v1)
     }
 
@@ -1417,6 +1603,10 @@ impl MirGenerator {
 
         let rax = self.alloc(Mir::Operand(Operand::Reg(Register::Rax), 8));
         let v3 = self.alloc(Mir::Operand(Operand::Mem(rax, 0), size_of(ty)));
+
+        if is_struct_type(ty) {
+            return self.copy_bytes(v0, v3, size_of(ty));
+        }
 
         let v4 = if is_register(&self.arena[v0.0]) {
             v0
@@ -1509,9 +1699,15 @@ impl MirGenerator {
                 rhs,
                 dst,
             }) => self.not_eq(*lhs, *rhs, *dst),
+            Tac::Op(tac::Op::Copy { ty, src, dst }) if is_struct_type(ty) => {
+                self.copy_struct(ty, *src, *dst)
+            }
             Tac::Op(tac::Op::Copy { ty: _, src, dst }) => self.copy(*src, *dst),
             Tac::Op(tac::Op::CopyToOffset { ty, src, dst, off }) => {
                 self.copy_to_offset(ty, *src, *dst, *off)
+            }
+            Tac::Op(tac::Op::CopyFromOffset { ty, src, off, dst }) => {
+                self.copy_from_offset(ty, *src, *off, *dst)
             }
             Tac::Op(tac::Op::AddPtr {
                 lhs,
@@ -1569,8 +1765,9 @@ impl MirGenerator {
                 self.jump_on_not_zero(*expr, *label)
             }
             Tac::Meta(tac::Meta::Label(idx)) => self.label(*idx),
-            Tac::Operand(tac::Operand::Sym(ty, name)) => self
-                .alloc(Mir::Operand(Operand::Sym(name.clone()), size_of(ty))),
+            Tac::Operand(tac::Operand::Sym(ty, name)) => self.alloc(
+                Mir::Operand(Operand::Sym(name.clone(), 0), size_of(ty)),
+            ),
             Tac::Op(tac::Op::Call {
                 ty,
                 func,
@@ -1595,6 +1792,7 @@ impl MirGenerator {
         &mut self,
         name: &str,
         global: bool,
+        return_ty: &TypeRef,
         params: &[TacId],
         body: &[TacId],
     ) {
@@ -1605,59 +1803,34 @@ impl MirGenerator {
 
         self.stack_top = 0;
 
-        let arg_regs = [
-            Register::Rdi,
-            Register::Rsi,
-            Register::Rdx,
-            Register::Rcx,
-            Register::R8,
-            Register::R9,
-        ];
-        let fp_arg_regs = [
-            Register::Xmm0,
-            Register::Xmm1,
-            Register::Xmm2,
-            Register::Xmm3,
-            Register::Xmm4,
-            Register::Xmm5,
-            Register::Xmm6,
-            Register::Xmm7,
-        ];
+        let returns_in_memory =
+            is_struct_type(return_ty) && classify(return_ty).is_empty();
 
-        let (gp_reg_params, fp_reg_params, stack_params) =
-            self.classify_args(params);
-
-        for (i, param) in gp_reg_params.iter().enumerate() {
-            let v0 = self.expr(*param);
-            let v1 = self.reg_for(arg_regs[i], v0);
-            let op_size = self.operand_size(v0);
-            let v2 = self.alloc(Mir::Op(Op::Mov(v1, v0, op_size)));
-            self.emit(v2);
+        if returns_in_memory {
+            let v0 = self.stack_variable(&long_type(false), ".return_ptr");
+            let rdi = self.reg_for(Register::Rdi, v0);
+            let v1 = self.mov(rdi, v0);
+            self.emit(v1);
         }
 
-        for (i, param) in fp_reg_params.iter().enumerate() {
-            let v0 = self.expr(*param);
-            let v1 = self.reg_for(fp_arg_regs[i], v0);
-            let v2 = self.alloc(Mir::Op(Op::Movsd(v1, v0)));
-            self.emit(v2);
+        let locs = self.assign_args(params, returns_in_memory as usize);
+
+        for (reg, param, idx) in locs.regs {
+            let v0 = self.expr(param);
+            self.store_eightbyte(reg, v0, idx);
         }
 
         let mut off = 16;
 
-        for param in stack_params.iter() {
-            let v0 = self.expr(*param);
+        for param in locs.stack {
+            let ty = self.operand_type(param);
+            let v0 = self.expr(param);
             let rbp = self.alloc(Mir::Operand(Operand::Reg(Register::Rbp), 8));
-            let v1 = self.alloc(Mir::Operand(
-                Operand::Mem(rbp, off),
-                self.operand_size(v0),
-            ));
-
-            let v2 = self.reg_for(Register::R10, v1);
-            let v3 = self.mov(v1, v2);
-            self.emit(v3);
-            let v4 = self.mov(v2, v0);
-            self.emit(v4);
-            off += 8;
+            let v1 =
+                self.alloc(Mir::Operand(Operand::Mem(rbp, off), size_of(&ty)));
+            let v2 = self.copy_bytes(v1, v0, size_of(&ty));
+            self.emit(v2);
+            off += stack_arg_size(&ty) as i32;
         }
 
         for op in body {
@@ -1764,7 +1937,25 @@ impl MirGenerator {
 
         let v0 = self.expr(lhs);
 
-        if is_double_type(ty) {
+        if is_struct_type(ty) {
+            let classes = classify(ty);
+
+            if classes.is_empty() {
+                let v1 = self.stack_variable(&long_type(false), ".return_ptr");
+                let rax = self.reg_for(Register::Rax, v1);
+                let v2 = self.mov(v1, rax);
+                self.emit(v2);
+                let v3 =
+                    self.alloc(Mir::Operand(Operand::Mem(rax, 0), size_of(ty)));
+                let v4 = self.copy_bytes(v0, v3, size_of(ty));
+                self.emit(v4);
+            } else {
+                let regs = Self::return_regs(&classes);
+                for (idx, reg) in regs.into_iter().enumerate() {
+                    self.load_eightbyte(v0, idx, reg);
+                }
+            }
+        } else if is_double_type(ty) {
             let v1 = self.reg_for(Register::Xmm0, v0);
             if v0 != v1 {
                 let v2 = self.alloc(Mir::Op(Op::Movsd(v0, v1)));
@@ -1788,10 +1979,11 @@ impl MirGenerator {
             Tac::Object(tac::Object::Function {
                 name,
                 global,
+                return_ty,
                 params,
                 tac,
             }) => {
-                self.function(name, *global, params, tac);
+                self.function(name, *global, return_ty, params, tac);
             }
             Tac::Object(tac::Object::Data(
                 ty,
@@ -2284,6 +2476,44 @@ impl AbstractMirGenerator for MirGenerator {
     }
 }
 
+// The class of each eightbyte of a value, or nothing if it goes in memory.
+fn classify(ty: &TypeRef) -> Vec<Class> {
+    let size = size_of(ty);
+    if size > 16 {
+        return Vec::new();
+    }
+
+    let mut classes = vec![Class::Sse; size.div_ceil(8)];
+    classify_fields(ty, 0, &mut classes);
+    classes
+}
+
+fn classify_fields(ty: &TypeRef, off: usize, classes: &mut [Class]) {
+    match &ty.kind {
+        TypeKind::Struct(def) => {
+            for member in def.members() {
+                classify_fields(&member.ty, off + member.offset, classes);
+            }
+        }
+        TypeKind::Array(len) => {
+            let elem_ty = as_base_type(ty);
+            for idx in 0..*len {
+                classify_fields(
+                    &elem_ty,
+                    off + idx * size_of(&elem_ty),
+                    classes,
+                );
+            }
+        }
+        TypeKind::Double => {}
+        _ => classes[off / 8] = Class::Integer,
+    }
+}
+
+fn stack_arg_size(ty: &TypeRef) -> usize {
+    size_of(ty).next_multiple_of(8)
+}
+
 fn alloc_mir(arena: &mut Vec<Mir>, mir: Mir) -> MirId {
     let id = MirId(arena.len());
     arena.push(mir);
@@ -2331,7 +2561,7 @@ fn is_memory(mir: &Mir) -> bool {
     matches!(
         mir,
         Mir::Operand(Operand::Mem(_, _), _)
-            | Mir::Operand(Operand::Sym(_), _)
+            | Mir::Operand(Operand::Sym(..), _)
             | Mir::Operand(Operand::Idx { .. }, _)
     )
 }

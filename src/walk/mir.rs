@@ -103,7 +103,7 @@ impl Tree for MirStage {
                 }
             },
             Mir::Operand(op, _) => match op {
-                Operand::Imm(_) | Operand::Reg(_) | Operand::Sym(_) => None,
+                Operand::Imm(_) | Operand::Reg(_) | Operand::Sym(..) => None,
                 Operand::Mem(base, _) => {
                     if index == 0 {
                         Some(*base)
@@ -189,7 +189,7 @@ pub trait MirVisitor {
             Mir::Operand(Operand::Mem(..), _) => self.visit_mem(stage, id),
             Mir::Operand(Operand::Idx { .. }, _) => self.visit_idx(stage, id),
             Mir::Operand(Operand::Reg(_), _) => self.visit_reg(stage, id),
-            Mir::Operand(Operand::Sym(_), _) => self.visit_sym(stage, id),
+            Mir::Operand(Operand::Sym(..), _) => self.visit_sym(stage, id),
             Mir::Object(Object::Function { .. }) => {
                 self.visit_function(stage, id)
             }

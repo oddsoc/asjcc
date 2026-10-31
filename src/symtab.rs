@@ -22,6 +22,7 @@
  */
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use crate::ast::*;
 use crate::errors::{
@@ -124,6 +125,7 @@ pub struct Scope {
     kind: ScopeKind,
     name_map: HashMap<String, String>,
     labels: Labels,
+    tags: HashMap<String, StructRef>,
 }
 
 #[derive(Debug, PartialEq, Clone, Copy)]
@@ -186,6 +188,7 @@ impl ScopeArena {
             kind: ScopeKind::File,
             name_map: HashMap::new(),
             labels: HashMap::new(),
+            tags: HashMap::new(),
         }];
         ScopeArena { arena, next_id: 1 }
     }
@@ -199,6 +202,7 @@ impl ScopeArena {
             kind,
             name_map: HashMap::new(),
             labels: HashMap::new(),
+            tags: HashMap::new(),
         });
         new_id
     }
@@ -339,6 +343,33 @@ impl SymTab {
 
     pub fn get_label(&self, id: ScopeId, name: &str) -> Option<AstId> {
         self.scopes.get_label(id, name)
+    }
+
+    pub fn declare_tag(
+        &mut self,
+        id: ScopeId,
+        name: &str,
+        is_union: bool,
+    ) -> StructRef {
+        self.scopes.arena[id.0]
+            .tags
+            .entry(name.to_string())
+            .or_insert_with(|| {
+                Rc::new(StructType::new(Some(name.to_string()), is_union))
+            })
+            .clone()
+    }
+
+    pub fn get_tag(&self, mut id: ScopeId, name: &str) -> Option<StructRef> {
+        loop {
+            if let Some(def) = self.scopes.arena[id.0].tags.get(name) {
+                return Some(def.clone());
+            }
+            if !self.scopes.has_parent(id) {
+                return None;
+            }
+            id = self.scopes.parent_of(id);
+        }
     }
 
     fn current_scope_decl(&self, id: ScopeId, name: &str) -> Option<SymId> {

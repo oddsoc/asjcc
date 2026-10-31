@@ -21,7 +21,9 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
+use std::cell::OnceCell;
 use std::collections::HashSet;
+use std::fmt;
 use std::rc::Rc;
 
 use crate::abi::abi;
@@ -32,6 +34,7 @@ use crate::symtab::*;
 use crate::walk::ast::AstVisitor;
 
 pub type TypeRef = Rc<Type>;
+pub type StructRef = Rc<StructType>;
 
 const IS_SIGNED: u8 = 1;
 const IS_SCALAR: u8 = 1 << 1;
@@ -64,6 +67,94 @@ pub enum TypeKind {
         param_tys: Vec<TypeRef>,
         return_ty: TypeRef,
     },
+    Struct(StructRef),
+}
+
+#[derive(Debug, Clone)]
+pub struct Member {
+    pub name: String,
+    pub ty: TypeRef,
+    pub offset: usize,
+}
+
+struct StructLayout {
+    members: Vec<Member>,
+    alignment: usize,
+    size: usize,
+}
+
+// A struct or union type is only ever equal to itself, however similar its
+// members are to another's. The layout is filled in when the type is completed,
+// so types which referred to it while it was incomplete see it too.
+pub struct StructType {
+    pub tag: Option<String>,
+    pub is_union: bool,
+    pub member_nodes: OnceCell<Vec<AstId>>,
+    layout: OnceCell<StructLayout>,
+}
+
+impl StructType {
+    pub fn new(tag: Option<String>, is_union: bool) -> Self {
+        Self {
+            tag,
+            is_union,
+            member_nodes: OnceCell::new(),
+            layout: OnceCell::new(),
+        }
+    }
+
+    pub fn is_complete(&self) -> bool {
+        self.layout.get().is_some()
+    }
+
+    fn complete(&self, fields: Vec<(String, TypeRef)>) -> bool {
+        let mut members = Vec::new();
+        let mut alignment = 1;
+        let mut size = 0;
+
+        for (name, ty) in fields {
+            let member_align = alignment_of(&ty);
+            let offset = if self.is_union {
+                0
+            } else {
+                usize::next_multiple_of(size, member_align)
+            };
+
+            alignment = alignment.max(member_align);
+            size = size.max(offset + size_of(&ty));
+            members.push(Member { name, ty, offset });
+        }
+
+        let layout = StructLayout {
+            members,
+            alignment,
+            size: size.next_multiple_of(alignment),
+        };
+
+        self.layout.set(layout).is_ok()
+    }
+
+    pub fn members(&self) -> &[Member] {
+        self.layout.get().map_or(&[], |layout| &layout.members)
+    }
+
+    pub fn member(&self, name: &str) -> Option<&Member> {
+        self.members().iter().find(|member| member.name == name)
+    }
+}
+
+impl PartialEq for StructType {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+
+// Members can point back to the struct, so only print its name.
+impl fmt::Debug for StructType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let kind = if self.is_union { "union" } else { "struct" };
+        write!(f, "{} {}", kind, self.tag.as_deref().unwrap_or("<unnamed>"))
+    }
 }
 
 pub fn undefined_type() -> TypeRef {
@@ -155,11 +246,17 @@ pub fn is_signed(ty: &TypeRef) -> bool {
 }
 
 pub fn size_of(ty: &TypeRef) -> usize {
-    ty.size
+    match &ty.kind {
+        TypeKind::Struct(def) => def.layout.get().map_or(0, |l| l.size),
+        _ => ty.size,
+    }
 }
 
 pub fn alignment_of(ty: &TypeRef) -> usize {
-    ty.alignment
+    match &ty.kind {
+        TypeKind::Struct(def) => def.layout.get().map_or(1, |l| l.alignment),
+        _ => ty.alignment,
+    }
 }
 
 pub fn double_type() -> TypeRef {
@@ -206,6 +303,16 @@ pub fn pointer_type(basetype: &TypeRef) -> TypeRef {
     })
 }
 
+pub fn struct_type(def: &StructRef) -> TypeRef {
+    Rc::new(Type {
+        kind: TypeKind::Struct(def.clone()),
+        basetype: None,
+        alignment: 0,
+        size: 0,
+        flags: 0,
+    })
+}
+
 pub fn array_type(basetype: &TypeRef, len: usize) -> TypeRef {
     Rc::new(Type {
         kind: TypeKind::Array(len),
@@ -222,24 +329,6 @@ pub fn base_type(ty: &TypeRef) -> Option<TypeRef> {
 
 pub fn as_base_type(ty: &TypeRef) -> TypeRef {
     if let Some(base_ty) = ty.basetype.clone() {
-        base_ty
-    } else {
-        ty.clone()
-    }
-}
-
-pub fn innermost_base_type(ty: &TypeRef) -> TypeRef {
-    let mut ty_iter = base_type(ty);
-
-    while let Some(base_ty) = &mut ty_iter {
-        if base_ty.basetype.is_some() {
-            ty_iter = base_type(base_ty);
-        } else {
-            break;
-        }
-    }
-
-    if let Some(base_ty) = ty_iter {
         base_ty
     } else {
         ty.clone()
@@ -291,10 +380,21 @@ pub fn is_void_pointer_type(ty: &TypeRef) -> bool {
 }
 
 pub fn is_complete_type(ty: &TypeRef) -> bool {
-    !matches!(
-        ty.kind,
-        TypeKind::Void | TypeKind::Function { .. } | TypeKind::Array(0)
-    )
+    match &ty.kind {
+        TypeKind::Void | TypeKind::Function { .. } | TypeKind::Array(0) => {
+            false
+        }
+        TypeKind::Struct(def) => def.is_complete(),
+        _ => true,
+    }
+}
+
+pub fn is_struct_type(ty: &TypeRef) -> bool {
+    matches!(ty.kind, TypeKind::Struct(_))
+}
+
+pub fn is_incomplete_struct_type(ty: &TypeRef) -> bool {
+    is_struct_type(ty) && !is_complete_type(ty)
 }
 
 pub fn is_array_type(ty: &TypeRef) -> bool {
@@ -375,6 +475,19 @@ fn expect_arithmetic_pointer(
             id,
             TypeChecking(TypeCheckingError::PointerToIncompleteType),
         ))
+    } else {
+        Ok(())
+    }
+}
+
+fn expect_complete_struct(
+    arena: &AstArena,
+    id: AstId,
+    ty: &TypeRef,
+) -> Result<(), Error> {
+    if is_incomplete_struct_type(ty) {
+        Err(arena
+            .node_error(id, TypeChecking(TypeCheckingError::IncompleteStruct)))
     } else {
         Ok(())
     }
@@ -549,6 +662,13 @@ impl TypeAnnotator {
                     ));
                 }
 
+                if block.is_some() {
+                    expect_complete_struct(arena, id, &return_ty)?;
+                    for (param, ty) in params.iter().zip(&param_tys) {
+                        expect_complete_struct(arena, *param, ty)?;
+                    }
+                }
+
                 let ty = Rc::new(Type {
                     kind: TypeKind::Function {
                         param_tys,
@@ -585,7 +705,7 @@ impl TypeAnnotator {
                 type_spec,
                 init,
                 name,
-                ..
+                sym,
             } => {
                 let (_, ty) = self.annotate(arena, symtab, *type_spec)?;
 
@@ -594,6 +714,16 @@ impl TypeAnnotator {
                         id,
                         TypeChecking(TypeCheckingError::VoidVariable),
                     ));
+                }
+
+                // Only a declaration which refers to a variable defined
+                // elsewhere can have an incomplete type.
+                let is_reference = sym.is_some_and(|s| {
+                    has_linkage(symtab, s) && symtab[s].definition.is_none()
+                });
+
+                if !is_reference {
+                    expect_complete_struct(arena, id, &ty)?;
                 }
 
                 arena[id].ty = ty.clone();
@@ -610,8 +740,8 @@ impl TypeAnnotator {
             AstKind::Parameter {
                 type_spec, name, ..
             } => {
-                let (_, ty) =
-                    self.annotate_and_convert(arena, symtab, *type_spec)?;
+                let (_, ty) = self.annotate(arena, symtab, *type_spec)?;
+                let ty = self.type_convert(&ty)?;
 
                 if is_void_type(&ty) {
                     return Err(arena.node_error(
@@ -837,6 +967,26 @@ impl TypeAnnotator {
                 node_ty = int_type(true);
             }
 
+            AstKind::Struct {
+                def,
+                is_union,
+                members,
+                ..
+            } => {
+                if def.is_union != *is_union {
+                    return Err(arena.node_error(
+                        id,
+                        TypeChecking(TypeCheckingError::TagKindMismatch),
+                    ));
+                }
+
+                if let Some(members) = members {
+                    self.complete_struct(arena, symtab, id, def, members)?;
+                }
+
+                node_ty = struct_type(def);
+            }
+
             AstKind::Pointer {
                 base_type_spec,
                 qualifiers: _,
@@ -908,14 +1058,9 @@ impl TypeAnnotator {
                     ));
                 }
 
-                if !is_scalar_type(&lhs_ty) {
-                    return Err(arena.node_error(
-                        id,
-                        TypeChecking(TypeCheckingError::ExpectedScalarType),
-                    ));
-                }
-
-                if !is_scalar_type(&rhs_ty) {
+                if !is_struct_type(&lhs_ty)
+                    && (!is_scalar_type(&lhs_ty) || !is_scalar_type(&rhs_ty))
+                {
                     return Err(arena.node_error(
                         id,
                         TypeChecking(TypeCheckingError::ExpectedScalarType),
@@ -926,6 +1071,30 @@ impl TypeAnnotator {
                 arena[*right] = arena[new_rhs].clone();
 
                 node_ty = lhs_ty;
+            }
+
+            AstKind::Member { expr: inner, name } => {
+                let (_, inner_ty) = self.annotate(arena, symtab, *inner)?;
+
+                let TypeKind::Struct(def) = &inner_ty.kind else {
+                    return Err(arena.node_error(
+                        id,
+                        TypeChecking(TypeCheckingError::ExpectedStructType),
+                    ));
+                };
+
+                expect_complete_struct(arena, id, &inner_ty)?;
+
+                let name = arena.token_str(name);
+                let Some(member) = def.member(name) else {
+                    let name = name.to_string();
+                    return Err(arena.node_error(
+                        id,
+                        TypeChecking(TypeCheckingError::NoSuchMember(name)),
+                    ));
+                };
+
+                node_ty = member.ty.clone();
             }
 
             AstKind::Subscript { left, right } => {
@@ -1248,9 +1417,11 @@ impl TypeAnnotator {
                 let (rhs, rhs_ty) =
                     self.annotate_and_convert(arena, symtab, *right)?;
 
-                let is_void = is_void_type(&mhs_ty) && is_void_type(&rhs_ty);
+                // Neither void nor a struct can be converted to anything else.
+                let is_unconverted = is_match(&mhs_ty, &rhs_ty)
+                    && (is_void_type(&mhs_ty) || is_struct_type(&mhs_ty));
 
-                if !is_void
+                if !is_unconverted
                     && (!is_scalar_type(&mhs_ty) || !is_scalar_type(&rhs_ty))
                 {
                     return Err(arena.node_error(
@@ -1266,8 +1437,8 @@ impl TypeAnnotator {
                     ));
                 }
 
-                let common_ty = if is_void {
-                    void_type()
+                let common_ty = if is_unconverted {
+                    mhs_ty.clone()
                 } else if is_pointer_type(&mhs_ty) || is_pointer_type(&rhs_ty) {
                     get_common_pointer_type(arena, mhs, rhs)?
                 } else {
@@ -1474,6 +1645,8 @@ impl TypeAnnotator {
                     return_ty,
                 } = &call_ty.kind
                 {
+                    expect_complete_struct(arena, id, return_ty)?;
+
                     if args.len() > param_tys.len() {
                         return Err(arena.node_error(
                             id,
@@ -1513,7 +1686,8 @@ impl TypeAnnotator {
                     ));
                 }
 
-                if is_void_type(&base_ty) {
+                if is_void_type(&base_ty) || is_incomplete_struct_type(&base_ty)
+                {
                     return Err(arena.node_error(
                         id,
                         TypeChecking(TypeCheckingError::IncompleteArrayElement),
@@ -1579,7 +1753,9 @@ impl TypeAnnotator {
                     self.annotate(arena, symtab, initialiser.type_spec)?;
                 node_ty = type_spec_ty.clone();
 
-                if !is_array_type(&type_spec_ty) {
+                if !is_array_type(&type_spec_ty)
+                    && !is_struct_type(&type_spec_ty)
+                {
                     return Err(arena.node_error(
                         id,
                         TypeChecking(
@@ -1588,17 +1764,15 @@ impl TypeAnnotator {
                     ));
                 }
 
-                if initialiser.initialisers.is_empty() {
-                    return Err(arena.node_error(
-                        id,
-                        TypeChecking(TypeCheckingError::EmptyInitialiserList),
-                    ));
-                }
-
                 let base_ty = as_base_type(&type_spec_ty);
 
                 for expr in &initialiser.initialisers {
                     let (e, ty) = self.annotate(arena, symtab, *expr)?;
+
+                    // Each member is initialised using its own type.
+                    if is_struct_type(&type_spec_ty) {
+                        continue;
+                    }
 
                     if !is_compatible(&base_ty, &ty) {
                         return Err(arena.node_error(id, TypeChecking(
@@ -1619,6 +1793,49 @@ impl TypeAnnotator {
         arena[id].ty = node_ty.clone();
 
         Ok((id, node_ty))
+    }
+
+    fn complete_struct(
+        &mut self,
+        arena: &mut AstArena,
+        symtab: &SymTab,
+        id: AstId,
+        def: &StructRef,
+        members: &[AstId],
+    ) -> Result<(), Error> {
+        let mut fields: Vec<(String, TypeRef)> = Vec::new();
+
+        for &member in members {
+            let AstKind::Variable {
+                name, type_spec, ..
+            } = &arena[member].kind
+            else {
+                unreachable!()
+            };
+
+            let name = arena.token_str(name).to_string();
+            let (_, ty) = self.annotate(arena, symtab, *type_spec)?;
+
+            let error = if !is_complete_type(&ty) {
+                TypeCheckingError::IncompleteMember(name)
+            } else if fields.iter().any(|(other, _)| *other == name) {
+                TypeCheckingError::DuplicateMember(name)
+            } else {
+                fields.push((name, ty));
+                continue;
+            };
+
+            return Err(arena.node_error(member, TypeChecking(error)));
+        }
+
+        if def.complete(fields) {
+            Ok(())
+        } else {
+            Err(arena.node_error(
+                id,
+                TypeChecking(TypeCheckingError::TagRedefinition),
+            ))
+        }
     }
 
     fn annotate_string_initialiser(
@@ -1661,6 +1878,7 @@ impl TypeAnnotator {
         id: AstId,
     ) -> Result<(AstId, TypeRef), Error> {
         let (node, ty) = self.annotate(arena, symtab, id)?;
+        expect_complete_struct(arena, id, &ty)?;
         let conv_ty = self.type_convert(&ty)?;
 
         if is_array_type(&ty) {

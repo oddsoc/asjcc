@@ -195,6 +195,12 @@ pub enum Op {
         dst: TacId,
         off: usize,
     },
+    CopyFromOffset {
+        ty: TypeRef,
+        src: TacId,
+        off: usize,
+        dst: TacId,
+    },
     Jump(TacId),
     JumpOnZero {
         expr: TacId,
@@ -230,6 +236,7 @@ pub enum Operand {
     Pseudo(TypeRef, String),
     PlainOperand(TacId),
     DereferencedPtr(TacId),
+    SubObject { base: TacId, off: usize },
     Sym(TypeRef, String),
 }
 
@@ -240,6 +247,7 @@ pub enum Object {
     Function {
         name: String,
         global: bool,
+        return_ty: TypeRef,
         params: Vec<TacId>,
         tac: Vec<TacId>,
     },
@@ -461,6 +469,57 @@ impl TacGenerator {
         (src, dst)
     }
 
+    // Stores a value in an object, returning an operand for the value stored.
+    fn store_to(&mut self, loc: TacId, ty: &TypeRef, src: TacId) -> TacId {
+        let ty = ty.clone();
+
+        let op = match &self.arena[loc.0] {
+            Tac::Operand(Operand::PlainOperand(obj)) => {
+                let copy = self.alloc(Tac::Op(Op::Copy { ty, src, dst: *obj }));
+                self.emit(copy);
+                return loc;
+            }
+            Tac::Operand(Operand::DereferencedPtr(ptr)) => {
+                Op::Store { ty, src, dst: *ptr }
+            }
+            Tac::Operand(Operand::SubObject { base, off }) => {
+                Op::CopyToOffset {
+                    ty,
+                    src,
+                    dst: *base,
+                    off: *off,
+                }
+            }
+            _ => unreachable!(),
+        };
+
+        let store = self.alloc(Tac::Op(op));
+        self.emit(store);
+
+        self.alloc(Tac::Operand(Operand::PlainOperand(src)))
+    }
+
+    fn add_offset(&mut self, ptr: TacId, off: usize) -> TacId {
+        if off == 0 {
+            return ptr;
+        }
+
+        let addr = self.tmp_var(pointer_type(&char_type()));
+        let index = self.alloc(Tac::Operand(Operand::Integer {
+            ty: long_type(true),
+            value: off as u64,
+        }));
+        let op = self.alloc(Tac::Op(Op::AddPtr {
+            lhs: ptr,
+            rhs: index,
+            scale: 1,
+            dst: addr,
+        }));
+        self.emit(op);
+
+        addr
+    }
+
     fn pre_incr_or_decr(
         &mut self,
         arena: &AstArena,
@@ -505,27 +564,7 @@ impl TacGenerator {
             self.emit(op);
         }
 
-        let (is_plain, inner) = match &self.arena[loc.0] {
-            Tac::Operand(Operand::PlainOperand(obj)) => (true, *obj),
-            Tac::Operand(Operand::DereferencedPtr(ptr)) => (false, *ptr),
-            _ => unreachable!(),
-        };
-
-        if is_plain {
-            let op = self.alloc(Tac::Op(Op::Copy {
-                ty: ty.clone(),
-                src: new_val,
-                dst: inner,
-            }));
-            self.emit(op);
-        } else {
-            let op = self.alloc(Tac::Op(Op::Store {
-                ty: ty.clone(),
-                src: new_val,
-                dst: inner,
-            }));
-            self.emit(op);
-        }
+        self.store_to(loc, ty, new_val);
 
         new_val
     }
@@ -583,27 +622,7 @@ impl TacGenerator {
             self.emit(op);
         }
 
-        let (is_plain, inner) = match &self.arena[loc.0] {
-            Tac::Operand(Operand::PlainOperand(obj)) => (true, *obj),
-            Tac::Operand(Operand::DereferencedPtr(ptr)) => (false, *ptr),
-            _ => unreachable!(),
-        };
-
-        if is_plain {
-            let op = self.alloc(Tac::Op(Op::Copy {
-                ty: ty.clone(),
-                src: new_val,
-                dst: inner,
-            }));
-            self.emit(op);
-        } else {
-            let op = self.alloc(Tac::Op(Op::Store {
-                ty: ty.clone(),
-                src: new_val,
-                dst: inner,
-            }));
-            self.emit(op);
-        }
+        self.store_to(loc, ty, new_val);
 
         old_val
     }
@@ -716,31 +735,7 @@ impl TacGenerator {
         let loc = self.expr(arena, lhs);
         let rhs_val = self.expr_and_convert(arena, rhs);
 
-        let (is_plain, inner) = match &self.arena[loc.0] {
-            Tac::Operand(Operand::PlainOperand(obj)) => (true, *obj),
-            Tac::Operand(Operand::DereferencedPtr(ptr)) => (false, *ptr),
-            _ => unreachable!(),
-        };
-
-        if is_plain {
-            let copy = self.alloc(Tac::Op(Op::Copy {
-                ty: ty.clone(),
-                src: rhs_val,
-                dst: inner,
-            }));
-            self.emit(copy);
-
-            loc
-        } else {
-            let store = self.alloc(Tac::Op(Op::Store {
-                ty: ty.clone(),
-                src: rhs_val,
-                dst: inner,
-            }));
-            self.emit(store);
-
-            self.alloc(Tac::Operand(Operand::PlainOperand(rhs_val)))
-        }
+        self.store_to(loc, ty, rhs_val)
     }
 
     fn compound_assign(&mut self, arena: &AstArena, rhs: AstId) -> TacId {
@@ -827,31 +822,7 @@ impl TacGenerator {
             result
         };
 
-        let (is_plain, inner) = match &self.arena[loc.0] {
-            Tac::Operand(Operand::PlainOperand(obj)) => (true, *obj),
-            Tac::Operand(Operand::DereferencedPtr(ptr)) => (false, *ptr),
-            _ => unreachable!(),
-        };
-
-        if is_plain {
-            let copy = self.alloc(Tac::Op(Op::Copy {
-                ty: result_ty.clone(),
-                src: result,
-                dst: inner,
-            }));
-            self.emit(copy);
-
-            loc
-        } else {
-            let store = self.alloc(Tac::Op(Op::Store {
-                ty: result_ty.clone(),
-                src: result,
-                dst: inner,
-            }));
-            self.emit(store);
-
-            self.alloc(Tac::Operand(Operand::PlainOperand(result)))
-        }
+        self.store_to(loc, &result_ty, result)
     }
 
     fn ternary(
@@ -1815,24 +1786,26 @@ impl TacGenerator {
         lhs: AstId,
     ) -> TacId {
         let loc = self.expr(arena, lhs);
-        let (is_plain, inner) = match &self.arena[loc.0] {
-            Tac::Operand(Operand::PlainOperand(obj)) => (true, *obj),
-            Tac::Operand(Operand::DereferencedPtr(ptr)) => (false, *ptr),
+        let (obj, off) = match &self.arena[loc.0] {
+            Tac::Operand(Operand::PlainOperand(obj)) => (*obj, 0),
+            Tac::Operand(Operand::SubObject { base, off }) => (*base, *off),
+            Tac::Operand(Operand::DereferencedPtr(ptr)) => {
+                let ptr = *ptr;
+                return self.alloc(Tac::Operand(Operand::PlainOperand(ptr)));
+            }
             _ => unreachable!(),
         };
 
-        if is_plain {
-            let addr = self.tmp_var(ptr_ty.clone());
-            let op = self.alloc(Tac::Op(Op::GetAddr {
-                ty: ptr_ty.clone(),
-                src: inner,
-                dst: addr,
-            }));
-            self.emit(op);
-            self.alloc(Tac::Operand(Operand::PlainOperand(addr)))
-        } else {
-            self.alloc(Tac::Operand(Operand::PlainOperand(inner)))
-        }
+        let addr = self.tmp_var(ptr_ty.clone());
+        let op = self.alloc(Tac::Op(Op::GetAddr {
+            ty: ptr_ty.clone(),
+            src: obj,
+            dst: addr,
+        }));
+        self.emit(op);
+
+        let addr = self.add_offset(addr, off);
+        self.alloc(Tac::Operand(Operand::PlainOperand(addr)))
     }
 
     fn convert(&mut self, operand: TacId, ty: &TypeRef) -> TacId {
@@ -1859,7 +1832,57 @@ impl TacGenerator {
             return dst;
         }
 
+        if let Tac::Operand(Operand::SubObject { base, off }) =
+            &self.arena[operand.0]
+        {
+            let (src, off) = (*base, *off);
+            let dst = self.tmp_var(ty.clone());
+            let copy = self.alloc(Tac::Op(Op::CopyFromOffset {
+                ty: ty.clone(),
+                src,
+                off,
+                dst,
+            }));
+            self.emit(copy);
+
+            return dst;
+        }
+
         unreachable!()
+    }
+
+    fn member(
+        &mut self,
+        arena: &AstArena,
+        object: AstId,
+        name: &Token,
+    ) -> TacId {
+        let object_ty = type_of(arena, object);
+        let TypeKind::Struct(def) = &object_ty.kind else {
+            unreachable!()
+        };
+        let member_off = def.member(arena.token_str(name)).unwrap().offset;
+
+        let loc = self.expr(arena, object);
+        let operand = match &self.arena[loc.0] {
+            Tac::Operand(Operand::PlainOperand(obj)) => Operand::SubObject {
+                base: *obj,
+                off: member_off,
+            },
+            Tac::Operand(Operand::SubObject { base, off }) => {
+                Operand::SubObject {
+                    base: *base,
+                    off: off + member_off,
+                }
+            }
+            Tac::Operand(Operand::DereferencedPtr(ptr)) => {
+                let ptr = *ptr;
+                Operand::DereferencedPtr(self.add_offset(ptr, member_off))
+            }
+            _ => unreachable!(),
+        };
+
+        self.alloc(Tac::Operand(operand))
     }
 
     fn subscript(&mut self, arena: &AstArena, lhs: AstId, rhs: AstId) -> TacId {
@@ -2133,6 +2156,10 @@ impl TacGenerator {
                 return self.subscript(arena, *lhs, *rhs);
             }
 
+            AstKind::Member { expr: lhs, name } => {
+                return self.member(arena, *lhs, name);
+            }
+
             _ => {
                 unreachable!()
             }
@@ -2180,11 +2207,10 @@ impl TacGenerator {
                 }
             }
 
-            let is_void = matches!(
-                &node.ty.kind,
-                TypeKind::Function { return_ty, .. } if is_void_type(return_ty)
-            );
-            let ret = if is_void {
+            let TypeKind::Function { return_ty, .. } = &node.ty.kind else {
+                unreachable!()
+            };
+            let ret = if is_void_type(return_ty) || is_struct_type(return_ty) {
                 self.alloc(Tac::Op(Op::Return(void_type(), None)))
             } else {
                 let zero = self.alloc(Tac::Operand(Operand::Integer {
@@ -2210,6 +2236,7 @@ impl TacGenerator {
             let func = self.alloc(Tac::Object(Object::Function {
                 name: arena.token_str(name).to_string(),
                 global,
+                return_ty: return_ty.clone(),
                 params: tac_params,
                 tac: body_tac,
             }));
@@ -2456,6 +2483,20 @@ impl TacGenerator {
         }
     }
 
+    fn init_elem_layout(ty: &TypeRef, idx: usize) -> (TypeRef, usize) {
+        match &ty.kind {
+            TypeKind::Struct(def) => {
+                let member = &def.members()[idx];
+                (member.ty.clone(), member.offset)
+            }
+            _ => {
+                let elem_ty = as_base_type(ty);
+                let offset = idx * size_of(&elem_ty);
+                (elem_ty, offset)
+            }
+        }
+    }
+
     fn copy_string(
         &mut self,
         bytes: &[u8],
@@ -2494,68 +2535,39 @@ impl TacGenerator {
         }
     }
 
-    fn compound_elem(
+    // Fills in all of an object, so anything without an initialiser is zeroed.
+    fn initialise(
         &mut self,
         arena: &AstArena,
-        init_ref: AstId,
-        dst: &TacId,
-        offset: &mut usize,
+        init: AstId,
+        dst: TacId,
+        offset: usize,
     ) {
-        let is_compound =
-            matches!(arena[init_ref].kind, AstKind::CompoundInitialiser(_));
+        let ty = arena[init].ty.clone();
+        let size = size_of(&ty);
 
-        if is_compound {
-            let elem_total_size = size_of(&arena[init_ref].ty);
-            let start_offset = *offset;
+        if let AstKind::CompoundInitialiser(ci) = &arena[init].kind {
+            let mut pos = 0;
 
-            let initialisers = if let AstKind::CompoundInitialiser(ci) =
-                &arena[init_ref].kind
-            {
-                &ci.initialisers
-            } else {
-                unreachable!()
-            };
-
-            for &initialiser in initialisers {
-                self.compound_elem(arena, initialiser, dst, offset);
+            for (idx, &elem) in ci.initialisers.iter().enumerate() {
+                let (elem_ty, elem_off) = Self::init_elem_layout(&ty, idx);
+                self.copy_string(&[], dst, offset + pos, elem_off - pos);
+                self.initialise(arena, elem, dst, offset + elem_off);
+                pos = elem_off + size_of(&elem_ty);
             }
 
-            let scalar_ty = innermost_base_type(&arena[init_ref].ty);
-            let scalar_size = size_of(&scalar_ty);
-            while *offset < start_offset + elem_total_size {
-                let zero_src = if is_double_type(&scalar_ty) {
-                    self.const_double(0.0)
-                } else {
-                    self.alloc(Tac::Operand(Operand::Integer {
-                        ty: scalar_ty.clone(),
-                        value: 0,
-                    }))
-                };
-                let op = self.alloc(Tac::Op(Op::CopyToOffset {
-                    ty: scalar_ty.clone(),
-                    src: zero_src,
-                    dst: *dst,
-                    off: *offset,
-                }));
-                self.emit(op);
-                *offset += scalar_size;
-            }
-        } else if let Some(bytes) = Self::array_string_init(arena, init_ref) {
-            let size = size_of(&arena[init_ref].ty);
-            self.copy_string(bytes, *dst, *offset, size);
-            *offset += size;
+            self.copy_string(&[], dst, offset + pos, size - pos);
+        } else if let Some(bytes) = Self::array_string_init(arena, init) {
+            self.copy_string(bytes, dst, offset, size);
         } else {
-            let elem_ty = arena[init_ref].ty.clone();
-            let elem_size = size_of(&elem_ty);
-            let elem_val = self.expr_and_convert(arena, init_ref);
+            let src = self.expr_and_convert(arena, init);
             let copy = self.alloc(Tac::Op(Op::CopyToOffset {
-                ty: elem_ty,
-                src: elem_val,
-                dst: *dst,
-                off: *offset,
+                ty,
+                src,
+                dst,
+                off: offset,
             }));
             self.emit(copy);
-            *offset += elem_size;
         }
     }
 
@@ -2563,97 +2575,29 @@ impl TacGenerator {
         &mut self,
         arena: &AstArena,
         node: &Ast,
-        ast: AstId,
         sym: Option<SymId>,
         init: &Option<AstId>,
     ) {
-        if let Some(s) = sym {
-            let symtab = self.scopes();
-            if !has_static_storage_duration(symtab, s)
-                && symtab.has_parent(node.scope)
-                && init.is_some()
+        if let Some(sym) = sym
+            && let Some(init) = *init
+            && !has_static_storage_duration(self.scopes(), sym)
+        {
+            let name = Self::pseudo_name(self.scopes(), sym);
+            let var = self
+                .alloc(Tac::Operand(Operand::Pseudo(node.ty.clone(), name)));
+
+            if matches!(arena[init].kind, AstKind::CompoundInitialiser(_))
+                || Self::array_string_init(arena, init).is_some()
             {
-                let init_ref = init.unwrap();
-                let is_compound = matches!(
-                    arena[init_ref].kind,
-                    AstKind::CompoundInitialiser(_)
-                );
-
-                if is_compound {
-                    let symtab = self.scopes();
-                    let sym_resolved = resolve(symtab, arena, &ast).unwrap();
-                    let record = self.alloc(Tac::Operand(Operand::Pseudo(
-                        node.ty.clone(),
-                        Self::pseudo_name(symtab, sym_resolved),
-                    )));
-                    let initialisers = if let AstKind::CompoundInitialiser(ci) =
-                        &arena[init_ref].kind
-                    {
-                        &ci.initialisers
-                    } else {
-                        unreachable!()
-                    };
-                    let mut offset = 0usize;
-                    for &initialiser in initialisers {
-                        self.compound_elem(
-                            arena,
-                            initialiser,
-                            &record,
-                            &mut offset,
-                        );
-                    }
-
-                    let total_size = size_of(&node.ty);
-                    if offset < total_size {
-                        let elem_ty = innermost_base_type(&node.ty);
-                        let elem_size = size_of(&elem_ty);
-                        while offset < total_size {
-                            let zero_src = if is_double_type(&elem_ty) {
-                                self.const_double(0.0)
-                            } else {
-                                self.alloc(Tac::Operand(Operand::Integer {
-                                    ty: elem_ty.clone(),
-                                    value: 0,
-                                }))
-                            };
-                            let zero_op =
-                                self.alloc(Tac::Op(Op::CopyToOffset {
-                                    ty: elem_ty.clone(),
-                                    src: zero_src,
-                                    dst: record,
-                                    off: offset,
-                                }));
-                            self.emit(zero_op);
-                            offset += elem_size;
-                        }
-                    }
-                } else if let Some(bytes) =
-                    Self::array_string_init(arena, init_ref)
-                {
-                    let name = Self::pseudo_name(self.scopes(), s);
-                    let array = self.alloc(Tac::Operand(Operand::Pseudo(
-                        node.ty.clone(),
-                        name,
-                    )));
-                    self.copy_string(bytes, array, 0, size_of(&node.ty));
-                } else {
-                    let name = {
-                        let symtab = self.scopes();
-                        let sym = resolve(symtab, arena, &ast).unwrap();
-                        Self::pseudo_name(symtab, sym)
-                    };
-                    let init_val = self.expr_and_convert(arena, init_ref);
-                    let var = self.alloc(Tac::Operand(Operand::Pseudo(
-                        node.ty.clone(),
-                        name,
-                    )));
-                    let copy = self.alloc(Tac::Op(Op::Copy {
-                        ty: node.ty.clone(),
-                        src: init_val,
-                        dst: var,
-                    }));
-                    self.emit(copy);
-                }
+                self.initialise(arena, init, var, 0);
+            } else {
+                let src = self.expr_and_convert(arena, init);
+                let copy = self.alloc(Tac::Op(Op::Copy {
+                    ty: node.ty.clone(),
+                    src,
+                    dst: var,
+                }));
+                self.emit(copy);
             }
         }
     }
@@ -2717,13 +2661,13 @@ impl TacGenerator {
                 sym,
                 type_spec: _,
                 init,
-            } => self.variable(arena, node, ast, *sym, init),
+            } => self.variable(arena, node, *sym, init),
             AstKind::Parameter {
                 name: _,
                 sym,
                 type_spec: _,
-            } => self.variable(arena, node, ast, *sym, &None),
-            AstKind::EmptyStmt => {}
+            } => self.variable(arena, node, *sym, &None),
+            AstKind::EmptyStmt | AstKind::Struct { .. } => {}
             _ => {
                 unreachable!();
             }
@@ -2882,6 +2826,20 @@ impl TacGenerator {
         code
     }
 
+    fn static_zeros(&mut self, size: usize) -> Option<TacId> {
+        if size == 0 {
+            return None;
+        }
+
+        let ty = array_type(&char_type(), size);
+        let zero = self.alloc(Tac::Operand(Operand::Integer {
+            ty: ty.clone(),
+            value: 0,
+        }));
+
+        Some(self.alloc(Tac::Object(Object::StaticInit(ty, zero))))
+    }
+
     fn static_init(
         &mut self,
         arena: &AstArena,
@@ -2892,61 +2850,25 @@ impl TacGenerator {
         let value: u64;
 
         match &arena[init].kind {
-            AstKind::CompoundInitialiser(_) => {
-                let initialisers = if let AstKind::CompoundInitialiser(ci) =
-                    &arena[init].kind
-                {
-                    &ci.initialisers
-                } else {
-                    unreachable!()
-                };
-
+            AstKind::CompoundInitialiser(ci) => {
                 let mut list: Vec<TacId> = Vec::new();
+                let mut pos = 0;
 
-                let elem_ty = as_base_type(ty);
-                let elem_size = size_of(&elem_ty);
+                for (idx, &elem) in ci.initialisers.iter().enumerate() {
+                    let (elem_ty, elem_off) = Self::init_elem_layout(ty, idx);
+                    list.extend(self.static_zeros(elem_off - pos));
 
-                let scalar_ty = innermost_base_type(&elem_ty);
-                let scalar_size = size_of(&scalar_ty);
-
-                for &initialiser in initialisers {
-                    let before = list.len();
-                    let elem_init =
-                        self.static_init(arena, &elem_ty, initialiser);
-                    if let Tac::Object(Object::StaticInitList(
-                        items,
-                        _alignment,
-                    )) = &self.arena[elem_init.0]
+                    let elem_init = self.static_init(arena, &elem_ty, elem);
+                    if let Tac::Object(Object::StaticInitList(items, _)) =
+                        &self.arena[elem_init.0]
                     {
                         list.extend(items.iter().copied());
-                    } else {
-                        list.push(elem_init);
                     }
 
-                    let emitted: usize = list[before..]
-                        .iter()
-                        .map(|item| {
-                            if let Tac::Object(Object::StaticInit(t, _)) =
-                                &self.arena[item.0]
-                            {
-                                size_of(t)
-                            } else {
-                                0
-                            }
-                        })
-                        .sum();
-                    let gap = elem_size.saturating_sub(emitted);
-                    for _ in 0..(gap / scalar_size) {
-                        let zero = self.alloc(Tac::Operand(Operand::Integer {
-                            ty: scalar_ty.clone(),
-                            value: 0,
-                        }));
-                        list.push(self.alloc(Tac::Object(Object::StaticInit(
-                            scalar_ty.clone(),
-                            zero,
-                        ))));
-                    }
+                    pos = elem_off + size_of(&elem_ty);
                 }
+
+                list.extend(self.static_zeros(size_of(ty) - pos));
 
                 return self.alloc(Tac::Object(Object::StaticInitList(
                     list,

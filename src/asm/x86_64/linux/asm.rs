@@ -85,8 +85,11 @@ impl<'a> Display for AsmMir<'a> {
             Mir::Operand(Operand::Mem(reg, off), _) => {
                 write!(f, "{}({})", off, AsmMir { arena, id: *reg })
             }
-            Mir::Operand(Operand::Sym(name), _) => {
+            Mir::Operand(Operand::Sym(name, 0), _) => {
                 write!(f, "{}(%rip)", name)
+            }
+            Mir::Operand(Operand::Sym(name, off), _) => {
+                write!(f, "{}+{}(%rip)", name, off)
             }
             Mir::Operand(
                 Operand::Idx {
@@ -289,7 +292,7 @@ impl<'a> AsmMir<'a> {
             Op::Call(func) => {
                 fmt_inst(f, format_args!("\tcall\t"))?;
                 match &arena[*func] {
-                    Mir::Operand(Operand::Sym(name), _) => {
+                    Mir::Operand(Operand::Sym(name, _), _) => {
                         write!(f, "{}", name)
                     }
                     _ => write!(f, "{}", AsmMir { arena, id: *func }),
@@ -442,7 +445,10 @@ fn fmt_init_value(
                 8 => {
                     writeln!(f, "\t.quad {}", *value).unwrap();
                 }
-                _ => unreachable!(),
+                _ => {
+                    assert!(*value == 0);
+                    writeln!(f, "\t.zero {}", size).unwrap();
+                }
             }
             *size
         }

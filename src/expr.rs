@@ -648,13 +648,14 @@ pub fn is_callable(arena: &AstArena, symtab: &SymTab, id: AstId) -> bool {
 }
 
 pub fn is_lvalue(arena: &AstArena, id: AstId) -> bool {
-    matches!(
-        &arena[id].kind,
+    match &arena[id].kind {
         AstKind::Identifier { .. }
-            | AstKind::Deref { .. }
-            | AstKind::Subscript { .. }
-            | AstKind::ConstString(_)
-    )
+        | AstKind::Deref { .. }
+        | AstKind::Subscript { .. }
+        | AstKind::ConstString(_) => true,
+        AstKind::Member { expr, .. } => is_lvalue(arena, *expr),
+        _ => false,
+    }
 }
 
 pub fn is_const_unsigned_int_expr(arena: &AstArena, id: AstId) -> bool {

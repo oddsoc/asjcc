@@ -24,7 +24,7 @@
 use std::env;
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use crate::errors::{report_error, report_errors};
 use crate::expr::Folder;
@@ -188,8 +188,19 @@ fn build_translations(files: &[PathBuf], config: &Config) -> Vec<Translation> {
 }
 
 fn load_source(c_file: &PathBuf) -> String {
-    let bytes = fs::read(c_file).unwrap();
+    let mut bytes = fs::read(c_file).unwrap();
+
+    if has_directives(&bytes) {
+        bytes = preprocess_cc(c_file);
+    }
+
     preprocess(bytes).unwrap()
+}
+
+fn has_directives(bytes: &[u8]) -> bool {
+    bytes
+        .split(|b| *b == b'\n')
+        .any(|line| line.trim_ascii_start().starts_with(b"#"))
 }
 
 fn parse_source<'src>(
@@ -311,16 +322,21 @@ fn codegen(translations: &[Translation], config: &Config) {
     }
 }
 
-#[allow(unused)]
-fn preprocess_cc(c_file: &str, i_file: &str) {
-    Command::new("cc")
-        .arg("-E")
-        .arg("-P")
+fn preprocess_cc(c_file: &PathBuf) -> Vec<u8> {
+    let output = Command::new("cc")
+        .args(["-E", "-std=c17"])
         .arg(c_file)
-        .arg("-o")
-        .arg(i_file)
-        .status()
-        .unwrap_or_else(|_| panic!("failed to preprocess {}", c_file));
+        .stderr(Stdio::inherit())
+        .output()
+        .unwrap_or_else(|_| {
+            panic!("failed to preprocess {}", c_file.display())
+        });
+
+    if !output.status.success() {
+        std::process::exit(1);
+    }
+
+    output.stdout
 }
 
 fn assemble_cc(s_files: &[String], output: &str, link: bool, config: &Config) {

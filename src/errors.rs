@@ -30,6 +30,16 @@ pub struct SourceLoc {
 }
 
 impl SourceLoc {
+    // The file named by the last line marker before this location.
+    fn included_from<'a>(&self, buf: &'a str) -> Option<&'a str> {
+        let marker = buf[..self.start]
+            .lines()
+            .rev()
+            .find(|line| line.starts_with("# "))?;
+        let path = marker.split('"').nth(1)?;
+        path.rsplit('/').next()
+    }
+
     pub fn line_and_col(&self, buf: &str) -> (usize, usize) {
         let mut line = 1;
         let mut col = 1;
@@ -125,7 +135,11 @@ pub enum ParsingError {
     ArrayDimensionMustBeConstantIntegerExpression,
     InvalidTypeSpecifier,
     InvalidStorageClass,
-    ExcessElementsInArrayInitialiser,
+    ExcessElementsInInitialiser,
+    EmptyInitialiserList,
+    InitialisingIncompleteType,
+    EmptyMemberList,
+    InvalidMemberDeclarator,
     InvalidTypeQualifier,
     UnknownStorageClassSpecifier,
     LoopInitialDeclarationIsInvalid,
@@ -165,7 +179,6 @@ pub enum TypeCheckingError {
     TooManyArguments,
     TooFewArguments,
     FunctionArray,
-    EmptyInitialiserList,
     IncompatibleElementInArrayInitialiser,
     InvalidArrayInitialiser,
     CompoundInitialiserForScalar,
@@ -177,6 +190,13 @@ pub enum TypeCheckingError {
     ExpectedPointerType,
     ReturnValueFromVoidFunction,
     MissingReturnValue,
+    IncompleteStruct,
+    IncompleteMember(String),
+    DuplicateMember(String),
+    NoSuchMember(String),
+    ExpectedStructType,
+    TagRedefinition,
+    TagKindMismatch,
 }
 
 #[derive(Debug, Clone)]
@@ -289,8 +309,20 @@ impl ParsingError {
             ParsingError::InvalidStorageClass => {
                 "invalid storage class".to_string()
             }
-            ParsingError::ExcessElementsInArrayInitialiser => {
-                "excess elements in array initialiser".to_string()
+            ParsingError::ExcessElementsInInitialiser => {
+                "excess elements in initialiser".to_string()
+            }
+            ParsingError::EmptyInitialiserList => {
+                "cannot have an empty initialiser list".to_string()
+            }
+            ParsingError::InitialisingIncompleteType => {
+                "cannot initialise a variable of incomplete type".to_string()
+            }
+            ParsingError::EmptyMemberList => {
+                "a struct or union must have at least one member".to_string()
+            }
+            ParsingError::InvalidMemberDeclarator => {
+                "expected a struct or union member name".to_string()
             }
             ParsingError::InvalidTypeQualifier => {
                 "invalid type qualifier".to_string()
@@ -330,6 +362,27 @@ impl ParsingError {
 impl TypeCheckingError {
     pub fn message(&self) -> String {
         match self {
+            TypeCheckingError::IncompleteStruct => {
+                "struct or union type is incomplete here".to_string()
+            }
+            TypeCheckingError::IncompleteMember(name) => {
+                format!("member '{}' has an incomplete or function type", name)
+            }
+            TypeCheckingError::DuplicateMember(name) => {
+                format!("duplicate member '{}'", name)
+            }
+            TypeCheckingError::NoSuchMember(name) => {
+                format!("struct or union has no member named '{}'", name)
+            }
+            TypeCheckingError::ExpectedStructType => {
+                "expected a struct or union".to_string()
+            }
+            TypeCheckingError::TagRedefinition => {
+                "struct or union is already defined".to_string()
+            }
+            TypeCheckingError::TagKindMismatch => {
+                "tag was declared as the other of struct and union".to_string()
+            }
             TypeCheckingError::CannotConvertTypeForAssign => {
                 "cannot convert type for assignment".to_string()
             }
@@ -400,9 +453,6 @@ impl TypeCheckingError {
             }
             TypeCheckingError::FunctionArray => {
                 "cannot have an array of functions".to_string()
-            }
-            TypeCheckingError::EmptyInitialiserList => {
-                "cannot have an empty initialiser list".to_string()
             }
             TypeCheckingError::IncompatibleElementInArrayInitialiser => {
                 "incompatible element in array initialiser".to_string()
@@ -532,7 +582,11 @@ pub fn report_errors(errors: &[Error], buf: &str, filename: &str) {
     for error in errors {
         if let Some(ref loc) = error.loc {
             let (line, col) = loc.line_and_col(buf);
-            let source_line = buf.lines().nth(line - 1).unwrap_or("");
+            // Line markers left by the preprocessor mean that this isn't always
+            // the line'th line of the buffer.
+            let buf_line = buf[..loc.start].matches('\n').count();
+            let source_line = buf.lines().nth(buf_line).unwrap_or("");
+            let filename = loc.included_from(buf).unwrap_or(filename);
             let token_len = buf[loc.start..loc.end].chars().count().max(1);
 
             eprintln!(
@@ -544,7 +598,10 @@ pub fn report_errors(errors: &[Error], buf: &str, filename: &str) {
             );
             for ctx in (1..=2).rev() {
                 if let Some(ctx_line) = line.checked_sub(ctx + 1)
-                    && let Some(src) = buf.lines().nth(ctx_line)
+                    && let Some(src) = buf_line
+                        .checked_sub(ctx)
+                        .and_then(|n| buf.lines().nth(n))
+                    && !src.starts_with('#')
                 {
                     eprintln!(
                         " {:>width$} │  {}",

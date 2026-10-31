@@ -88,16 +88,6 @@ impl AstVisitor for Analyser {
                 }
             }
 
-            AstKind::AddrOf { expr } => {
-                if !is_lvalue(&stage.arena, *expr) {
-                    Err(stage
-                        .arena
-                        .node_error(id, Semantic(SemanticError::NotAnLvalue)))
-                } else {
-                    Ok(())
-                }
-            }
-
             AstKind::Case { .. } => {
                 let scope = stage.arena[id].scope;
                 if stage.symtab.upto(scope, ScopeKind::Switch).is_some() {

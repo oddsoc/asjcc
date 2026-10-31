@@ -43,8 +43,6 @@ pub trait Abi: Send + Sync {
     fn function_size(&self) -> usize;
     fn function_alignment(&self) -> usize;
     fn stack_alignment(&self) -> usize;
-    fn max_gp_arg_regs(&self) -> usize;
-    fn max_fp_arg_regs(&self) -> usize;
 }
 
 static ABI: OnceLock<&'static dyn Abi> = OnceLock::new();

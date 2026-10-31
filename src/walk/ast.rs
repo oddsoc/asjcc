@@ -56,6 +56,7 @@ impl Tree for AstStage<'_> {
             | AstKind::Char
             | AstKind::Int
             | AstKind::Double
+            | AstKind::Struct { .. }
             | AstKind::Identifier { .. }
             | AstKind::Break { .. }
             | AstKind::Continue { .. }
@@ -171,7 +172,8 @@ impl Tree for AstStage<'_> {
             | AstKind::PostIncr { expr }
             | AstKind::PostDecr { expr }
             | AstKind::AddrOf { expr }
-            | AstKind::Deref { expr } => {
+            | AstKind::Deref { expr }
+            | AstKind::Member { expr, .. } => {
                 if index == 0 {
                     Some(*expr)
                 } else {
@@ -256,6 +258,7 @@ pub trait AstVisitor {
             AstKind::Char => self.visit_char(stage, id),
             AstKind::Int => self.visit_int(stage, id),
             AstKind::Double => self.visit_double(stage, id),
+            AstKind::Struct { .. } => self.visit_struct(stage, id),
             AstKind::Pointer { .. } => self.visit_pointer(stage, id),
             AstKind::Function { .. } => self.visit_function(stage, id),
             AstKind::Block { .. } => self.visit_block(stage, id),
@@ -309,6 +312,7 @@ pub trait AstVisitor {
             }
             AstKind::Call { .. } => self.visit_call(stage, id),
             AstKind::Subscript { .. } => self.visit_subscript(stage, id),
+            AstKind::Member { .. } => self.visit_member(stage, id),
             AstKind::Cast { .. } => self.visit_cast(stage, id),
             AstKind::SizeOf { .. } => self.visit_size_of(stage, id),
             AstKind::AddrOf { .. } => self.visit_addr_of(stage, id),
@@ -421,6 +425,14 @@ pub trait AstVisitor {
     }
 
     fn visit_double(
+        &mut self,
+        _stage: &mut AstStage<'_>,
+        _id: AstId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn visit_struct(
         &mut self,
         _stage: &mut AstStage<'_>,
         _id: AstId,
@@ -829,6 +841,14 @@ pub trait AstVisitor {
     }
 
     fn visit_subscript(
+        &mut self,
+        _stage: &mut AstStage<'_>,
+        _id: AstId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn visit_member(
         &mut self,
         _stage: &mut AstStage<'_>,
         _id: AstId,

@@ -75,6 +75,12 @@ pub enum AstKind {
     Char,
     Int,
     Double,
+    Struct {
+        tag: Option<Token>,
+        def: StructRef,
+        is_union: bool,
+        members: Option<Vec<AstId>>,
+    },
     Pointer {
         base_type_spec: AstId,
         qualifiers: Vec<String>,
@@ -275,6 +281,10 @@ pub enum AstKind {
         left: AstId,
         right: AstId,
     },
+    Member {
+        expr: AstId,
+        name: Token,
+    },
     Cast {
         type_spec: Option<AstId>,
         expr: AstId,
@@ -357,6 +367,8 @@ impl<'src> AstArena<'src> {
         let kind = &self[id].kind;
         match kind {
             AstKind::Function { name, .. } => *name,
+            AstKind::Struct { tag, .. } => *tag,
+            AstKind::Member { name, .. } => Some(*name),
             AstKind::Variable { name, .. } => Some(*name),
             AstKind::Parameter { name, .. } => Some(*name),
             AstKind::Identifier { name, .. } => Some(*name),
