@@ -44,7 +44,6 @@ impl Tree for MirStage {
                 | Op::Cqo(_) => None,
                 Op::Lea(a, b, ..)
                 | Op::Mov(a, b, ..)
-                | Op::MovAbs(a, b, ..)
                 | Op::Movsx(a, b, ..)
                 | Op::Movzx(a, b, ..)
                 | Op::Cvttsd2si(a, b, ..)
@@ -149,7 +148,6 @@ pub trait MirVisitor {
             Mir::Op(Op::Lea(..)) => self.visit_lea(stage, id),
             Mir::Op(Op::Mov(..)) => self.visit_mov(stage, id),
             Mir::Op(Op::Movsd(..)) => self.visit_movsd(stage, id),
-            Mir::Op(Op::MovAbs(..)) => self.visit_mov_abs(stage, id),
             Mir::Op(Op::Movsx(..)) => self.visit_movsx(stage, id),
             Mir::Op(Op::Movzx(..)) => self.visit_movzx(stage, id),
             Mir::Op(Op::Cvttsd2si(..)) => self.visit_cvttsd2si(stage, id),
@@ -233,14 +231,6 @@ pub trait MirVisitor {
     }
 
     fn visit_movsd(
-        &mut self,
-        _s: &mut MirStage,
-        _id: MirId,
-    ) -> Result<(), Error> {
-        Ok(())
-    }
-
-    fn visit_mov_abs(
         &mut self,
         _s: &mut MirStage,
         _id: MirId,

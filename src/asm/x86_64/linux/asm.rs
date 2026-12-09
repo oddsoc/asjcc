@@ -81,7 +81,9 @@ impl<'a> Display for AsmMir<'a> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let arena = self.arena;
         match &arena[self.id] {
-            Mir::Operand(Operand::Imm(val), _) => write!(f, "${}", val),
+            Mir::Operand(Operand::Imm(val), _) => {
+                write!(f, "${}", *val as i64)
+            }
             Mir::Operand(Operand::Mem(reg, off), _) => {
                 write!(f, "{}({})", off, AsmMir { arena, id: *reg })
             }
@@ -189,9 +191,6 @@ impl<'a> AsmMir<'a> {
             }
             Op::Movzx(src, dst, size) => {
                 fmt_extend(f, arena, "movz", *src, *dst, *size)
-            }
-            Op::MovAbs(src, dst, size) => {
-                fmt_binary_size(f, arena, "movabs", *size, *src, *dst)
             }
 
             // Unary integer ops

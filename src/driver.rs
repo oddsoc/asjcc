@@ -32,8 +32,9 @@ use crate::preprocessing::*;
 use crate::tokenising::*;
 use crate::walk::Pass;
 use crate::{
-    air::AirGenerator, air::tac::TacGenerator, asm::x86_64::linux::asm,
-    mir::MirGenerator, mir::abi::set_abi, mir::x86_64::sysv::SysvAbi,
+    air::AirGenerator, air::optimise::Optimisations, air::optimise::optimise,
+    air::tac::TacGenerator, asm::x86_64::linux::asm, mir::MirGenerator,
+    mir::abi::set_abi, mir::x86_64::sysv::SysvAbi,
     mir::x86_64::sysv::mir::MirGenerator as Codegen,
 };
 use crate::{ast::*, parsing::Parser, semantics::*, symtab::SymTab, types::*};
@@ -48,6 +49,7 @@ pub struct Config {
     pub output_asm: bool,
     pub output_dir: Option<PathBuf>,
     pub link_to: Vec<String>,
+    pub optimise: Optimisations,
 }
 
 fn usage(program: &str) {
@@ -60,6 +62,13 @@ fn usage(program: &str) {
     eprintln!("  --codegen          Generate code and print debug output");
     eprintln!("  -S                 Produce assembly output (.s) files");
     eprintln!("  -c                 Compile only; do not link");
+    eprintln!("  --optimize         Enable all of the optimisations below");
+    eprintln!("  --fold-constants   Evaluate constant expressions");
+    eprintln!("  --eliminate-unreachable-code");
+    eprintln!("                     Remove code which can never run");
+    eprintln!("  --propagate-copies Use the source of a copy in its place");
+    eprintln!("  --eliminate-dead-stores");
+    eprintln!("                     Remove writes which are never read");
     eprintln!("  -o <output>        Write output to <output>");
     eprintln!("  -l <library>       Link against <library>");
     eprintln!("  --help             Show this help message and exit");
@@ -104,6 +113,15 @@ pub fn parse_args(args: &[String]) -> (Vec<Translation>, Config) {
             "--parse" => config.parse = true,
             "--validate" => config.validate = true,
             "--codegen" => config.codegen = true,
+            "--optimize" => config.optimise = Optimisations::all(),
+            "--fold-constants" => config.optimise.fold_constants = true,
+            "--eliminate-unreachable-code" => {
+                config.optimise.eliminate_unreachable_code = true
+            }
+            "--propagate-copies" => config.optimise.propagate_copies = true,
+            "--eliminate-dead-stores" => {
+                config.optimise.eliminate_dead_stores = true
+            }
             "--help" => {
                 let program = args.first().map_or("edgehammer", |s| s.as_str());
                 usage(program);
@@ -163,7 +181,6 @@ pub fn parse_args(args: &[String]) -> (Vec<Translation>, Config) {
 
 fn build_translations(files: &[PathBuf], config: &Config) -> Vec<Translation> {
     let temp_dir = env::temp_dir();
-    let asm_in_cwd = config.output_asm;
 
     files
         .iter()
@@ -172,10 +189,8 @@ fn build_translations(files: &[PathBuf], config: &Config) -> Vec<Translation> {
                 eprintln!("invalid C file path: {}", c_file.display());
                 std::process::exit(1);
             });
-            let s_file = if asm_in_cwd {
-                env::current_dir()
-                    .unwrap()
-                    .join(format!("{}.s", stem.to_string_lossy()))
+            let s_file = if config.output_asm {
+                c_file.with_extension("s")
             } else {
                 temp_dir.join(format!("{}.s", stem.to_string_lossy()))
             };
@@ -292,7 +307,8 @@ fn codegen(translations: &[Translation], config: &Config) {
         verify(&mut stage, filename);
 
         let mut irgen = TacGenerator::new();
-        let ir = irgen.lower(stage);
+        let mut ir = irgen.lower(stage);
+        optimise(&mut ir, &config.optimise);
         if debug {
             println!("Tac: {:#?}", ir);
         }

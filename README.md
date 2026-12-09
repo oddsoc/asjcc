@@ -84,7 +84,7 @@ Compile to an object file without linking:
 asjcc -c prog.c
 ```
 
-Produce assembly output (`prog.s` written to the current directory):
+Produce assembly output (`prog.s` written next to the source file):
 
 ```bash
 asjcc -S prog.c
@@ -108,12 +108,17 @@ asjcc -lm -o math_app main.c
 |---|---|
 | `-o <path>` | Write output to `<path>`. Defaults to `<name>` for single-file builds or `a.out` for multi-file builds. |
 | `-c` | Compile only — produce `.o` object files without linking. |
-| `-S` | Produce assembly (`.s`) files in the current directory instead of a final executable. |
+| `-S` | Produce assembly (`.s`) files next to the source files instead of a final executable. |
 | `-l <lib>` | Link against library `<lib>`. Can be specified multiple times. Passed through to `cc` as `-l<lib>`. |
 | `--lex` | Stop after tokenisation — print the token stream and exit. |
 | `--parse` | Stop after parsing — run the tokeniser and parser, then exit. |
 | `--validate` | Run the parser and full semantic analysis (type checking, etc.) without generating code. |
 | `--codegen` | Run the full pipeline and print intermediate representations (three-address-code, MIR) to stdout. |
+| `--optimize` | Enable all of the optimisations below. None are enabled by default. |
+| `--fold-constants` | Evaluate constant expressions at compile time. |
+| `--eliminate-unreachable-code` | Remove code which can never run, along with useless jumps and labels. |
+| `--propagate-copies` | Replace variables with the values last copied to them. |
+| `--eliminate-dead-stores` | Remove instructions whose results are never used. |
 | `--help` | Print usage information and exit. |
 
 ### Exit behaviour

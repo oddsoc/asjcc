@@ -258,7 +258,6 @@ pub enum Op {
     Lea(MirId, MirId, usize),
     Mov(MirId, MirId, usize),
     Movsd(MirId, MirId),
-    MovAbs(MirId, MirId, usize),
     Movsx(MirId, MirId, usize),
     Movzx(MirId, MirId, usize),
     Cvttsd2si(MirId, MirId, usize),
@@ -396,6 +395,7 @@ pub struct MirGenerator {
     mir_ids: Vec<MirId>,
     var_map: VarMap,
     label_map: LabelMap,
+    fp_consts: Vec<u64>,
     stack_top: i32,
     tac_arena: TacArena,
     abi: SysvAbi,
@@ -584,7 +584,35 @@ impl MirGenerator {
     }
 
     fn double(&mut self, value: f64) -> MirId {
-        self.alloc(Mir::Operand(Operand::Imm(value.to_bits()), 8))
+        let bits = value.to_bits();
+        let idx = self
+            .fp_consts
+            .iter()
+            .position(|c| *c == bits)
+            .unwrap_or_else(|| {
+                self.fp_consts.push(bits);
+                self.fp_consts.len() - 1
+            });
+
+        self.alloc(Mir::Operand(Operand::Sym(format!(".LC{idx}"), 0), 8))
+    }
+
+    fn emit_fp_consts(&mut self) {
+        for (idx, bits) in
+            std::mem::take(&mut self.fp_consts).into_iter().enumerate()
+        {
+            let init = self
+                .alloc(Mir::Object(Object::InitDouble(f64::from_bits(bits))));
+            let data = self.alloc(Mir::Object(Object::Data {
+                name: format!(".LC{idx}"),
+                global: false,
+                read_only: true,
+                inits: vec![init],
+                alignment: 8,
+                total_size: 8,
+            }));
+            self.emit(data);
+        }
     }
 
     fn multiply(
@@ -742,6 +770,16 @@ impl MirGenerator {
 
         let v3 = self.mov(v0, r10);
         self.emit(v3);
+
+        if let Mir::Operand(Operand::Imm(index), _) = &self.arena[v1.0]
+            && let Some(off) = (*index as i64).checked_mul(scale as i64)
+            && let Ok(off) = i32::try_from(off)
+        {
+            let v4 = self.alloc(Mir::Operand(Operand::Mem(r10, off), 8));
+            let v5 = self.alloc(Mir::Op(Op::Lea(v4, r10, 8)));
+            return self.op_res(v5, r10, v2);
+        }
+
         let v4 = self.mov(v1, rdx);
         self.emit(v4);
 
@@ -1723,14 +1761,9 @@ impl MirGenerator {
                 let v1 = self.expr(*dst);
                 let src_size = self.operand_size(v0);
                 let dst_size = self.operand_size(v1);
-                if dst_size > src_size {
-                    let src_imm = is_immediate(&self.arena[v0.0]);
+                if dst_size > src_size && !is_immediate(&self.arena[v0.0]) {
                     let v2 = self.reg_for(Register::R11, v1);
-                    let v3 = if dst_size == 8 && src_imm {
-                        self.alloc(Mir::Op(Op::MovAbs(v0, v2, dst_size)))
-                    } else {
-                        self.alloc(Mir::Op(Op::Movsx(v0, v2, dst_size)))
-                    };
+                    let v3 = self.alloc(Mir::Op(Op::Movsx(v0, v2, dst_size)));
                     self.emit(v3);
                     self.mov(v2, v1)
                 } else {
@@ -2046,7 +2079,7 @@ impl Fixup {
         let src_size = operand_size(arena, src);
         let dst_size = size;
 
-        let v0 = if src_is_imm && src_size > dst_size {
+        let v0 = if src_is_imm && src_size != dst_size {
             match &arena[src.0] {
                 Mir::Operand(Operand::Imm(val), _) => {
                     let mask = if dst_size >= 8 {
@@ -2069,7 +2102,7 @@ impl Fixup {
         let v0_is_mem = is_memory(&arena[v0.0]);
 
         let v1 = if (v0_is_mem || v0_is_large_imm) && dst_is_mem {
-            let load_size = src_size.min(dst_size);
+            let load_size = operand_size(arena, v0).min(dst_size);
             let r11 = alloc_mir(
                 arena,
                 Mir::Operand(Operand::Reg(Register::R11), load_size),
@@ -2083,27 +2116,15 @@ impl Fixup {
         let v1_size = operand_size(arena, v1);
 
         if dst_size > v1_size {
-            let v1_imm = is_immediate(&arena[v1.0]);
-
             let v2 = reg_for(arena, Register::R11, dst);
-
-            if dst_size == 8 && v1_imm {
-                result.push(alloc_mir(
-                    arena,
-                    Mir::Op(Op::MovAbs(v1, v2, dst_size)),
-                ));
+            let r11d =
+                alloc_mir(arena, Mir::Operand(Operand::Reg(Register::R11), 4));
+            let op = if v1_size < 4 {
+                Op::Movzx(v1, r11d, 4)
             } else {
-                let r11d = alloc_mir(
-                    arena,
-                    Mir::Operand(Operand::Reg(Register::R11), 4),
-                );
-                let op = if v1_size < 4 {
-                    Op::Movzx(v1, r11d, 4)
-                } else {
-                    Op::Mov(v1, r11d, v1_size)
-                };
-                result.push(alloc_mir(arena, Mir::Op(op)));
-            }
+                Op::Mov(v1, r11d, v1_size)
+            };
+            result.push(alloc_mir(arena, Mir::Op(op)));
 
             result.push(alloc_mir(arena, Mir::Op(Op::Mov(v2, dst, dst_size))));
         } else {
@@ -2135,6 +2156,9 @@ impl Fixup {
                 alloc_mir(arena, Mir::Operand(Operand::Reg(Register::Rcx), 1));
             result.push(alloc_mir(arena, Mir::Op(Op::Mov(src, cl, 1))));
             cl
+        } else if let Mir::Operand(Operand::Imm(count), _) = &arena[src.0] {
+            let count = count & (size.max(4) as u64 * 8 - 1);
+            alloc_mir(arena, Mir::Operand(Operand::Imm(count), 1))
         } else {
             src
         };
@@ -2446,6 +2470,7 @@ impl AbstractMirGenerator for MirGenerator {
             mir_ids: vec![],
             var_map: VarMap::new(),
             label_map: LabelMap::new(),
+            fp_consts: Vec::new(),
             stack_top: 0,
             tac_arena: TacArena {
                 arena: vec![],
@@ -2462,6 +2487,7 @@ impl AbstractMirGenerator for MirGenerator {
         for &tac_id in &top_level {
             self.lower_node(tac_id);
         }
+        self.emit_fp_consts();
 
         let mut stage = MirStage {
             mir: MirArena {

@@ -29,7 +29,7 @@ use crate::symtab::*;
 use crate::tokenising::Token;
 use crate::types::*;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TacId(pub usize);
 
 #[derive(Debug, Clone)]
@@ -228,6 +228,103 @@ pub enum Op {
     },
 }
 
+impl Op {
+    // The values which are read. Not what GetAddr points at, as only its
+    // address is used, nor the function being called.
+    pub fn sources_mut(&mut self) -> Vec<&mut TacId> {
+        match self {
+            Self::Call { args, .. } => args.iter_mut().collect(),
+            Self::DoubleToInt { src, .. }
+            | Self::DoubleToUlong { src, .. }
+            | Self::IntToDouble { src, .. }
+            | Self::SignExt { src, .. }
+            | Self::ZeroExt { src, .. }
+            | Self::Truncate { src, .. }
+            | Self::Inv { src, .. }
+            | Self::Neg { src, .. }
+            | Self::Not { src, .. }
+            | Self::Copy { src, .. }
+            | Self::CopyToOffset { src, .. }
+            | Self::CopyFromOffset { src, .. }
+            | Self::Load { src, .. } => vec![src],
+            Self::Store { src, dst, .. } => vec![src, dst],
+            Self::Mul { lhs, rhs, .. }
+            | Self::Div { lhs, rhs, .. }
+            | Self::Mod { lhs, rhs, .. }
+            | Self::Add { lhs, rhs, .. }
+            | Self::AddPtr { lhs, rhs, .. }
+            | Self::Sub { lhs, rhs, .. }
+            | Self::LeftShift { lhs, rhs, .. }
+            | Self::RightShift { lhs, rhs, .. }
+            | Self::And { lhs, rhs, .. }
+            | Self::Or { lhs, rhs, .. }
+            | Self::Xor { lhs, rhs, .. }
+            | Self::Equal { lhs, rhs, .. }
+            | Self::NotEq { lhs, rhs, .. }
+            | Self::Less { lhs, rhs, .. }
+            | Self::LessOrEq { lhs, rhs, .. }
+            | Self::Greater { lhs, rhs, .. }
+            | Self::GreaterOrEq { lhs, rhs, .. } => vec![lhs, rhs],
+            Self::JumpOnZero { expr, .. }
+            | Self::JumpOnNotZero { expr, .. } => vec![expr],
+            Self::Return(_, expr) => expr.iter_mut().collect(),
+            Self::Jump(_) | Self::GetAddr { .. } => Vec::new(),
+        }
+    }
+
+    // The object which is written to, unless that's through a pointer.
+    pub fn target(&self) -> Option<TacId> {
+        match self {
+            Self::Call { dst, .. } => *dst,
+            Self::DoubleToInt { dst, .. }
+            | Self::DoubleToUlong { dst, .. }
+            | Self::IntToDouble { dst, .. }
+            | Self::SignExt { dst, .. }
+            | Self::ZeroExt { dst, .. }
+            | Self::Truncate { dst, .. }
+            | Self::Inv { dst, .. }
+            | Self::Neg { dst, .. }
+            | Self::Not { dst, .. }
+            | Self::Copy { dst, .. }
+            | Self::CopyToOffset { dst, .. }
+            | Self::CopyFromOffset { dst, .. }
+            | Self::GetAddr { dst, .. }
+            | Self::Load { dst, .. }
+            | Self::Mul { dst, .. }
+            | Self::Div { dst, .. }
+            | Self::Mod { dst, .. }
+            | Self::Add { dst, .. }
+            | Self::AddPtr { dst, .. }
+            | Self::Sub { dst, .. }
+            | Self::LeftShift { dst, .. }
+            | Self::RightShift { dst, .. }
+            | Self::And { dst, .. }
+            | Self::Or { dst, .. }
+            | Self::Xor { dst, .. }
+            | Self::Equal { dst, .. }
+            | Self::NotEq { dst, .. }
+            | Self::Less { dst, .. }
+            | Self::LessOrEq { dst, .. }
+            | Self::Greater { dst, .. }
+            | Self::GreaterOrEq { dst, .. } => Some(*dst),
+            Self::Store { .. }
+            | Self::Jump(_)
+            | Self::JumpOnZero { .. }
+            | Self::JumpOnNotZero { .. }
+            | Self::Return(..) => None,
+        }
+    }
+
+    pub fn jump_label(&self) -> Option<TacId> {
+        match self {
+            Self::Jump(label)
+            | Self::JumpOnZero { label, .. }
+            | Self::JumpOnNotZero { label, .. } => Some(*label),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Operand {
     Integer { ty: TypeRef, value: u64 },
@@ -286,26 +383,10 @@ pub struct AirStage {
     pub tac: TacArena,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct Fp64Bits(u64);
-
-impl From<f64> for Fp64Bits {
-    fn from(f: f64) -> Self {
-        Self(f.to_bits())
-    }
-}
-
-impl From<Fp64Bits> for f64 {
-    fn from(bits: Fp64Bits) -> Self {
-        f64::from_bits(bits.0)
-    }
-}
-
 pub struct TacGenerator {
     label_idx: usize,
     tmp_idx: usize,
     label_map: HashMap<String, usize>,
-    fp_consts: HashMap<Fp64Bits, usize>,
     str_consts: HashMap<Vec<u8>, usize>,
     pub arena: Vec<Tac>,
     tac_code: Vec<TacId>,
@@ -320,7 +401,6 @@ impl AirGenerator for TacGenerator {
             label_idx: 0,
             tmp_idx: 0,
             label_map: HashMap::new(),
-            fp_consts: HashMap::new(),
             str_consts: HashMap::new(),
             arena: Vec::new(),
             tac_code: Vec::new(),
@@ -369,18 +449,7 @@ impl TacGenerator {
     }
 
     fn const_double(&mut self, value: f64) -> TacId {
-        let key: Fp64Bits = value.into();
-        let idx: usize;
-
-        if !self.fp_consts.contains_key(&key) {
-            idx = self.incr_label_idx();
-            self.fp_consts.insert(key, idx);
-        } else {
-            idx = *self.fp_consts.get(&key).unwrap();
-        }
-
-        let name = format!(".L{idx}");
-        self.alloc(Tac::Operand(Operand::Sym(double_type(), name)))
+        self.alloc(Tac::Operand(Operand::Double(value)))
     }
 
     fn const_string(&mut self, bytes: &[u8]) -> TacId {
@@ -520,6 +589,59 @@ impl TacGenerator {
         addr
     }
 
+    fn emit_incr_or_decr(
+        &mut self,
+        ty: &TypeRef,
+        val: TacId,
+        incr: bool,
+    ) -> TacId {
+        let ty = ty.clone();
+        let dst = self.tmp_var(ty.clone());
+
+        let op = if is_pointer_type(&ty) {
+            let step: i64 = if incr { 1 } else { -1 };
+            let rhs = self.alloc(Tac::Operand(Operand::Integer {
+                ty: long_type(true),
+                value: step as u64,
+            }));
+            Op::AddPtr {
+                lhs: val,
+                rhs,
+                scale: size_of(&as_base_type(&ty)),
+                dst,
+            }
+        } else {
+            let one = if is_double_type(&ty) {
+                self.const_double(1.0)
+            } else {
+                self.alloc(Tac::Operand(Operand::Integer {
+                    ty: ty.clone(),
+                    value: 1,
+                }))
+            };
+            if incr {
+                Op::Add {
+                    ty,
+                    lhs: val,
+                    rhs: one,
+                    dst,
+                }
+            } else {
+                Op::Sub {
+                    ty,
+                    lhs: val,
+                    rhs: one,
+                    dst,
+                }
+            }
+        };
+
+        let op = self.alloc(Tac::Op(op));
+        self.emit(op);
+
+        dst
+    }
+
     fn pre_incr_or_decr(
         &mut self,
         arena: &AstArena,
@@ -530,40 +652,7 @@ impl TacGenerator {
         let loc = self.expr(arena, lhs);
         let val = self.convert(loc, ty);
 
-        let delta = if is_double_type(ty) {
-            self.const_double(1.0)
-        } else if is_pointer_type(ty) {
-            let base_ty = as_base_type(ty);
-            self.alloc(Tac::Operand(Operand::Integer {
-                ty: long_type(false),
-                value: size_of(&base_ty) as u64,
-            }))
-        } else {
-            self.alloc(Tac::Operand(Operand::Integer {
-                ty: ty.clone(),
-                value: 1,
-            }))
-        };
-
-        let new_val = self.tmp_var(ty.clone());
-        if incr {
-            let op = self.alloc(Tac::Op(Op::Add {
-                ty: ty.clone(),
-                lhs: val,
-                rhs: delta,
-                dst: new_val,
-            }));
-            self.emit(op);
-        } else {
-            let op = self.alloc(Tac::Op(Op::Sub {
-                ty: ty.clone(),
-                lhs: val,
-                rhs: delta,
-                dst: new_val,
-            }));
-            self.emit(op);
-        }
-
+        let new_val = self.emit_incr_or_decr(ty, val, incr);
         self.store_to(loc, ty, new_val);
 
         new_val
@@ -587,41 +676,7 @@ impl TacGenerator {
         }));
         self.emit(copy);
 
-        let delta = if is_double_type(ty) {
-            self.const_double(1.0)
-        } else if is_pointer_type(ty) {
-            let base_ty = as_base_type(ty);
-            self.alloc(Tac::Operand(Operand::Integer {
-                ty: long_type(false),
-                value: size_of(&base_ty) as u64,
-            }))
-        } else {
-            self.alloc(Tac::Operand(Operand::Integer {
-                ty: ty.clone(),
-                value: 1,
-            }))
-        };
-
-        let new_val = self.tmp_var(ty.clone());
-
-        if incr {
-            let op = self.alloc(Tac::Op(Op::Add {
-                ty: ty.clone(),
-                lhs: delta,
-                rhs: val,
-                dst: new_val,
-            }));
-            self.emit(op);
-        } else {
-            let op = self.alloc(Tac::Op(Op::Sub {
-                ty: ty.clone(),
-                lhs: val,
-                rhs: delta,
-                dst: new_val,
-            }));
-            self.emit(op);
-        }
-
+        let new_val = self.emit_incr_or_decr(ty, val, incr);
         self.store_to(loc, ty, new_val);
 
         old_val
@@ -1436,9 +1491,9 @@ impl TacGenerator {
         let end = self.label();
         let upper_bound = self.const_double((i64::MAX as u64 + 1) as f64);
 
-        let too_large = self.tmp_var(ty.clone());
+        let too_large = self.tmp_var(int_type(true));
         let compare = self.alloc(Tac::Op(Op::GreaterOrEq {
-            ty: ty.clone(),
+            ty: double_type(),
             lhs,
             rhs: upper_bound,
             dst: too_large,
@@ -1461,9 +1516,9 @@ impl TacGenerator {
         self.emit(jump_end);
 
         self.emit(out_of_range);
-        let reduced = self.tmp_var(ty.clone());
+        let reduced = self.tmp_var(double_type());
         let sub = self.alloc(Tac::Op(Op::Sub {
-            ty: ty.clone(),
+            ty: double_type(),
             lhs,
             rhs: upper_bound,
             dst: reduced,
@@ -1543,7 +1598,7 @@ impl TacGenerator {
             dst: shifted_src,
         }));
         self.emit(copy_shift);
-        let high = self.tmp_var(ty.clone());
+        let high = self.tmp_var(long_type(false));
         let shift_amount = self.alloc(Tac::Operand(Operand::Integer {
             ty: long_type(false),
             value: 1,
@@ -2747,33 +2802,6 @@ impl TacGenerator {
         None
     }
 
-    fn emit_fp_consts(&mut self) -> Vec<TacId> {
-        let fp_consts: Vec<_> = self
-            .fp_consts
-            .iter()
-            .map(|(bits, idx)| (bits.0, *idx))
-            .collect();
-        fp_consts
-            .iter()
-            .map(|(bits, idx)| {
-                let name = format!(".L{}", idx);
-                let ty = double_type();
-                let value = self.alloc(Tac::Operand(Operand::Double(
-                    f64::from_bits(*bits),
-                )));
-                let scalar_init = self
-                    .alloc(Tac::Object(Object::StaticInit(ty.clone(), value)));
-                let list = self.alloc(Tac::Object(Object::StaticInitList(
-                    vec![scalar_init],
-                    size_of(&ty),
-                )));
-                self.alloc(Tac::Object(Object::Data(
-                    ty, name, false, true, list,
-                )))
-            })
-            .collect()
-    }
-
     fn emit_str_consts(&mut self) -> Vec<TacId> {
         let mut str_consts: Vec<_> =
             std::mem::take(&mut self.str_consts).into_iter().collect();
@@ -2820,7 +2848,6 @@ impl TacGenerator {
             }
         }
 
-        code.extend(self.emit_fp_consts());
         code.extend(self.emit_str_consts());
 
         code

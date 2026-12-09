@@ -23,6 +23,7 @@
 
 use crate::ast::AstStage;
 
+pub mod optimise;
 pub mod tac;
 
 pub trait AirGenerator {
