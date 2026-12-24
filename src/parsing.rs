@@ -325,6 +325,12 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         let mut prog: Vec<AstId> = vec![];
 
         while !self.eof() {
+            // Macros can leave these behind.
+            if peek!(self, Tag::Semicolon) {
+                self.advance()?;
+                continue;
+            }
+
             match self.declaration() {
                 Ok(decls) => prog.extend(decls),
                 Err(e) => {
