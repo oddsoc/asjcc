@@ -131,6 +131,10 @@ pub enum ParsingError {
     EmptyInitialiserList,
     InitialisingIncompleteType,
     EmptyMemberList,
+    EmptyEnumeratorList,
+    EnumeratorOutOfRange(String),
+    UndefinedEnum(String),
+    EnumRedefinition(String),
     InvalidMemberDeclarator,
     InvalidTypeQualifier,
     UnknownStorageClassSpecifier,
@@ -310,6 +314,18 @@ impl ParsingError {
             ParsingError::InitialisingIncompleteType => {
                 "cannot initialise a variable of incomplete type".to_string()
             }
+            ParsingError::EmptyEnumeratorList => {
+                "an enum must have at least one enumerator".to_string()
+            }
+            ParsingError::EnumeratorOutOfRange(name) => {
+                format!("the value of '{}' doesn't fit in an int", name)
+            }
+            ParsingError::UndefinedEnum(name) => {
+                format!("enum '{}' hasn't been defined", name)
+            }
+            ParsingError::EnumRedefinition(name) => {
+                format!("tag '{}' has already been declared", name)
+            }
             ParsingError::EmptyMemberList => {
                 "a struct or union must have at least one member".to_string()
             }
@@ -373,7 +389,7 @@ impl TypeCheckingError {
                 "struct or union is already defined".to_string()
             }
             TypeCheckingError::TagKindMismatch => {
-                "tag was declared as the other of struct and union".to_string()
+                "tag was declared as another kind of type".to_string()
             }
             TypeCheckingError::CannotConvertTypeForAssign => {
                 "cannot convert type for assignment".to_string()

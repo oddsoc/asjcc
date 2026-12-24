@@ -26,8 +26,9 @@ use std::cell::Cell;
 use crate::ast::*;
 use crate::errors::{
     Error,
-    ErrorClass::{Parsing, Tokenising},
-    MAX_ERRORS, ParsingError, error, error_at,
+    ErrorClass::{Parsing, Semantic, Tokenising, TypeChecking},
+    MAX_ERRORS, ParsingError, SemanticError, TypeCheckingError, error,
+    error_at,
 };
 use crate::expr::*;
 use crate::symtab::*;
@@ -877,6 +878,12 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             return Ok(vec![type_spec]);
         }
 
+        if matches!(self.arena[type_spec].kind, AstKind::Enum)
+            && accept!(self, Tag::Semicolon)
+        {
+            return Ok(vec![]);
+        }
+
         let decls = self.init_declarator_list(type_spec, storage_class)?;
 
         Ok(decls)
@@ -1023,23 +1030,28 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     ) -> Result<(AstId, Option<StorageClass>), Error> {
         let mut type_specs: Vec<String> = vec![];
         let mut storage_classes: Vec<StorageClass> = vec![];
-        let mut struct_spec: Option<AstId> = None;
+        // A struct, union or enum, which can't be combined with others.
+        let mut tagged_spec: Option<AstId> = None;
 
         loop {
             if self.is_type_spec() {
-                let is_struct =
-                    peek!(self, Tag::Struct) || peek!(self, Tag::Union);
+                let is_enum = peek!(self, Tag::Enum);
+                let is_tagged = is_enum
+                    || peek!(self, Tag::Struct)
+                    || peek!(self, Tag::Union);
 
-                if struct_spec.is_some()
-                    || (is_struct && !type_specs.is_empty())
+                if tagged_spec.is_some()
+                    || (is_tagged && !type_specs.is_empty())
                 {
                     return Err(
                         self.error_at_next(ParsingError::InvalidTypeSpecifier)
                     );
                 }
 
-                if is_struct {
-                    struct_spec = Some(self.struct_specifier()?);
+                if is_enum {
+                    tagged_spec = Some(self.enum_specifier()?);
+                } else if is_tagged {
+                    tagged_spec = Some(self.struct_specifier()?);
                 } else {
                     type_specs.push(self.type_specifier()?);
                 }
@@ -1052,11 +1064,11 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             }
         }
 
-        if type_specs.is_empty() && struct_spec.is_none() {
+        if type_specs.is_empty() && tagged_spec.is_none() {
             return Err(self.error_at_next(ParsingError::InvalidTypeSpecifier));
         }
 
-        let type_spec = match struct_spec {
+        let type_spec = match tagged_spec {
             Some(type_spec) => type_spec,
             None => self.normalise_type_spec(&type_specs)?,
         };
@@ -1106,9 +1118,17 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 } else {
                     self.symtab.get_tag(scope, name)
                 };
-                visible.unwrap_or_else(|| {
-                    self.symtab.declare_tag(scope, name, is_union)
-                })
+                let def = match visible {
+                    Some(TagDef::Struct(def)) => Some(def),
+                    Some(TagDef::Enum(_)) => None,
+                    None => {
+                        self.symtab.declare_struct_tag(scope, name, is_union)
+                    }
+                };
+                def.ok_or(error_at(
+                    tag.loc,
+                    TypeChecking(TypeCheckingError::TagKindMismatch),
+                ))?
             }
             None => StructRef::new(StructType::new(None, is_union)),
         };
@@ -1129,6 +1149,133 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             is_union,
             members,
         }))
+    }
+
+    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
+    fn enum_specifier(&mut self) -> Result<AstId, Error> {
+        expect!(self, Tag::Enum);
+
+        let tag = if peek!(self, Tag::LeftBrace) {
+            None
+        } else {
+            expect!(self, Tag::Identifier);
+            self.state.tokens[0]
+        };
+        let scope = self.state.scope;
+
+        let ty = if peek!(self, Tag::LeftBrace) {
+            let has_negative = self.enumerator_list()?;
+            let ty = int_type(has_negative);
+
+            if let Some(tag) = &tag {
+                let name = tag.as_str(self.buf);
+                if !self.symtab.declare_enum_tag(scope, name, &ty) {
+                    return Err(error_at(
+                        tag.loc,
+                        Parsing(ParsingError::EnumRedefinition(
+                            name.to_string(),
+                        )),
+                    ));
+                }
+            }
+
+            ty
+        } else {
+            let tag = tag.unwrap();
+            let name = tag.as_str(self.buf);
+            match self.symtab.get_tag(scope, name) {
+                Some(TagDef::Enum(ty)) => ty,
+                Some(TagDef::Struct(_)) => {
+                    return Err(error_at(
+                        tag.loc,
+                        TypeChecking(TypeCheckingError::TagKindMismatch),
+                    ));
+                }
+                None => {
+                    return Err(error_at(
+                        tag.loc,
+                        Parsing(ParsingError::UndefinedEnum(name.to_string())),
+                    ));
+                }
+            }
+        };
+
+        let node = self.alloc(AstKind::Enum);
+        self.arena[node].ty = ty;
+        Ok(node)
+    }
+
+    // Returns whether any of the enumerators are negative.
+    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
+    fn enumerator_list(&mut self) -> Result<bool, Error> {
+        let mut has_negative = false;
+        let mut value: i64 = 0;
+
+        expect!(self, Tag::LeftBrace);
+
+        if peek!(self, Tag::RightBrace) {
+            return Err(self.error_at_next(ParsingError::EmptyEnumeratorList));
+        }
+
+        while !accept!(self, Tag::RightBrace) {
+            expect!(self, Tag::Identifier);
+            let token = self.state.tokens[0].unwrap();
+            let name = token.as_str(self.buf);
+
+            if accept!(self, Tag::Assign) {
+                value = self.enumerator_value(&token)?;
+            }
+
+            let Ok(int_value) = i32::try_from(value) else {
+                return Err(error_at(
+                    token.loc,
+                    Parsing(ParsingError::EnumeratorOutOfRange(
+                        name.to_string(),
+                    )),
+                ));
+            };
+
+            let node = self.alloc(AstKind::ConstInt(int_value));
+            self.arena[node].ty = int_type(true);
+            self.symtab.declare_sym(SymDecl {
+                id: self.state.scope,
+                name,
+                kind: SymKind::Enumerator,
+                storage_class: None,
+                definition: None,
+                node: Some(node),
+                token,
+            })?;
+
+            has_negative |= value < 0;
+            value += 1;
+
+            if !peek!(self, Tag::RightBrace) {
+                expect!(self, Tag::Comma);
+            }
+        }
+
+        Ok(has_negative)
+    }
+
+    fn enumerator_value(&mut self, name: &Token) -> Result<i64, Error> {
+        let expr = self.assignment_expr()?;
+        eval_while_parsing(&mut self.arena, self.symtab, expr)?;
+
+        if is_int_type(&self.arena[expr].ty) {
+            if is_const_int_expr(&self.arena, expr) {
+                return Ok(const_int_value(&self.arena, expr));
+            }
+            if is_const_unsigned_int_expr(&self.arena, expr) {
+                let value = const_unsigned_int_value(&self.arena, expr);
+                return Ok(i64::try_from(value).unwrap_or(i64::MAX));
+            }
+        }
+
+        Err(error_at(
+            name.loc,
+            Semantic(SemanticError::NotAConstExpression),
+        ))
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
@@ -1744,6 +1891,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 | Tag::Void
                 | Tag::Struct
                 | Tag::Union
+                | Tag::Enum
         )
     }
 
@@ -2553,22 +2701,26 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             inner_expr
         } else if accept!(self, Tag::Identifier) {
             let name = *self.state.tokens[0].as_ref().unwrap();
-            let sym =
-                self.symtab.get_sym(self.state.scope, name.as_str(self.buf));
+            let Some(sym) =
+                self.symtab.get_sym(self.state.scope, name.as_str(self.buf))
+            else {
+                return Err(error_at(
+                    name.loc,
+                    Parsing(ParsingError::UndeclaredIdentifier(
+                        name.to_string(self.buf),
+                    )),
+                ));
+            };
 
-            self.alloc(AstKind::Identifier {
-                name,
-                sym: if let Some(s) = sym {
-                    Some(s)
-                } else {
-                    return Err(error_at(
-                        name.loc,
-                        Parsing(ParsingError::UndeclaredIdentifier(
-                            name.to_string(self.buf),
-                        )),
-                    ));
-                },
-            })
+            if self.symtab[sym].kind == SymKind::Enumerator {
+                let value = self.symtab[sym].node.unwrap();
+                self.arena.alloc_clone(value)
+            } else {
+                self.alloc(AstKind::Identifier {
+                    name,
+                    sym: Some(sym),
+                })
+            }
         } else if let Some(tok) = &self.state.tokens[1] {
             return Err(error_at(
                 tok.loc,

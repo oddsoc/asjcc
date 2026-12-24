@@ -125,7 +125,14 @@ pub struct Scope {
     kind: ScopeKind,
     name_map: HashMap<String, String>,
     labels: Labels,
-    tags: HashMap<String, StructRef>,
+    tags: HashMap<String, TagDef>,
+}
+
+// Structs, unions and enums share a namespace.
+#[derive(Debug, Clone)]
+pub enum TagDef {
+    Struct(StructRef),
+    Enum(TypeRef),
 }
 
 #[derive(Debug, PartialEq, Clone, Copy)]
@@ -141,6 +148,7 @@ pub enum ScopeKind {
 pub enum SymKind {
     Function,
     Variable,
+    Enumerator,
 }
 
 #[derive(Debug, Clone)]
@@ -345,22 +353,47 @@ impl SymTab {
         self.scopes.get_label(id, name)
     }
 
-    pub fn declare_tag(
+    // Returns nothing if the tag is already that of an enum.
+    pub fn declare_struct_tag(
         &mut self,
         id: ScopeId,
         name: &str,
         is_union: bool,
-    ) -> StructRef {
-        self.scopes.arena[id.0]
+    ) -> Option<StructRef> {
+        let tag = self.scopes.arena[id.0]
             .tags
             .entry(name.to_string())
             .or_insert_with(|| {
-                Rc::new(StructType::new(Some(name.to_string()), is_union))
-            })
-            .clone()
+                TagDef::Struct(Rc::new(StructType::new(
+                    Some(name.to_string()),
+                    is_union,
+                )))
+            });
+
+        match tag {
+            TagDef::Struct(def) => Some(def.clone()),
+            TagDef::Enum(_) => None,
+        }
     }
 
-    pub fn get_tag(&self, mut id: ScopeId, name: &str) -> Option<StructRef> {
+    // Returns false if the tag has already been declared in this scope.
+    pub fn declare_enum_tag(
+        &mut self,
+        id: ScopeId,
+        name: &str,
+        ty: &TypeRef,
+    ) -> bool {
+        let tags = &mut self.scopes.arena[id.0].tags;
+
+        if tags.contains_key(name) {
+            false
+        } else {
+            tags.insert(name.to_string(), TagDef::Enum(ty.clone()));
+            true
+        }
+    }
+
+    pub fn get_tag(&self, mut id: ScopeId, name: &str) -> Option<TagDef> {
         loop {
             if let Some(def) = self.scopes.arena[id.0].tags.get(name) {
                 return Some(def.clone());
@@ -384,6 +417,10 @@ impl SymTab {
         kind: SymKind,
         storage_class: &Option<StorageClass>,
     ) -> Option<Linkage> {
+        if kind == SymKind::Enumerator {
+            return None;
+        }
+
         match storage_class {
             Some(StorageClass::Static) => {
                 if self.scopes.kind_of(id) == ScopeKind::File {

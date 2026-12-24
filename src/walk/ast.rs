@@ -61,6 +61,7 @@ impl AstArena<'_> {
             | AstKind::Void
             | AstKind::Char
             | AstKind::Int
+            | AstKind::Enum
             | AstKind::Double
             | AstKind::Struct { .. }
             | AstKind::Identifier { .. }
@@ -265,6 +266,7 @@ pub trait AstVisitor {
             AstKind::Void => self.visit_void(stage, id),
             AstKind::Char => self.visit_char(stage, id),
             AstKind::Int => self.visit_int(stage, id),
+            AstKind::Enum => self.visit_enum(stage, id),
             AstKind::Double => self.visit_double(stage, id),
             AstKind::Struct { .. } => self.visit_struct(stage, id),
             AstKind::Pointer { .. } => self.visit_pointer(stage, id),
@@ -427,6 +429,14 @@ pub trait AstVisitor {
     }
 
     fn visit_int(
+        &mut self,
+        _stage: &mut AstStage<'_>,
+        _id: AstId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn visit_enum(
         &mut self,
         _stage: &mut AstStage<'_>,
         _id: AstId,

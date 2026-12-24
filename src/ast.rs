@@ -74,6 +74,7 @@ pub enum AstKind {
     Void,
     Char,
     Int,
+    Enum,
     Double,
     Struct {
         tag: Option<Token>,
