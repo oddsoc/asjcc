@@ -142,11 +142,35 @@ fn operand_type(tac: &TacArena, id: TacId) -> TypeRef {
     }
 }
 
+// Whether an instruction reads or writes a volatile object, so has to be kept
+// as it is.
+fn is_volatile_access(tac: &TacArena, op: &Op) -> bool {
+    let is_volatile = |ty: &TypeRef| has_qualifier(ty, VOLATILE);
+
+    match op {
+        Op::Load { ty, .. }
+        | Op::Store { ty, .. }
+        | Op::CopyFromOffset { ty, .. }
+        | Op::CopyToOffset { ty, .. }
+            if is_volatile(ty) =>
+        {
+            return true;
+        }
+        _ => {}
+    }
+
+    sources(op).into_iter().chain(op.target()).any(|id| {
+        matches!(&tac[id],
+            Tac::Operand(Operand::Pseudo(ty, _) | Operand::Sym(ty, _))
+                if is_volatile(ty))
+    })
+}
+
 // Whether a value of one type can be used in place of the other. The code
 // generated can depend on the type of an operand, so the signs must match.
 fn is_interchangeable(ty0: &TypeRef, ty1: &TypeRef) -> bool {
     if is_struct_type(ty0) || is_struct_type(ty1) {
-        return is_match(ty0, ty1);
+        return is_unqualified_match(ty0, ty1);
     }
 
     size_of(ty0) == size_of(ty1)

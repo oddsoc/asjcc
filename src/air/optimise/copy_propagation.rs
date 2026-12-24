@@ -24,7 +24,9 @@
 use std::collections::HashMap;
 
 use super::cfg;
-use super::{VarId, Vars, is_interchangeable, operand_type, sources};
+use super::{
+    VarId, Vars, is_interchangeable, is_volatile_access, operand_type, sources,
+};
 use crate::air::tac::*;
 use crate::bitset::BitSet;
 
@@ -66,6 +68,10 @@ fn copy_of(
     let Op::Copy { src, dst, .. } = op else {
         return None;
     };
+
+    if is_volatile_access(tac, op) {
+        return None;
+    }
 
     if !is_interchangeable(&operand_type(tac, *src), &operand_type(tac, *dst)) {
         return None;

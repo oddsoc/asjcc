@@ -505,7 +505,7 @@ impl TacGenerator {
     fn tmp_var(&mut self, ty: TypeRef) -> TacId {
         let name = format!(".tmp.{}", self.tmp_idx);
         self.tmp_idx += 1;
-        self.alloc(Tac::Operand(Operand::Pseudo(ty, name)))
+        self.alloc(Tac::Operand(Operand::Pseudo(unqualified_type(&ty), name)))
     }
 
     fn pseudo_name(symtab: &SymTab, sym: SymId) -> String {
@@ -541,11 +541,18 @@ impl TacGenerator {
     // Stores a value in an object, returning an operand for the value stored.
     fn store_to(&mut self, loc: TacId, ty: &TypeRef, src: TacId) -> TacId {
         let ty = ty.clone();
+        let is_volatile = is_volatile(&ty);
 
         let op = match &self.arena[loc.0] {
             Tac::Operand(Operand::PlainOperand(obj)) => {
                 let copy = self.alloc(Tac::Op(Op::Copy { ty, src, dst: *obj }));
                 self.emit(copy);
+
+                // Using the result mustn't read the object again.
+                if is_volatile {
+                    return self
+                        .alloc(Tac::Operand(Operand::PlainOperand(src)));
+                }
                 return loc;
             }
             Tac::Operand(Operand::DereferencedPtr(ptr)) => {
@@ -650,10 +657,11 @@ impl TacGenerator {
         incr: bool,
     ) -> TacId {
         let loc = self.expr(arena, lhs);
-        let val = self.convert(loc, ty);
+        let loc_ty = type_of(arena, lhs);
+        let val = self.convert(loc, &loc_ty);
 
         let new_val = self.emit_incr_or_decr(ty, val, incr);
-        self.store_to(loc, ty, new_val);
+        self.store_to(loc, &loc_ty, new_val);
 
         new_val
     }
@@ -666,7 +674,8 @@ impl TacGenerator {
         incr: bool,
     ) -> TacId {
         let loc = self.expr(arena, lhs);
-        let val = self.convert(loc, ty);
+        let loc_ty = type_of(arena, lhs);
+        let val = self.convert(loc, &loc_ty);
 
         let old_val = self.tmp_var(ty.clone());
         let copy = self.alloc(Tac::Op(Op::Copy {
@@ -677,7 +686,7 @@ impl TacGenerator {
         self.emit(copy);
 
         let new_val = self.emit_incr_or_decr(ty, val, incr);
-        self.store_to(loc, ty, new_val);
+        self.store_to(loc, &loc_ty, new_val);
 
         old_val
     }
@@ -780,17 +789,11 @@ impl TacGenerator {
         result
     }
 
-    fn assign(
-        &mut self,
-        arena: &AstArena,
-        ty: &TypeRef,
-        lhs: AstId,
-        rhs: AstId,
-    ) -> TacId {
+    fn assign(&mut self, arena: &AstArena, lhs: AstId, rhs: AstId) -> TacId {
         let loc = self.expr(arena, lhs);
         let rhs_val = self.expr_and_convert(arena, rhs);
 
-        self.store_to(loc, ty, rhs_val)
+        self.store_to(loc, &type_of(arena, lhs), rhs_val)
     }
 
     fn compound_assign(&mut self, arena: &AstArena, rhs: AstId) -> TacId {
@@ -820,17 +823,17 @@ impl TacGenerator {
 
         let loc_val_ty = type_of(arena, inner_lhs);
 
-        let (loc, val) =
+        let (loc, loc_ty, val) =
             if let AstKind::Cast { expr, .. } = &arena[inner_lhs].kind {
                 let inner_ty = type_of(arena, *expr);
                 let loc = self.expr(arena, *expr);
                 let val = self.convert(loc, &inner_ty);
                 let val = self.cast(&inner_ty, &loc_val_ty, &val);
-                (loc, val)
+                (loc, inner_ty, val)
             } else {
                 let loc = self.expr(arena, inner_lhs);
                 let val = self.convert(loc, &loc_val_ty);
-                (loc, val)
+                (loc, loc_val_ty.clone(), val)
             };
 
         let rhs_val = self.expr_and_convert(arena, inner_rhs);
@@ -877,7 +880,7 @@ impl TacGenerator {
             result
         };
 
-        self.store_to(loc, &result_ty, result)
+        self.store_to(loc, &loc_ty, result)
     }
 
     fn ternary(
@@ -1683,7 +1686,7 @@ impl TacGenerator {
     ) -> TacId {
         let src = *lhs;
 
-        if is_match(from_ty, to_ty) {
+        if is_unqualified_match(from_ty, to_ty) {
             return src;
         }
 
@@ -1869,7 +1872,20 @@ impl TacGenerator {
             _ => None,
         };
         if let Some(value) = plain_val {
-            return value;
+            if !is_volatile(ty) {
+                return value;
+            }
+
+            // The object is read once, even if the value isn't used.
+            let dst = self.tmp_var(ty.clone());
+            let copy = self.alloc(Tac::Op(Op::Copy {
+                ty: ty.clone(),
+                src: value,
+                dst,
+            }));
+            self.emit(copy);
+
+            return dst;
         }
 
         if let Tac::Operand(Operand::DereferencedPtr(ptr)) =
@@ -2150,7 +2166,7 @@ impl TacGenerator {
                 left: lhs,
                 right: rhs,
             } => {
-                return self.assign(arena, &node.ty, *lhs, *rhs);
+                return self.assign(arena, *lhs, *rhs);
             }
             AstKind::CompoundAssign {
                 left: _,

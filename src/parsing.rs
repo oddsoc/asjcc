@@ -337,15 +337,18 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
     fn pointer(&mut self, type_spec: AstId) -> Result<AstId, Error> {
-        let mut qualifiers: Vec<String> = Vec::new();
+        let mut qualifiers = 0;
 
         expect!(self, Tag::Asterisk);
 
         while self.is_type_qualifier() {
-            qualifiers.push(self.type_qualifier()?);
+            qualifiers |= self.type_qualifier()?;
         }
 
-        let mut pointer = self.pointer_to(type_spec, qualifiers)?;
+        let mut pointer = self.alloc(AstKind::Pointer {
+            base_type_spec: type_spec,
+        });
+        pointer = self.qualified(pointer, qualifiers, false)?;
 
         if peek!(self, Tag::Asterisk) {
             pointer = self.pointer(pointer)?;
@@ -354,15 +357,69 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         Ok(pointer)
     }
 
-    fn pointer_to(
+    fn qualified(
         &mut self,
         type_spec: AstId,
-        qualifiers: Vec<String>,
+        qualifiers: u8,
+        is_shared: bool,
     ) -> Result<AstId, Error> {
-        Ok(self.alloc(AstKind::Pointer {
-            base_type_spec: type_spec,
-            qualifiers,
-        }))
+        if qualifiers == 0 {
+            return Ok(type_spec);
+        }
+
+        let is_allowed = match &self.arena[type_spec].kind {
+            AstKind::Function { .. } => false,
+            AstKind::Array { .. } => true,
+            AstKind::Pointer { base_type_spec } => {
+                qualifiers & RESTRICT == 0
+                    || !matches!(
+                        self.arena[*base_type_spec].kind,
+                        AstKind::Function { .. }
+                    )
+            }
+            _ => qualifiers & RESTRICT == 0,
+        };
+
+        if !is_allowed {
+            return Err(self.error_at_next(ParsingError::InvalidTypeQualifier));
+        }
+
+        // The specifier which defines a struct has to be kept.
+        if let AstKind::Struct {
+            members: Some(_), ..
+        } = &self.arena[type_spec].kind
+            && !is_shared
+        {
+            self.arena[type_spec].qualifiers |= qualifiers;
+            return Ok(type_spec);
+        }
+
+        // The same type can be used elsewhere without the qualifiers.
+        let node = self.arena.alloc_clone(type_spec);
+        let mut elem = None;
+
+        match &mut self.arena[node].kind {
+            AstKind::Array { type_spec, .. } => elem = Some(*type_spec),
+            AstKind::Struct { members, .. } => *members = None,
+            _ => {}
+        }
+
+        if let Some(elem) = elem {
+            let elem = self.qualified(elem, qualifiers, true)?;
+            if let AstKind::Array { type_spec, .. } = &mut self.arena[node].kind
+            {
+                *type_spec = elem;
+            }
+            return Ok(node);
+        }
+
+        self.arena[node].qualifiers |= qualifiers;
+        if has_type(&self.arena, node) {
+            self.arena[node].ty =
+                qualified_type(&self.arena[node].ty, qualifiers);
+        }
+
+        Ok(node)
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
@@ -1095,6 +1152,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         let mut storage_classes: Vec<StorageClass> = vec![];
         // A struct, union, enum or typedef, which can't be combined with others.
         let mut complete_spec: Option<AstId> = None;
+        let mut is_typedef = false;
+        let mut qualifiers = 0;
 
         loop {
             if self.is_type_spec() {
@@ -1124,8 +1183,9 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             {
                 expect!(self, Tag::Identifier);
                 complete_spec = Some(type_spec);
+                is_typedef = true;
             } else if self.is_type_qualifier() {
-                todo!();
+                qualifiers |= self.type_qualifier()?;
             } else if self.is_storage_class() {
                 storage_classes.push(self.storage_class()?);
             } else {
@@ -1141,6 +1201,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             Some(type_spec) => type_spec,
             None => self.normalise_type_spec(&type_specs)?,
         };
+        let type_spec = self.qualified(type_spec, qualifiers, is_typedef)?;
 
         if storage_classes.len() > 1 {
             return Err(error(Parsing(ParsingError::InvalidStorageClass)));
@@ -2034,17 +2095,23 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     }
 
     fn is_type_qualifier(&self) -> bool {
-        false
+        self.state.tokens[1]
+            .as_ref()
+            .is_some_and(|token| Self::is_type_qualifier_tag(&token.tag))
+    }
+
+    fn is_type_qualifier_tag(tag: &Tag) -> bool {
+        matches!(tag, Tag::Const | Tag::Volatile | Tag::Restrict)
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-    fn type_qualifier(&mut self) -> Result<String, Error> {
+    fn type_qualifier(&mut self) -> Result<u8, Error> {
         if accept!(self, Tag::Const) {
-            Ok("const".to_string())
+            Ok(CONST)
         } else if accept!(self, Tag::Volatile) {
-            Ok("volatile".to_string())
+            Ok(VOLATILE)
         } else if accept!(self, Tag::Restrict) {
-            Ok("restrict".to_string())
+            Ok(RESTRICT)
         } else {
             Err(error(Parsing(ParsingError::InvalidTypeQualifier)))
         }
@@ -2901,9 +2968,10 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     fn size_of(&mut self) -> Result<AstId, Error> {
         let is_type_name = peek!(self, Tag::LeftParen)
             && (self.typedef_at(2).is_some()
-                || self.state.tokens[2]
-                    .as_ref()
-                    .is_some_and(|token| Self::is_type_spec_tag(&token.tag)));
+                || self.state.tokens[2].as_ref().is_some_and(|token| {
+                    Self::is_type_spec_tag(&token.tag)
+                        || Self::is_type_qualifier_tag(&token.tag)
+                }));
 
         let operand = if is_type_name {
             expect!(self, Tag::LeftParen);

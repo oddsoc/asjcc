@@ -40,6 +40,13 @@ const IS_SIGNED: u8 = 1;
 const IS_SCALAR: u8 = 1 << 1;
 const IS_ARITHMETIC: u8 = 1 << 2;
 
+// Qualifiers are kept in the flags of a type. Those of an array are always kept
+// in its element type instead.
+pub const CONST: u8 = 1 << 3;
+pub const VOLATILE: u8 = 1 << 4;
+pub const RESTRICT: u8 = 1 << 5;
+const QUALIFIERS: u8 = CONST | VOLATILE | RESTRICT;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Type {
     pub kind: TypeKind,
@@ -340,8 +347,79 @@ pub fn as_base_type(ty: &TypeRef) -> TypeRef {
     }
 }
 
+pub fn qualifiers_of(ty: &TypeRef) -> u8 {
+    ty.flags & QUALIFIERS
+}
+
+pub fn qualified_type(ty: &TypeRef, qualifiers: u8) -> TypeRef {
+    if qualifiers == 0 {
+        return ty.clone();
+    }
+
+    let mut ty = Type::clone(ty);
+
+    if let TypeKind::Array(_) = ty.kind {
+        ty.basetype = ty.basetype.map(|elem| qualified_type(&elem, qualifiers));
+    } else {
+        ty.flags |= qualifiers;
+    }
+
+    Rc::new(ty)
+}
+
+pub fn unqualified_type(ty: &TypeRef) -> TypeRef {
+    if qualifiers_of(ty) == 0 {
+        return ty.clone();
+    }
+
+    let mut ty = Type::clone(ty);
+    ty.flags &= !QUALIFIERS;
+    Rc::new(ty)
+}
+
+pub fn is_volatile(ty: &TypeRef) -> bool {
+    ty.flags & VOLATILE != 0
+}
+
+// Whether an object, or any part of it, has a qualifier.
+pub fn has_qualifier(ty: &TypeRef, qualifier: u8) -> bool {
+    ty.flags & qualifier != 0
+        || match &ty.kind {
+            TypeKind::Array(_) => has_qualifier(&as_base_type(ty), qualifier),
+            TypeKind::Struct(def) => def
+                .members()
+                .iter()
+                .any(|member| has_qualifier(&member.ty, qualifier)),
+            _ => false,
+        }
+}
+
 pub fn is_compatible(ty0: &TypeRef, ty1: &TypeRef) -> bool {
-    (is_scalar_type(ty0) && is_scalar_type(ty1)) || is_match(ty0, ty1)
+    (is_scalar_type(ty0) && is_scalar_type(ty1))
+        || is_unqualified_match(ty0, ty1)
+}
+
+// Whether types are the same apart from any qualifiers, including those of what
+// they point to.
+pub fn is_unqualified_match(ty0: &TypeRef, ty1: &TypeRef) -> bool {
+    match (&ty0.kind, &ty1.kind) {
+        (TypeKind::Pointer, TypeKind::Pointer) => {
+            is_unqualified_match(&as_base_type(ty0), &as_base_type(ty1))
+        }
+        (TypeKind::Array(len0), TypeKind::Array(len1)) => {
+            len0 == len1
+                && is_unqualified_match(&as_base_type(ty0), &as_base_type(ty1))
+        }
+        _ => is_match(&unqualified_type(ty0), &unqualified_type(ty1)),
+    }
+}
+
+// Whether pointers are to the same type, which can be qualified differently.
+fn is_pointee_match(ty0: &TypeRef, ty1: &TypeRef) -> bool {
+    is_match(
+        &unqualified_type(&as_base_type(ty0)),
+        &unqualified_type(&as_base_type(ty1)),
+    )
 }
 
 pub fn is_match(ty0: &TypeRef, ty1: &TypeRef) -> bool {
@@ -427,14 +505,31 @@ fn convert_by_assignment(
     id: AstId,
     ty: &TypeRef,
 ) -> Result<AstId, Error> {
-    if type_of(arena, id) == *ty {
+    let ty = &unqualified_type(ty);
+    let from_ty = &unqualified_type(&type_of(arena, id));
+
+    if from_ty == ty {
         Ok(id)
-    } else if (is_arithmetic_type(&type_of(arena, id))
-        && is_arithmetic_type(ty))
+    } else if (is_arithmetic_type(from_ty) && is_arithmetic_type(ty))
         || (is_null_pointer_const_expr(arena, id) && is_pointer_type(ty))
-        || (is_void_pointer_type(&type_of(arena, id)) && is_pointer_type(ty))
-        || (is_pointer_type(&type_of(arena, id)) && is_void_pointer_type(ty))
     {
+        Ok(cast_to(arena, id, ty))
+    } else if is_pointer_type(from_ty)
+        && is_pointer_type(ty)
+        && (is_pointee_match(from_ty, ty)
+            || is_void_pointer_type(from_ty)
+            || is_void_pointer_type(ty))
+    {
+        let from_qualifiers = qualifiers_of(&as_base_type(from_ty));
+        let qualifiers = qualifiers_of(&as_base_type(ty));
+
+        if from_qualifiers & !qualifiers != 0 {
+            return Err(arena.node_error(
+                id,
+                TypeChecking(TypeCheckingError::DiscardedQualifier),
+            ));
+        }
+
         Ok(cast_to(arena, id, ty))
     } else {
         Err(arena.node_error(
@@ -449,8 +544,8 @@ fn get_common_pointer_type(
     e0: AstId,
     e1: AstId,
 ) -> Result<TypeRef, Error> {
-    let ty0 = type_of(arena, e0);
-    let ty1 = type_of(arena, e1);
+    let ty0 = unqualified_type(&type_of(arena, e0));
+    let ty1 = unqualified_type(&type_of(arena, e1));
 
     if *ty0 == *ty1 {
         Ok(ty0.clone())
@@ -458,10 +553,23 @@ fn get_common_pointer_type(
         Ok(ty1.clone())
     } else if is_pointer_type(&ty0) && is_null_pointer_const_expr(arena, e1) {
         Ok(ty0.clone())
-    } else if (is_void_pointer_type(&ty0) && is_pointer_type(&ty1))
-        || (is_pointer_type(&ty0) && is_void_pointer_type(&ty1))
+    } else if is_pointer_type(&ty0)
+        && is_pointer_type(&ty1)
+        && (is_pointee_match(&ty0, &ty1)
+            || is_void_pointer_type(&ty0)
+            || is_void_pointer_type(&ty1))
     {
-        Ok(pointer_type(&void_type()))
+        // This points to something with the qualifiers of both.
+        let base_ty0 = as_base_type(&ty0);
+        let base_ty1 = as_base_type(&ty1);
+        let base_ty = if is_void_type(&base_ty1) {
+            &base_ty1
+        } else {
+            &base_ty0
+        };
+        let qualifiers = qualifiers_of(&base_ty0) | qualifiers_of(&base_ty1);
+
+        Ok(pointer_type(&qualified_type(base_ty, qualifiers)))
     } else {
         Err(arena.node_error(
             e0,
@@ -493,6 +601,19 @@ fn expect_complete_struct(
     if is_incomplete_struct_type(ty) {
         Err(arena
             .node_error(id, TypeChecking(TypeCheckingError::IncompleteStruct)))
+    } else {
+        Ok(())
+    }
+}
+
+fn expect_modifiable(
+    arena: &AstArena,
+    id: AstId,
+    ty: &TypeRef,
+) -> Result<(), Error> {
+    if has_qualifier(ty, CONST) {
+        Err(arena
+            .node_error(id, TypeChecking(TypeCheckingError::CannotModifyConst)))
     } else {
         Ok(())
     }
@@ -552,9 +673,12 @@ pub fn has_type(arena: &AstArena, id: AstId) -> bool {
 }
 
 fn cast_to(arena: &mut AstArena, expr: AstId, ty: &TypeRef) -> AstId {
-    if type_of(arena, expr) == *ty {
+    // The value is the same whatever its qualifiers.
+    if is_unqualified_match(&type_of(arena, expr), ty) {
         return expr;
     }
+
+    let ty = unqualified_type(ty);
 
     let scope = scope_of(arena, expr);
 
@@ -564,7 +688,7 @@ fn cast_to(arena: &mut AstArena, expr: AstId, ty: &TypeRef) -> AstId {
             type_spec: None,
             expr: subexpr_id,
         },
-        Some(ty.clone()),
+        Some(ty),
         scope,
     )
 }
@@ -669,7 +793,7 @@ impl TypeAnnotator {
 
                 for &param in params {
                     let (_, par_ty) = self.annotate(arena, symtab, param)?;
-                    param_tys.push(par_ty);
+                    param_tys.push(self.type_convert(&par_ty)?);
                 }
 
                 let has_void =
@@ -685,6 +809,7 @@ impl TypeAnnotator {
                 }
 
                 let (_, return_ty) = self.annotate(arena, symtab, *rty_spec)?;
+                let return_ty = unqualified_type(&return_ty);
 
                 if let TypeKind::Function { .. } = &return_ty.kind {
                     return Err(arena.node_error(
@@ -797,8 +922,11 @@ impl TypeAnnotator {
             AstKind::Parameter {
                 type_spec, name, ..
             } => {
-                let (_, ty) = self.annotate(arena, symtab, *type_spec)?;
-                let ty = self.type_convert(&ty)?;
+                let (_, mut ty) = self.annotate(arena, symtab, *type_spec)?;
+
+                if is_array_type(&ty) {
+                    ty = self.type_convert(&ty)?;
+                }
 
                 if is_void_type(&ty) {
                     return Err(arena.node_error(
@@ -1054,10 +1182,7 @@ impl TypeAnnotator {
                 node_ty = struct_type(def);
             }
 
-            AstKind::Pointer {
-                base_type_spec,
-                qualifiers: _,
-            } => {
+            AstKind::Pointer { base_type_spec } => {
                 let (new_base_type_spec, base_ty) =
                     self.annotate(arena, symtab, *base_type_spec)?;
                 arena[*base_type_spec] = arena[new_base_type_spec].clone();
@@ -1125,6 +1250,8 @@ impl TypeAnnotator {
                     ));
                 }
 
+                expect_modifiable(arena, id, &type_of(arena, new_left))?;
+
                 if !is_struct_type(&lhs_ty)
                     && (!is_scalar_type(&lhs_ty) || !is_scalar_type(&rhs_ty))
                 {
@@ -1161,7 +1288,7 @@ impl TypeAnnotator {
                     ));
                 };
 
-                node_ty = member.ty.clone();
+                node_ty = qualified_type(&member.ty, qualifiers_of(&inner_ty));
             }
 
             AstKind::Subscript { left, right } => {
@@ -1280,7 +1407,7 @@ impl TypeAnnotator {
                     arena[*right] = arena[rhs].clone();
                     node_ty = lhs_ty;
                 } else if is_pointer_type(&lhs_ty) && is_pointer_type(&rhs_ty) {
-                    if !is_match(&lhs_ty, &rhs_ty) {
+                    if !is_pointee_match(&lhs_ty, &rhs_ty) {
                         return Err(arena.node_error(
                             id,
                             TypeChecking(
@@ -1439,7 +1566,9 @@ impl TypeAnnotator {
                             )));
                         }
                         rhs_ty.clone()
-                    } else if !is_equality && !is_match(&lhs_ty, &rhs_ty) {
+                    } else if !is_equality
+                        && !is_pointee_match(&lhs_ty, &rhs_ty)
+                    {
                         return Err(arena.node_error(
                             id,
                             TypeChecking(
@@ -1639,6 +1768,7 @@ impl TypeAnnotator {
                 }
 
                 expect_arithmetic_pointer(arena, id, &inner_ty)?;
+                expect_modifiable(arena, id, &type_of(arena, new_inner))?;
 
                 arena[*inner] = arena[new_inner].clone();
 
@@ -1687,7 +1817,7 @@ impl TypeAnnotator {
                         arena[*inner] = arena[new_inner].clone();
                     }
 
-                    node_ty = ty;
+                    node_ty = unqualified_type(&ty);
                 }
             }
 
@@ -1865,6 +1995,7 @@ impl TypeAnnotator {
             }
         }
 
+        node_ty = qualified_type(&node_ty, arena[id].qualifiers);
         arena[id].ty = node_ty.clone();
 
         if self.is_parsing {
@@ -1951,7 +2082,7 @@ impl TypeAnnotator {
             let base_ty = base_type(ty).expect("array without basetype");
             pointer_type(&base_ty)
         } else {
-            ty.clone()
+            unqualified_type(ty)
         };
 
         Ok(node_ty)

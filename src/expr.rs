@@ -447,7 +447,10 @@ pub fn is_const_expr(arena: &AstArena, id: AstId) -> bool {
 pub fn is_null_pointer_const_expr(arena: &AstArena, id: AstId) -> bool {
     let ty = &arena[id].ty;
 
-    if !is_int_type(ty) && !is_void_pointer_type(ty) {
+    let is_void_pointer =
+        is_void_pointer_type(ty) && qualifiers_of(&as_base_type(ty)) == 0;
+
+    if !is_int_type(ty) && !is_void_pointer {
         false
     } else if is_const_int_expr(arena, id) && const_int_value(arena, id) == 0 {
         true

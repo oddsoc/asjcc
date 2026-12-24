@@ -22,7 +22,7 @@
  */
 
 use super::cfg;
-use super::{Vars, sources};
+use super::{Vars, is_volatile_access, sources};
 use crate::air::tac::*;
 use crate::bitset::BitSet;
 
@@ -57,8 +57,9 @@ impl Liveness<'_> {
         }
     }
 
-    fn is_dead(&self, op: &Op, live: &BitSet) -> bool {
+    fn is_dead(&self, tac: &TacArena, op: &Op, live: &BitSet) -> bool {
         !matches!(op, Op::Call { .. })
+            && !is_volatile_access(tac, op)
             && op
                 .target()
                 .and_then(|id| self.vars.get(id))
@@ -104,7 +105,7 @@ pub fn run(tac: &TacArena, body: &mut Vec<TacId>, vars: &Vars) -> bool {
     for (block, mut live) in blocks.iter().zip(ends) {
         for pos in block.ops.clone().rev() {
             if let Tac::Op(op) = &tac[body[pos]] {
-                keep[pos] = !liveness.is_dead(op, &live);
+                keep[pos] = !liveness.is_dead(tac, op, &live);
                 liveness.update(op, &mut live);
             }
         }

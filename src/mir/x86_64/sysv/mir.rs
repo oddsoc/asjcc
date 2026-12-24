@@ -32,8 +32,8 @@ use crate::mir::abi::Abi;
 
 use crate::types::{
     TypeKind, TypeRef, alignment_of, as_base_type, double_type, is_array_type,
-    is_double_type, is_scalar_type, is_signed, is_struct_type, long_type,
-    size_of,
+    is_double_type, is_scalar_type, is_signed, is_struct_type, is_volatile,
+    long_type, size_of,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -557,7 +557,10 @@ impl MirGenerator {
         }
 
         let size = size_of(ty);
-        let var = if is_scalar_type(ty) && !self.aliased.contains(name) {
+        let is_in_reg = is_scalar_type(ty)
+            && !is_volatile(ty)
+            && !self.aliased.contains(name);
+        let var = if is_in_reg {
             self.pseudo(size, is_double_type(ty))
         } else {
             let stack_align = self.abi.stack_alignment();

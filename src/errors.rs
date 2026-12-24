@@ -163,6 +163,8 @@ pub enum TypeCheckingError {
     NonIntegerSwitchExprType,
     CannotAssignToArrayType,
     CannotAssignToNonLvalue,
+    CannotModifyConst,
+    DiscardedQualifier,
     InvalidSubscriptOperands,
     InvalidAddOperands,
     SubtractingDifferingPointers,
@@ -425,6 +427,13 @@ impl TypeCheckingError {
             }
             TypeCheckingError::CannotAssignToNonLvalue => {
                 "cannot assign to a non-lvalue".to_string()
+            }
+            TypeCheckingError::CannotModifyConst => {
+                "cannot modify a const object".to_string()
+            }
+            TypeCheckingError::DiscardedQualifier => {
+                "conversion discards a qualifier of the pointed-to type"
+                    .to_string()
             }
             TypeCheckingError::InvalidSubscriptOperands => {
                 "invalid operands to subscript expression".to_string()

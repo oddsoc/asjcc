@@ -37,6 +37,8 @@ pub struct Ast {
     pub ty: TypeRef,
     pub kind: AstKind,
     pub scope: ScopeId,
+    // Those of a type, such as const.
+    pub qualifiers: u8,
 }
 
 impl fmt::Debug for Ast {
@@ -84,7 +86,6 @@ pub enum AstKind {
     },
     Pointer {
         base_type_spec: AstId,
-        qualifiers: Vec<String>,
     },
     Function {
         name: Option<Token>,
@@ -350,6 +351,7 @@ impl<'src> AstArena<'src> {
             ty: ty.unwrap_or_else(undefined_type),
             kind,
             scope,
+            qualifiers: 0,
         });
         id
     }
