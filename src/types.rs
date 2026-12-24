@@ -416,10 +416,81 @@ pub fn is_unqualified_match(ty0: &TypeRef, ty1: &TypeRef) -> bool {
 
 // Whether pointers are to the same type, which can be qualified differently.
 fn is_pointee_match(ty0: &TypeRef, ty1: &TypeRef) -> bool {
-    is_match(
+    common_pointee(ty0, ty1).is_some()
+}
+
+fn common_pointee(ty0: &TypeRef, ty1: &TypeRef) -> Option<TypeRef> {
+    composite_type(
         &unqualified_type(&as_base_type(ty0)),
         &unqualified_type(&as_base_type(ty1)),
     )
+}
+
+// Combines what's known from two declarations of the same thing, such as the
+// length of an array, which only one of them has to give. There's nothing to
+// return if the types aren't compatible.
+fn composite_type(ty0: &TypeRef, ty1: &TypeRef) -> Option<TypeRef> {
+    if is_match(ty0, ty1) {
+        return Some(ty0.clone());
+    }
+
+    let ty = match (&ty0.kind, &ty1.kind) {
+        (TypeKind::Array(len0), TypeKind::Array(len1))
+            if len0 == len1 || *len0 == 0 || *len1 == 0 =>
+        {
+            let elem = composite_type(&as_base_type(ty0), &as_base_type(ty1))?;
+            array_type(&elem, *len0.max(len1))
+        }
+        (TypeKind::Pointer, TypeKind::Pointer)
+            if qualifiers_of(ty0) == qualifiers_of(ty1) =>
+        {
+            let base = composite_type(&as_base_type(ty0), &as_base_type(ty1))?;
+            qualified_type(&pointer_type(&base), qualifiers_of(ty0))
+        }
+        (
+            TypeKind::Function {
+                param_tys: params0,
+                return_ty: return0,
+            },
+            TypeKind::Function {
+                param_tys: params1,
+                return_ty: return1,
+            },
+        ) if params0.len() == params1.len() => {
+            let param_tys = params0
+                .iter()
+                .zip(params1)
+                .map(|(ty0, ty1)| composite_type(ty0, ty1))
+                .collect::<Option<_>>()?;
+            let return_ty = composite_type(return0, return1)?;
+            Rc::new(Type {
+                kind: TypeKind::Function {
+                    param_tys,
+                    return_ty,
+                },
+                ..Type::clone(ty0)
+            })
+        }
+        _ => return None,
+    };
+
+    Some(ty)
+}
+
+// The type of a variable or function, using each of its declarations which has
+// been given a type.
+pub fn declared_type(
+    arena: &AstArena,
+    symtab: &SymTab,
+    sym: SymId,
+) -> Option<TypeRef> {
+    symtab
+        .decls(&symtab[sym].name)?
+        .iter()
+        .filter_map(|&decl| sym_as_node(symtab, decl))
+        .filter(|&node| has_type(arena, node))
+        .map(|node| type_of(arena, node))
+        .reduce(|ty0, ty1| composite_type(&ty0, &ty1).unwrap_or(ty0))
 }
 
 pub fn is_match(ty0: &TypeRef, ty1: &TypeRef) -> bool {
@@ -569,13 +640,13 @@ fn get_common_pointer_type(
         let base_ty0 = as_base_type(&ty0);
         let base_ty1 = as_base_type(&ty1);
         let base_ty = if is_void_type(&base_ty1) {
-            &base_ty1
+            base_ty1.clone()
         } else {
-            &base_ty0
+            common_pointee(&ty0, &ty1).unwrap_or(base_ty0.clone())
         };
         let qualifiers = qualifiers_of(&base_ty0) | qualifiers_of(&base_ty1);
 
-        Ok(pointer_type(&qualified_type(base_ty, qualifiers)))
+        Ok(pointer_type(&qualified_type(&base_ty, qualifiers)))
     } else {
         Err(arena.node_error(
             e0,
@@ -750,15 +821,16 @@ impl TypeAnnotator {
             if let Some(node) = sym_as_node(symtab, decl) {
                 let decl_ty = arena[node].ty.clone();
 
-                if let Some(ty) = &prev_ty {
-                    if !is_match(ty, &decl_ty) {
-                        return Err(arena.node_error(
-                            node,
-                            TypeChecking(TypeCheckingError::TypeMismatch),
-                        ));
-                    }
-                } else {
-                    prev_ty = Some(decl_ty.clone());
+                prev_ty = match &prev_ty {
+                    Some(ty) => composite_type(ty, &decl_ty),
+                    None => Some(decl_ty),
+                };
+
+                if prev_ty.is_none() {
+                    return Err(arena.node_error(
+                        node,
+                        TypeChecking(TypeCheckingError::TypeMismatch),
+                    ));
                 }
             }
         }
@@ -1201,6 +1273,10 @@ impl TypeAnnotator {
                 {
                     let (_, ty) = self.annotate(arena, symtab, sym_node)?;
                     node_ty = ty;
+
+                    if has_linkage(symtab, sym) {
+                        node_ty = self.linked_type(arena, symtab, sym)?;
+                    }
                 }
             }
 
@@ -2014,6 +2090,24 @@ impl TypeAnnotator {
         }
 
         Ok((id, node_ty))
+    }
+
+    // The type which something with linkage has so far. The declarations before
+    // this point have already been annotated, except while parsing.
+    fn linked_type(
+        &mut self,
+        arena: &mut AstArena,
+        symtab: &SymTab,
+        sym: SymId,
+    ) -> Result<TypeRef, Error> {
+        if self.is_parsing {
+            let decls = symtab.decls(&symtab[sym].name).unwrap();
+            for node in decls.iter().filter_map(|&d| sym_as_node(symtab, d)) {
+                self.annotate(arena, symtab, node)?;
+            }
+        }
+
+        Ok(declared_type(arena, symtab, sym).unwrap())
     }
 
     fn complete_struct(

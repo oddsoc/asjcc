@@ -1445,7 +1445,7 @@ impl TacGenerator {
                 if has_static_storage_duration(symtab, sym) {
                     if has_linkage(symtab, sym) {
                         self.alloc(Tac::Operand(Operand::Sym(
-                            sym_type,
+                            node.ty.clone(),
                             name_str.to_string(),
                         )))
                     } else {
@@ -2817,7 +2817,12 @@ impl TacGenerator {
                     }
                 }
             } else if let Some(node) = sym_as_node(symtab, sym) {
-                let ty = arena[node].ty.clone();
+                let mut ty = declared_type(arena, symtab, sym).unwrap();
+
+                // An array which is never given a length has one element.
+                if let TypeKind::Array(0) = ty.kind {
+                    ty = array_type(&as_base_type(&ty), 1);
+                }
 
                 if let AstKind::Variable { .. } = &arena[node].kind {
                     let global =
