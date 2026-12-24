@@ -138,6 +138,8 @@ pub enum ParsingError {
     EnumRedefinition(String),
     InvalidMemberDeclarator,
     InvalidBitFieldWidth,
+    UnsupportedAttribute(String),
+    UnsupportedAlignment,
     InvalidTypeQualifier,
     UnknownStorageClassSpecifier,
     LoopInitialDeclarationIsInvalid,
@@ -346,6 +348,12 @@ impl ParsingError {
             }
             ParsingError::EmptyMemberList => {
                 "a struct or union must have at least one member".to_string()
+            }
+            ParsingError::UnsupportedAttribute(name) => {
+                format!("unsupported attribute '{}'", name)
+            }
+            ParsingError::UnsupportedAlignment => {
+                "unsupported alignment".to_string()
             }
             ParsingError::InvalidBitFieldWidth => {
                 "invalid width for a bit-field".to_string()

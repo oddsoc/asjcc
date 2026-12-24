@@ -382,6 +382,8 @@ const FP_ARG_REGS: [Register; 8] = [
 enum Class {
     Integer,
     Sse,
+    // Nothing in it is part of the value.
+    Padding,
 }
 
 struct ArgLocs {
@@ -1045,7 +1047,8 @@ impl MirGenerator {
             let ty = self.operand_type(arg);
             let classes = classify(&ty);
             let nr_fp = classes.iter().filter(|c| **c == Class::Sse).count();
-            let nr_gp = classes.len() - nr_fp;
+            let nr_gp =
+                classes.iter().filter(|c| **c == Class::Integer).count();
 
             // An argument is never split between registers and the stack.
             if classes.is_empty()
@@ -1060,6 +1063,7 @@ impl MirGenerator {
                 let reg = match class {
                     Class::Integer => *gp_regs.next().unwrap(),
                     Class::Sse => *fp_regs.next().unwrap(),
+                    Class::Padding => continue,
                 };
                 locs.regs.push((reg, arg, idx));
             }
@@ -1068,15 +1072,18 @@ impl MirGenerator {
         locs
     }
 
-    fn return_regs(classes: &[Class]) -> Vec<Register> {
+    // The registers for a returned value, with the eightbytes which they hold.
+    fn return_regs(classes: &[Class]) -> Vec<(usize, Register)> {
         let mut gp_regs = [Register::Rax, Register::Rdx].into_iter();
         let mut fp_regs = [Register::Xmm0, Register::Xmm1].into_iter();
 
         classes
             .iter()
-            .map(|class| match class {
-                Class::Integer => gp_regs.next().unwrap(),
-                Class::Sse => fp_regs.next().unwrap(),
+            .enumerate()
+            .filter_map(|(idx, class)| match class {
+                Class::Integer => Some((idx, gp_regs.next().unwrap())),
+                Class::Sse => Some((idx, fp_regs.next().unwrap())),
+                Class::Padding => None,
             })
             .collect()
     }
@@ -1182,18 +1189,13 @@ impl MirGenerator {
 
         let locs = self.assign_args(args, returns_in_memory as usize);
 
-        let stack_size: usize = locs
+        let stack_tys: Vec<TypeRef> = locs
             .stack
             .iter()
-            .map(|arg| stack_arg_size(&self.operand_type(*arg)))
-            .sum();
-        let stack_align = self.abi.stack_alignment();
-        let stack_padding =
-            (stack_align - (stack_size % stack_align)) % stack_align;
-
-        if stack_padding != 0 {
-            self.emit_op(Op::PushBytes(stack_padding));
-        }
+            .map(|arg| self.operand_type(*arg))
+            .collect();
+        let (stack_offsets, stack_size) = stack_arg_layout(&stack_tys);
+        let stack_end = stack_size.next_multiple_of(self.abi.stack_alignment());
 
         // Either the name of a function, or a register which points to one.
         let is_direct = matches!(&self.tac_arena[func],
@@ -1219,8 +1221,15 @@ impl MirGenerator {
             used.push(Register::Rdi);
         }
 
-        for arg in locs.stack.iter().rev() {
+        let mut top = stack_end;
+        for (idx, arg) in locs.stack.iter().enumerate().rev() {
+            let off = stack_offsets[idx];
+            let padding = top - off - stack_arg_size(&stack_tys[idx]);
+            if padding != 0 {
+                self.emit_op(Op::PushBytes(padding));
+            }
             self.push_arg(*arg);
+            top = off;
         }
 
         // These are also told how many vector registers are used.
@@ -1234,8 +1243,8 @@ impl MirGenerator {
 
         self.emit_op(Op::Call(callee, used));
 
-        if stack_size + stack_padding > 0 {
-            self.emit_op(Op::PopBytes(stack_size + stack_padding));
+        if stack_end > 0 {
+            self.emit_op(Op::PopBytes(stack_end));
         }
 
         if let Some(dst) = dst
@@ -1243,7 +1252,7 @@ impl MirGenerator {
         {
             let v0 = self.operand(dst);
             let regs = Self::return_regs(&classify(ty));
-            for (idx, reg) in regs.into_iter().enumerate() {
+            for (idx, reg) in regs {
                 self.store_eightbyte(ty, reg, v0, idx);
             }
         }
@@ -1256,7 +1265,8 @@ impl MirGenerator {
         };
 
         let v0 = self.operand(value);
-        let mut regs = Self::return_regs(&classify(ty));
+        let locs = Self::return_regs(&classify(ty));
+        let mut regs: Vec<Register> = locs.iter().map(|loc| loc.1).collect();
 
         if regs.is_empty() {
             let ptr = self.variable(&long_type(false), ".return_ptr");
@@ -1267,8 +1277,8 @@ impl MirGenerator {
             self.mov(ptr, rax);
             regs.push(Register::Rax);
         } else {
-            for (idx, reg) in regs.iter().enumerate() {
-                self.load_eightbyte(ty, v0, idx, *reg);
+            for (idx, reg) in locs {
+                self.load_eightbyte(ty, v0, idx, reg);
             }
         }
 
@@ -1523,6 +1533,9 @@ impl MirGenerator {
             self.mov(area, base);
 
             for (idx, class) in classes.iter().enumerate() {
+                if *class == Class::Padding {
+                    continue;
+                }
                 let kind = (*class == Class::Sse) as usize;
                 let (_, _, step, _) = kinds[kind];
                 let address = self.pseudo(8, false);
@@ -1548,6 +1561,15 @@ impl MirGenerator {
         let stack = self.va_list_member(list, 2);
         let address = self.pseudo(8, false);
         self.mov(stack, address);
+
+        let align = alignment_of(ty);
+        if align > 8 {
+            let bias = self.imm(align as u64 - 1, 8);
+            self.emit_op(Op::Add(bias, address, 8));
+            let mask = self.imm(-(align as i64) as u64, 8);
+            self.emit_op(Op::And(mask, address, 8));
+        }
+
         let v0 =
             self.alloc(Mir::Operand(Operand::Mem(address, 0), size_of(ty)));
         self.copy(ty, v0, dst);
@@ -1629,20 +1651,26 @@ impl MirGenerator {
             self.store_eightbyte(&ty, reg, v0, idx);
         }
 
-        let mut off = 16;
+        // Those on the stack are above the return address and saved rbp.
+        let stack_tys: Vec<TypeRef> = locs
+            .stack
+            .iter()
+            .map(|param| self.operand_type(*param))
+            .collect();
+        let (stack_offsets, stack_size) = stack_arg_layout(&stack_tys);
 
-        for param in locs.stack {
-            let ty = self.operand_type(param);
+        for (idx, param) in locs.stack.into_iter().enumerate() {
+            let ty = &stack_tys[idx];
+            let off = 16 + stack_offsets[idx] as i32;
             let v0 = self.operand(param);
             let rbp = self.reg(Register::Rbp, 8);
             let v1 =
-                self.alloc(Mir::Operand(Operand::Mem(rbp, off), size_of(&ty)));
-            self.copy(&ty, v1, v0);
-            off += stack_arg_size(&ty) as i32;
+                self.alloc(Mir::Operand(Operand::Mem(rbp, off), size_of(ty)));
+            self.copy(ty, v1, v0);
         }
 
         if let Some(var_args) = &mut self.var_args {
-            var_args.stack_offset = off;
+            var_args.stack_offset = 16 + stack_size as i32;
         }
 
         for id in body {
@@ -1831,34 +1859,68 @@ fn classify(ty: &TypeRef) -> Vec<Class> {
         return Vec::new();
     }
 
-    let mut classes = vec![Class::Sse; size.div_ceil(8)];
-    classify_fields(ty, 0, &mut classes);
-    classes
+    let mut classes = vec![Class::Padding; size.div_ceil(8)];
+    if classify_fields(ty, 0, &mut classes) {
+        classes
+    } else {
+        Vec::new()
+    }
 }
 
-fn classify_fields(ty: &TypeRef, off: usize, classes: &mut [Class]) {
+// Returns false if any of the fields aren't aligned.
+fn classify_fields(ty: &TypeRef, off: usize, classes: &mut [Class]) -> bool {
     match &ty.kind {
         TypeKind::Struct(def) => {
-            for member in def.members() {
-                classify_fields(&member.ty, off + member.offset, classes);
+            let bit_fields = def.members().iter().filter_map(|m| m.bits);
+            for bits in
+                bit_fields.chain(def.unnamed_bit_fields().iter().copied())
+            {
+                let start = off * 8 + bits.start;
+                let end = off * 8 + bits.end();
+                classes[start / 64..end.div_ceil(64)].fill(Class::Integer);
             }
-            for bits in def.unnamed_bit_fields() {
-                classes[(off + bits.start / 8) / 8] = Class::Integer;
-            }
+
+            def.members()
+                .iter()
+                .filter(|m| m.bits.is_none())
+                .all(|member| {
+                    classify_fields(&member.ty, off + member.offset, classes)
+                })
         }
         TypeKind::Array(len) => {
             let elem_ty = as_base_type(ty);
-            for idx in 0..*len {
-                classify_fields(
-                    &elem_ty,
-                    off + idx * size_of(&elem_ty),
-                    classes,
-                );
-            }
+            (0..*len).all(|idx| {
+                let off = off + idx * size_of(&elem_ty);
+                classify_fields(&elem_ty, off, classes)
+            })
         }
-        TypeKind::Float | TypeKind::Double => {}
-        _ => classes[off / 8] = Class::Integer,
+        _ if !off.is_multiple_of(size_of(ty)) => false,
+        TypeKind::Float | TypeKind::Double => {
+            if classes[off / 8] == Class::Padding {
+                classes[off / 8] = Class::Sse;
+            }
+            true
+        }
+        _ => {
+            classes[off / 8] = Class::Integer;
+            true
+        }
     }
+}
+
+// Where each argument goes on the stack, and the size of all of them.
+fn stack_arg_layout(tys: &[TypeRef]) -> (Vec<usize>, usize) {
+    let mut end: usize = 0;
+    let offsets = tys
+        .iter()
+        .map(|ty| {
+            let off = end.next_multiple_of(alignment_of(ty).max(8));
+            end = off + stack_arg_size(ty);
+            off
+        })
+        .collect();
+
+    (offsets, end)
 }
 
 fn stack_arg_size(ty: &TypeRef) -> usize {

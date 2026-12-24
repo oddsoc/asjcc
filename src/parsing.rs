@@ -205,6 +205,37 @@ pub struct Parser<'buf, 'sym> {
     symtab: &'sym mut SymTab,
 }
 
+// Attributes which change what a program does.
+const UNSUPPORTED_ATTRIBUTES: [&str; 17] = [
+    "alias",
+    "cleanup",
+    "constructor",
+    "destructor",
+    "gnu_inline",
+    "ifunc",
+    "mode",
+    "ms_abi",
+    "ms_struct",
+    "naked",
+    "scalar_storage_order",
+    "section",
+    "tls_model",
+    "transparent_union",
+    "vector_size",
+    "visibility",
+    "weakref",
+];
+
+// The most which the stack is aligned to.
+const MAX_ALIGNMENT: i64 = 16;
+
+// Attributes can also be spelled with underscores around them.
+fn attribute_name(name: &str) -> &str {
+    name.strip_prefix("__")
+        .and_then(|name| name.strip_suffix("__"))
+        .unwrap_or(name)
+}
+
 fn precedence_of(tag: &Tag) -> i32 {
     match tag {
         Tag::Asterisk | Tag::ForwardSlash | Tag::Percent => 50,
@@ -897,6 +928,10 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     ) -> Result<AstId, Error> {
         let decl = self.declarator(type_spec, storage_class, true)?;
 
+        if peek!(self, Tag::Attribute) {
+            self.declaration_attributes(decl)?;
+        }
+
         if !matches!(
             self.arena[decl].kind,
             AstKind::Variable { .. }
@@ -1081,6 +1116,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             || self.is_type_qualifier()
             || self.is_storage_class()
             || peek!(self, Tag::Inline)
+            || peek!(self, Tag::Attribute)
             || self.typedef_at(1).is_some()
     }
 
@@ -1301,6 +1337,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         let mut is_typedef = false;
         let mut qualifiers = 0;
         let mut is_inline = false;
+        let mut attributes = None;
 
         loop {
             if self.is_type_spec() {
@@ -1337,6 +1374,9 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 storage_classes.push(self.storage_class()?);
             } else if accept!(self, Tag::Inline) {
                 is_inline = true;
+            } else if peek!(self, Tag::Attribute) {
+                let token = self.state.tokens[1].unwrap();
+                attributes = Some((self.attributes()?, token));
             } else {
                 break;
             }
@@ -1351,6 +1391,18 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             None => self.normalise_type_spec(&type_specs)?,
         };
         let type_spec = self.qualified(type_spec, qualifiers, is_typedef)?;
+
+        if let Some((attributes, token)) = attributes {
+            if attributes.is_packed {
+                return Err(error_at(
+                    token.loc,
+                    Parsing(ParsingError::UnsupportedAttribute(
+                        "packed".to_string(),
+                    )),
+                ));
+            }
+            self.expect_natural(type_spec, attributes, &token)?;
+        }
 
         if storage_classes.len() > 1 {
             return Err(error(Parsing(ParsingError::InvalidStorageClass)));
@@ -1372,6 +1424,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         if !is_union {
             expect!(self, Tag::Struct);
         }
+        let mut attributes = self.attributes()?;
 
         let tag = if peek!(self, Tag::LeftBrace) {
             None
@@ -1410,9 +1463,14 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
         let members = if is_definition {
             let members = self.member_list()?;
+            let after = self.attributes()?;
+            attributes.is_packed |= after.is_packed;
+            attributes.alignment = attributes.alignment.max(after.alignment);
             // This fails for a second definition, which the type checker
             // reports.
-            let _ = def.member_nodes.set(members.clone());
+            if def.member_nodes.set(members.clone()).is_ok() {
+                def.attributes.set(attributes);
+            }
             Some(members)
         } else {
             None
@@ -1537,6 +1595,14 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     // given token.
     fn constant(&mut self, token: &Token) -> Result<i64, Error> {
         let expr = self.assignment_expr()?;
+        self.constant_value(expr, token)
+    }
+
+    fn constant_value(
+        &mut self,
+        expr: AstId,
+        token: &Token,
+    ) -> Result<i64, Error> {
         eval_while_parsing(&mut self.arena, self.symtab, expr)?;
 
         if is_int_type(&self.arena[expr].ty) {
@@ -1553,6 +1619,133 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             token.loc,
             Semantic(SemanticError::NotAConstExpression),
         ))
+    }
+
+    // Those which weren't skipped along with the ones that can be ignored.
+    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
+    fn attributes(&mut self) -> Result<Attributes, Error> {
+        let mut attributes = Attributes::default();
+
+        while accept!(self, Tag::Attribute) {
+            expect!(self, Tag::LeftParen);
+            expect!(self, Tag::LeftParen);
+
+            while !accept!(self, Tag::RightParen) {
+                if accept!(self, Tag::Comma) {
+                    continue;
+                }
+
+                let name = self.state.tokens[1]
+                    .ok_or(error(Parsing(ParsingError::UnexpectedEof)))?;
+                self.advance()?;
+
+                match attribute_name(name.as_str(self.buf)) {
+                    "packed" => attributes.is_packed = true,
+                    "aligned" => {
+                        let alignment = self.alignment(&name)?;
+                        attributes.alignment =
+                            attributes.alignment.max(alignment);
+                    }
+                    _ => self.skip_attribute_args()?,
+                }
+            }
+
+            expect!(self, Tag::RightParen);
+        }
+
+        Ok(attributes)
+    }
+
+    fn alignment(&mut self, name: &Token) -> Result<u8, Error> {
+        if !accept!(self, Tag::LeftParen) {
+            return Ok(MAX_ALIGNMENT as u8);
+        }
+
+        let alignment = self.constant(name)?;
+        expect!(self, Tag::RightParen);
+
+        if (1..=MAX_ALIGNMENT).contains(&alignment)
+            && alignment.count_ones() == 1
+        {
+            Ok(alignment as u8)
+        } else {
+            Err(error_at(
+                name.loc,
+                Parsing(ParsingError::UnsupportedAlignment),
+            ))
+        }
+    }
+
+    fn skip_attribute_args(&mut self) -> Result<(), Error> {
+        let mut depth = 0;
+
+        while depth > 0 || peek!(self, Tag::LeftParen) {
+            if accept!(self, Tag::LeftParen) {
+                depth += 1;
+            } else if accept!(self, Tag::RightParen) {
+                depth -= 1;
+            } else if self.eof() {
+                return Err(error(Parsing(ParsingError::UnexpectedEof)));
+            } else {
+                self.advance()?;
+            }
+        }
+
+        Ok(())
+    }
+
+    // Reads the attributes of something other than a struct or its members.
+    fn declaration_attributes(&mut self, decl: AstId) -> Result<(), Error> {
+        let token = self.state.tokens[1].unwrap();
+        let attributes = self.attributes()?;
+
+        let type_spec = match &self.arena[decl].kind {
+            AstKind::Variable { type_spec, .. } => *type_spec,
+            AstKind::Typedef { type_spec, .. } => {
+                // This is the only name which the struct has.
+                if let AstKind::Struct {
+                    tag: None,
+                    members: Some(_),
+                    def,
+                    ..
+                } = &self.arena[*type_spec].kind
+                {
+                    def.name_alignment.set(attributes.alignment);
+                    return Ok(());
+                }
+                *type_spec
+            }
+            _ => decl,
+        };
+
+        self.expect_natural(type_spec, attributes, &token)
+    }
+
+    // The only alignment which can be asked for is what the type already has.
+    fn expect_natural(
+        &mut self,
+        type_spec: AstId,
+        attributes: Attributes,
+        token: &Token,
+    ) -> Result<(), Error> {
+        if attributes.alignment <= 1 {
+            return Ok(());
+        }
+
+        let natural = self.alloc(AstKind::SizeOf {
+            operand: type_spec,
+            size: 0,
+            is_alignment: true,
+        });
+
+        if self.constant_value(natural, token)? < attributes.alignment as i64 {
+            Err(error_at(
+                token.loc,
+                Parsing(ParsingError::UnsupportedAlignment),
+            ))
+        } else {
+            Ok(())
+        }
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
@@ -1587,11 +1780,13 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                     Some(self.member_declarator(type_spec)?)
                 };
 
-                members.push(if accept!(self, Tag::Colon) {
+                let member = if accept!(self, Tag::Colon) {
                     self.bit_field(type_spec, member)?
                 } else {
                     member.unwrap()
-                });
+                };
+                self.arena[member].attributes = self.attributes()?;
+                members.push(member);
 
                 if !accept!(self, Tag::Comma) {
                     break;
@@ -3151,6 +3346,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             return self.pre_decr(subexpr);
         } else if accept!(self, Tag::SizeOf) {
             return self.size_of();
+        } else if accept!(self, Tag::AlignOf) {
+            return self.align_of();
         } else if accept!(self, Tag::LeftParen) {
             if self.is_declspec() {
                 return self.cast_expr();
@@ -3276,7 +3473,24 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             self.factor()?
         };
 
-        Ok(self.alloc(AstKind::SizeOf { operand, size: 0 }))
+        Ok(self.alloc(AstKind::SizeOf {
+            operand,
+            size: 0,
+            is_alignment: false,
+        }))
+    }
+
+    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
+    fn align_of(&mut self) -> Result<AstId, Error> {
+        expect!(self, Tag::LeftParen);
+        let operand = self.type_name()?;
+        expect!(self, Tag::RightParen);
+
+        Ok(self.alloc(AstKind::SizeOf {
+            operand,
+            size: 0,
+            is_alignment: true,
+        }))
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
@@ -3428,13 +3642,56 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             let token = *token?;
 
             // This only stops gcc from warning about what comes after it.
-            if !matches!(token.tag, Tag::Extension) {
-                self.state.tokens[2] = Some(token);
+            if matches!(token.tag, Tag::Extension)
+                || (matches!(token.tag, Tag::Attribute)
+                    && self.skip_attribute()?)
+            {
+                continue;
+            }
+
+            self.state.tokens[2] = Some(token);
+            break;
+        }
+
+        Ok(())
+    }
+
+    // Most attributes only affect warnings and optimisation, so can be ignored
+    // wherever they are. Returns false for those which the parser needs to see.
+    fn skip_attribute(&mut self) -> Result<bool, Error> {
+        let mut tokeniser = self.state.tokeniser.clone();
+        let mut depth = 0;
+
+        while let Some(token) = tokeniser.iter().next() {
+            let token = *token?;
+
+            match token.tag {
+                Tag::LeftParen => depth += 1,
+                Tag::RightParen => depth -= 1,
+                Tag::Identifier if depth == 2 => {
+                    let name = attribute_name(token.as_str(self.buf));
+                    if matches!(name, "aligned" | "packed") {
+                        return Ok(false);
+                    }
+                    if UNSUPPORTED_ATTRIBUTES.contains(&name) {
+                        return Err(error_at(
+                            token.loc,
+                            Parsing(ParsingError::UnsupportedAttribute(
+                                name.to_string(),
+                            )),
+                        ));
+                    }
+                }
+                _ => {}
+            }
+
+            if depth == 0 {
                 break;
             }
         }
 
-        Ok(())
+        self.state.tokeniser = tokeniser;
+        Ok(true)
     }
 
     fn advance(&mut self) -> Result<(), Error> {

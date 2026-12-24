@@ -86,6 +86,8 @@ pub enum TypeKind {
 pub struct BitField {
     pub start: usize,
     pub width: usize,
+    // Whether it can be anywhere, instead of within a unit of its type.
+    pub is_packed: bool,
 }
 
 impl BitField {
@@ -109,6 +111,7 @@ struct Field {
     name: Option<String>,
     ty: TypeRef,
     width: Option<usize>,
+    attributes: Attributes,
 }
 
 struct StructLayout {
@@ -125,6 +128,9 @@ pub struct StructType {
     pub tag: Option<String>,
     pub is_union: bool,
     pub member_nodes: OnceCell<Vec<AstId>>,
+    pub attributes: Cell<Attributes>,
+    // The alignment given to a typedef of it, which doesn't change its size.
+    pub name_alignment: Cell<u8>,
     layout: OnceCell<StructLayout>,
     is_complete: Cell<bool>,
 }
@@ -135,6 +141,8 @@ impl StructType {
             tag,
             is_union,
             member_nodes: OnceCell::new(),
+            attributes: Cell::default(),
+            name_alignment: Cell::default(),
             layout: OnceCell::new(),
             is_complete: Cell::new(false),
         }
@@ -151,24 +159,48 @@ impl StructType {
         // How many bits have been used so far.
         let mut end = 0;
 
-        for Field { name, ty, width } in fields {
-            let member_align = alignment_of(&ty);
+        for Field {
+            name,
+            ty,
+            width,
+            attributes,
+        } in fields
+        {
+            let is_packed =
+                attributes.is_packed || self.attributes.get().is_packed;
+            let min_align = (attributes.alignment as usize).max(1);
+            let natural_align = alignment_of(&ty);
+            let member_align = if is_packed {
+                min_align
+            } else {
+                natural_align.max(min_align)
+            };
             let unit = size_of(&ty) * 8;
+            // A bit-field only starts on a new byte if it was asked to.
+            let bit_align = (attributes.alignment as usize * 8).max(1);
 
             let start = match width {
                 _ if self.is_union => 0,
+                Some(0) => usize::next_multiple_of(end, natural_align * 8),
                 // A bit-field follows on from the member before it, unless it
                 // would cross a boundary of its type.
                 Some(width)
-                    if width > 0 && end / unit == (end + width - 1) / unit =>
+                    if is_packed || end / unit == (end + width - 1) / unit =>
                 {
-                    end
+                    usize::next_multiple_of(end, bit_align)
                 }
-                _ => usize::next_multiple_of(end, member_align * 8),
+                Some(_) => {
+                    usize::next_multiple_of(end, unit.max(min_align * 8))
+                }
+                None => usize::next_multiple_of(end, member_align * 8),
             };
             end = end.max(start + width.unwrap_or(unit));
 
-            let bits = width.map(|width| BitField { start, width });
+            let bits = width.map(|width| BitField {
+                start,
+                width,
+                is_packed,
+            });
 
             if name.is_some() || width.is_none() {
                 alignment = alignment.max(member_align);
@@ -183,11 +215,15 @@ impl StructType {
             }
         }
 
+        alignment = alignment.max(self.attributes.get().alignment as usize);
+
+        let size = end.div_ceil(8).next_multiple_of(alignment);
+
         let layout = StructLayout {
             members,
             unnamed,
-            alignment,
-            size: end.div_ceil(8).next_multiple_of(alignment),
+            alignment: alignment.max(self.name_alignment.get() as usize),
+            size,
         };
 
         // This may have been done already, while parsing.
@@ -224,6 +260,8 @@ impl StructType {
                 bits: inner.bits.map(|bits| BitField {
                     start: member.offset * 8 + bits.start,
                     width: bits.width,
+                    is_packed: bits.is_packed
+                        || member.offset % alignment_of(&member.ty) != 0,
                 }),
                 name: inner.name,
             })
@@ -467,6 +505,7 @@ pub fn struct_type_with(tag: &str, members: Vec<(String, TypeRef)>) -> TypeRef {
                 name: Some(name),
                 ty,
                 width: None,
+                attributes: Attributes::default(),
             })
             .collect(),
     );
@@ -2178,7 +2217,11 @@ impl TypeAnnotator {
                 node_ty = unqualified_type(&ty);
             }
 
-            AstKind::SizeOf { operand, .. } => {
+            AstKind::SizeOf {
+                operand,
+                is_alignment,
+                ..
+            } => {
                 let (_, ty) = self.annotate(arena, symtab, *operand)?;
 
                 if is_bit_field(arena, *operand) {
@@ -2199,7 +2242,12 @@ impl TypeAnnotator {
                 // be recorded now.
                 arena[id].kind = AstKind::SizeOf {
                     operand: *operand,
-                    size: size_of(&ty),
+                    size: if *is_alignment {
+                        alignment_of(&ty)
+                    } else {
+                        size_of(&ty)
+                    },
+                    is_alignment: *is_alignment,
                 };
                 node_ty = long_type(false);
             }
@@ -2450,7 +2498,12 @@ impl TypeAnnotator {
                 TypeCheckingError::DuplicateMember(name)
             } else {
                 names.extend(usable_names(&name, &ty));
-                fields.push(Field { name, ty, width });
+                fields.push(Field {
+                    name,
+                    ty,
+                    width,
+                    attributes: arena[member].attributes,
+                });
                 continue;
             };
 

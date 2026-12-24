@@ -32,6 +32,14 @@ use crate::types::*;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AstId(pub usize);
 
+// Changes to the layout of a struct or one of its members.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Attributes {
+    pub is_packed: bool,
+    // This is zero if there isn't one.
+    pub alignment: u8,
+}
+
 #[derive(Clone)]
 pub struct Ast {
     pub ty: TypeRef,
@@ -39,6 +47,8 @@ pub struct Ast {
     pub scope: ScopeId,
     // Those of a type, such as const.
     pub qualifiers: u8,
+    // Those of a member.
+    pub attributes: Attributes,
 }
 
 impl fmt::Debug for Ast {
@@ -334,6 +344,8 @@ pub enum AstKind {
     SizeOf {
         operand: AstId,
         size: usize,
+        // Whether this is really the alignment of a type.
+        is_alignment: bool,
     },
     AddrOf {
         expr: AstId,
@@ -380,6 +392,7 @@ impl<'src> AstArena<'src> {
             kind,
             scope,
             qualifiers: 0,
+            attributes: Attributes::default(),
         });
         id
     }

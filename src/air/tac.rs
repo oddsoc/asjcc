@@ -691,12 +691,13 @@ impl TacGenerator {
         ty: &TypeRef,
     ) -> TacId {
         // The smallest type which can be read with all of the bits in it.
-        let size = [1, 2, 4, 8]
-            .into_iter()
-            .find(|size| {
-                bits.start / (size * 8) == (bits.end() - 1) / (size * 8)
-            })
-            .unwrap();
+        let size: Option<usize> = [1, 2, 4, 8].into_iter().find(|size| {
+            bits.start / (size * 8) == (bits.end() - 1) / (size * 8)
+        });
+        let Some(size) = size.filter(|size| *size == 1 || !bits.is_packed)
+        else {
+            return self.load_packed_bits(object, bits, ty);
+        };
         let off = bits.start / (size * 8) * size;
         let unit_ty = unsigned_type(size);
         let val_ty = unsigned_type(size.max(4));
@@ -708,9 +709,45 @@ impl TacGenerator {
 
         let bits = BitField {
             start: bits.start - off * 8,
-            width: bits.width,
+            ..bits
         };
         self.extract_bits(val, &val_ty, bits, ty)
+    }
+
+    // Joins up the bytes which a bit-field is in, as reading any more of them
+    // could go past the end of a packed struct.
+    fn load_packed_bits(
+        &mut self,
+        object: TacId,
+        bits: BitField,
+        ty: &TypeRef,
+    ) -> TacId {
+        let val_ty = unsigned_type(size_of(ty).max(4));
+        let last = bits.end().div_ceil(8);
+        let mut pos = bits.start / 8;
+        let mut val = self.integer(&val_ty, 0);
+
+        while pos < last {
+            let size = bit_field_unit(pos, last, size_of(&val_ty));
+            let unit_ty = unsigned_type(size);
+            let load_ty = qualified_type(&unit_ty, qualifiers_of(ty));
+
+            let unit = self.offset_operand(object, pos);
+            let part = self.convert(unit, &load_ty);
+            let part = self.cast(&unit_ty, &val_ty, &part);
+            let part = if bits.start > pos * 8 {
+                self.shift_right_by(&val_ty, part, bits.start - pos * 8)
+            } else {
+                self.shift_left_by(&val_ty, part, pos * 8 - bits.start)
+            };
+
+            let joined = self.tmp_var(val_ty.clone());
+            self.emit_or(&val_ty, val, part, joined);
+            val = joined;
+            pos += size;
+        }
+
+        self.extract_bits(val, &val_ty, BitField { start: 0, ..bits }, ty)
     }
 
     // Only the bytes which the bit-field is in are written to, as the others
@@ -728,10 +765,7 @@ impl TacGenerator {
         let mut pos = bits.start / 8;
 
         while pos < last {
-            let size = [8, 4, 2, 1]
-                .into_iter()
-                .find(|size| pos % size == 0 && pos + size <= last)
-                .unwrap();
+            let size = bit_field_unit(pos, last, size_of(&val_ty));
             let unit_ty = unsigned_type(size);
             let store_ty = qualified_type(&unit_ty, qualifiers_of(ty));
             let unit = self.offset_operand(object, pos);
@@ -762,10 +796,7 @@ impl TacGenerator {
             pos += size;
         }
 
-        let bits = BitField {
-            start: 0,
-            width: bits.width,
-        };
+        let bits = BitField { start: 0, ..bits };
         let stored = self.extract_bits(val, &val_ty, bits, ty);
         self.alloc(Tac::Operand(Operand::PlainOperand(stored)))
     }
@@ -3386,6 +3417,14 @@ impl TacGenerator {
             alignment_of(ty),
         )))
     }
+}
+
+// The size of the next aligned part of the bytes which a bit-field is in.
+fn bit_field_unit(pos: usize, last: usize, max: usize) -> usize {
+    [8, 4, 2, 1]
+        .into_iter()
+        .find(|size| *size <= max && pos % size == 0 && pos + size <= last)
+        .unwrap()
 }
 
 // Sets a bit-field in some bytes, which start at a number of bits into the

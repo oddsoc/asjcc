@@ -98,6 +98,8 @@ fn keyword_map(ident: &str) -> Tag {
         "_Imaginary" => _Imaginary,
         "__builtin_va_list" => VaList,
         "__extension__" => Extension,
+        "__attribute" | "__attribute__" => Attribute,
+        "_Alignof" | "__alignof" | "__alignof__" => AlignOf,
         _ => Identifier,
     }
 }
@@ -226,6 +228,8 @@ fn keyword_map_ucn(source: &str) -> Tag {
         b"_Imaginary" => _Imaginary,
         b"__builtin_va_list" => VaList,
         b"__extension__" => Extension,
+        b"__attribute" | b"__attribute__" => Attribute,
+        b"_Alignof" | b"__alignof" | b"__alignof__" => AlignOf,
         _ => UcnIdentifier,
     }
 }
