@@ -2423,8 +2423,8 @@ impl TypeAnnotator {
 
                 let base_ty = as_base_type(&type_spec_ty);
 
-                for expr in &initialiser.initialisers {
-                    let (e, ty) = self.annotate(arena, symtab, *expr)?;
+                for elem in &initialiser.initialisers {
+                    let (e, ty) = self.annotate(arena, symtab, elem.value)?;
 
                     // Each member is initialised using its own type.
                     if is_struct_type(&type_spec_ty) {
@@ -2438,7 +2438,7 @@ impl TypeAnnotator {
                     }
 
                     let cast_expr = cast_to(arena, e, &base_ty);
-                    arena[*expr] = arena[cast_expr].clone();
+                    arena[elem.value] = arena[cast_expr].clone();
                 }
             }
 

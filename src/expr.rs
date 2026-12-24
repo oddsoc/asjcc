@@ -636,8 +636,8 @@ fn object_address(
 pub fn is_const_expr(arena: &AstArena, symtab: &SymTab, id: AstId) -> bool {
     match &arena[id].kind {
         AstKind::CompoundInitialiser(initialiser) => {
-            for elem_initialiser in &initialiser.initialisers {
-                if !is_const_expr(arena, symtab, *elem_initialiser) {
+            for elem in &initialiser.initialisers {
+                if !is_const_expr(arena, symtab, elem.value) {
                     return false;
                 }
             }

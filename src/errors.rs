@@ -130,6 +130,8 @@ pub enum ParsingError {
     InvalidInline,
     ExcessElementsInInitialiser,
     EmptyInitialiserList,
+    InvalidDesignator,
+    DesignatorOutOfRange,
     InitialisingIncompleteType,
     EmptyMemberList,
     EmptyEnumeratorList,
@@ -326,6 +328,12 @@ impl ParsingError {
             }
             ParsingError::ExcessElementsInInitialiser => {
                 "excess elements in initialiser".to_string()
+            }
+            ParsingError::InvalidDesignator => {
+                "this kind of designator doesn't suit the type".to_string()
+            }
+            ParsingError::DesignatorOutOfRange => {
+                "designator is outside of the array".to_string()
             }
             ParsingError::EmptyInitialiserList => {
                 "cannot have an empty initialiser list".to_string()

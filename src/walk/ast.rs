@@ -48,7 +48,7 @@ impl AstArena<'_> {
                 }
             }
             AstKind::CompoundInitialiser(initialiser) => {
-                initialiser.initialisers.get(index).copied()
+                initialiser.initialisers.get(index).map(|elem| elem.value)
             }
             AstKind::ConstChar(_)
             | AstKind::ConstUnsignedChar(_)

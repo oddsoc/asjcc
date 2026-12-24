@@ -72,11 +72,34 @@ impl fmt::Debug for Ast {
     }
 }
 
+// The initialiser of an element of an array, or a member of a struct.
+#[derive(Debug, Clone)]
+pub struct ElementInitialiser {
+    pub index: usize,
+    pub value: AstId,
+}
+
 #[derive(Debug, Clone)]
 pub struct CompoundInitialiser {
     pub type_spec: AstId,
-    pub initialisers: Vec<AstId>,
-    pub max_initialisers: Option<usize>,
+    // These are in order. Anything which isn't here is zero.
+    pub initialisers: Vec<ElementInitialiser>,
+}
+
+impl CompoundInitialiser {
+    pub fn get(&self, index: usize) -> Option<AstId> {
+        let pos = self.initialisers.binary_search_by_key(&index, |e| e.index);
+        pos.ok().map(|pos| self.initialisers[pos].value)
+    }
+
+    // Replaces the initialiser of an element which already has one.
+    pub fn set(&mut self, index: usize, value: AstId) {
+        let elem = ElementInitialiser { index, value };
+        match self.initialisers.binary_search_by_key(&index, |e| e.index) {
+            Ok(pos) => self.initialisers[pos] = elem,
+            Err(pos) => self.initialisers.insert(pos, elem),
+        }
+    }
 }
 
 // What can be done with a va_list, other than getting an argument from it.

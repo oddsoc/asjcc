@@ -758,6 +758,13 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         )))
     }
 
+    fn is_aggregate(&self, type_spec: AstId) -> bool {
+        matches!(
+            &self.arena[type_spec].kind,
+            AstKind::Array { .. } | AstKind::Struct { .. }
+        )
+    }
+
     fn is_struct(&self, type_spec: AstId) -> bool {
         matches!(&self.arena[type_spec].kind, AstKind::Struct { .. })
     }
@@ -926,33 +933,21 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         }))
     }
 
-    fn build_initialiser_for_aggregate(
-        &mut self,
-        type_spec: AstId,
-    ) -> Result<AstId, Error> {
-        let max_initialisers = self.max_initialisers(type_spec)?;
-
-        Ok(
-            self.alloc(AstKind::CompoundInitialiser(CompoundInitialiser {
-                type_spec,
-                initialisers: Vec::new(),
-                max_initialisers,
-            })),
-        )
+    fn build_initialiser_for_aggregate(&mut self, type_spec: AstId) -> AstId {
+        self.alloc(AstKind::CompoundInitialiser(CompoundInitialiser {
+            type_spec,
+            initialisers: Vec::new(),
+        }))
     }
 
-    fn build_initialiser_for(
-        &mut self,
-        type_spec: AstId,
-    ) -> Result<AstId, Error> {
-        match &self.arena[type_spec].kind {
-            AstKind::Array { .. } | AstKind::Struct { .. } => {
-                self.build_initialiser_for_aggregate(type_spec)
-            }
-            _ => Ok(self.alloc(AstKind::Initialiser {
+    fn build_initialiser_for(&mut self, type_spec: AstId) -> AstId {
+        if self.is_aggregate(type_spec) {
+            self.build_initialiser_for_aggregate(type_spec)
+        } else {
+            self.alloc(AstKind::Initialiser {
                 type_spec,
                 value: None,
-            })),
+            })
         }
     }
 
@@ -1047,7 +1042,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                     )?;
                 }
 
-                let initialiser = self.build_initialiser_for(ts)?;
+                let initialiser = self.build_initialiser_for(ts);
 
                 if accept!(self, Tag::Assign) {
                     if matches!(
@@ -1068,7 +1063,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                                     value,
                                 };
                         } else {
-                            self.aggregate_initialiser_braced(initialiser, ts)?;
+                            self.aggregate_initialiser_braced(initialiser)?;
                         }
                     } else {
                         self.initialiser(initialiser, ts)?;
@@ -2129,112 +2124,209 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         }
     }
 
-    fn count_array_initialiser_elems(
-        &mut self,
-        elem_type_spec: AstId,
-    ) -> Result<usize, Error> {
-        let state = self.snapshot();
-
-        let mut count = 0usize;
-        let mut first = true;
-
-        while !peek!(self, Tag::RightBrace) {
-            if !first {
-                if !accept!(self, Tag::Comma) {
-                    break;
-                }
-                if peek!(self, Tag::RightBrace) {
-                    break;
-                }
-            }
-            first = false;
-
-            self.skip_initialiser_of_type(elem_type_spec)?;
-
-            count += 1;
-        }
-
-        self.restore_state(&state);
-
-        Ok(count)
+    fn peek_designator(&self) -> bool {
+        peek!(self, Tag::Dot) || peek!(self, Tag::LeftBracket)
     }
 
-    fn skip_initialiser_of_type(
+    // The index of the member which a name belongs to, and whether that's an
+    // anonymous struct or union with the named one somewhere inside it.
+    fn member_index(
+        &self,
+        def: &StructRef,
+        name: &Token,
+    ) -> Option<(usize, bool)> {
+        self.named_members(def).enumerate().find_map(
+            |(idx, member)| match &self.arena[member].kind {
+                AstKind::Struct { def, .. } => {
+                    self.member_index(def, name).map(|_| (idx, true))
+                }
+                AstKind::Variable {
+                    name: member_name, ..
+                }
+                | AstKind::BitField {
+                    name: Some(member_name),
+                    ..
+                } if member_name.as_str(self.buf) == name.as_str(self.buf) => {
+                    Some((idx, false))
+                }
+                _ => None,
+            },
+        )
+    }
+
+    // The index of the element or member which a designator refers to.
+    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
+    fn designator(&mut self, type_spec: AstId) -> Result<usize, Error> {
+        match &self.arena[type_spec].kind {
+            AstKind::Array { .. } if peek!(self, Tag::LeftBracket) => {
+                expect!(self, Tag::LeftBracket);
+                let token = self.state.tokens[0].unwrap();
+                let index = self.constant(&token)?;
+                expect!(self, Tag::RightBracket);
+
+                let len = self.max_initialisers(type_spec)?;
+                usize::try_from(index)
+                    .ok()
+                    .filter(|index| len.is_none_or(|len| *index < len))
+                    .ok_or(error_at(
+                        token.loc,
+                        Parsing(ParsingError::DesignatorOutOfRange),
+                    ))
+            }
+            AstKind::Struct { def, .. } if peek!(self, Tag::Dot) => {
+                let def = def.clone();
+                if def.member_nodes.get().is_none() {
+                    return Err(self.error_at_next(
+                        ParsingError::InitialisingIncompleteType,
+                    ));
+                }
+
+                let start = self.snapshot();
+                expect!(self, Tag::Dot);
+                expect!(self, Tag::Identifier);
+                let name = self.state.tokens[0].unwrap();
+
+                let Some((index, is_anonymous)) =
+                    self.member_index(&def, &name)
+                else {
+                    return Err(error_at(
+                        name.loc,
+                        TypeChecking(TypeCheckingError::NoSuchMember(
+                            name.to_string(self.buf),
+                        )),
+                    ));
+                };
+
+                // The same name is then looked for in the anonymous one.
+                if is_anonymous {
+                    self.restore_state(&start);
+                }
+                Ok(index)
+            }
+            _ => Err(self.error_at_next(ParsingError::InvalidDesignator)),
+        }
+    }
+
+    // What an initialiser for only part of an aggregate adds to, if there has
+    // already been one for it.
+    fn partial_initialiser(
         &mut self,
+        existing: AstId,
         type_spec: AstId,
-    ) -> Result<(), Error> {
-        if self.accept_string_initialiser(type_spec)?.is_some() {
-            return Ok(());
-        }
-
-        let is_aggregate = matches!(
-            &self.arena[type_spec].kind,
-            AstKind::Array { .. } | AstKind::Struct { .. }
-        );
-
-        if !is_aggregate
-            || peek!(self, Tag::LeftBrace)
-            || self.is_struct_value_next(type_spec)?
-        {
-            return self.skip_initialiser();
-        }
-
-        for idx in 0..self.max_initialisers(type_spec)?.unwrap_or(0) {
-            if idx > 0 {
-                if !peek!(self, Tag::Comma) || peek2!(self, Tag::RightBrace) {
-                    break;
-                }
-                expect!(self, Tag::Comma);
+    ) -> Result<AstId, Error> {
+        let bytes = match &self.arena[existing].kind {
+            AstKind::CompoundInitialiser(_) => return Ok(existing),
+            AstKind::Initialiser {
+                value: Some(value), ..
+            } if let AstKind::ConstString(bytes) = &self.arena[*value].kind => {
+                bytes.clone()
             }
-            self.skip_initialiser_of_type(self.elem_type_spec(type_spec, idx))?;
+            // Only some of an expression's value can't be used.
+            _ => return Ok(self.build_initialiser_for_aggregate(type_spec)),
+        };
+
+        // Each character of a string can be replaced.
+        let len = self.max_initialisers(type_spec)?.unwrap_or(bytes.len());
+        let elem_type_spec = self.elem_type_spec(type_spec, 0);
+        let mut initialisers = Vec::new();
+        for (index, byte) in bytes.into_iter().take(len).enumerate() {
+            let char = self.alloc(AstKind::ConstInt(byte as i32));
+            self.arena[char].ty = int_type(true);
+            let value = self.alloc(AstKind::Initialiser {
+                type_spec: elem_type_spec,
+                value: Some(char),
+            });
+            initialisers.push(ElementInitialiser { index, value });
         }
 
-        Ok(())
+        Ok(
+            self.alloc(AstKind::CompoundInitialiser(CompoundInitialiser {
+                type_spec,
+                initialisers,
+            })),
+        )
     }
 
-    fn skip_initialiser(&mut self) -> Result<(), Error> {
-        if peek!(self, Tag::LeftBrace) {
-            expect!(self, Tag::LeftBrace);
-            let mut depth = 1;
-            while depth > 0 && !self.eof() {
-                if accept!(self, Tag::LeftBrace) {
-                    depth += 1;
-                } else if accept!(self, Tag::RightBrace) {
-                    depth -= 1;
-                } else {
-                    self.advance()?;
-                }
-            }
+    // Initialises an element, which is the given one unless there's a
+    // designator. Returns the index of the one which comes after it.
+    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
+    fn element_initialiser(
+        &mut self,
+        ci: &mut CompoundInitialiser,
+        next: usize,
+    ) -> Result<usize, Error> {
+        let type_spec = ci.type_spec;
+        let is_designated = self.peek_designator();
+
+        let index = if is_designated {
+            self.designator(type_spec)?
         } else {
-            // Commas inside parentheses separate arguments, not initialisers.
-            let mut depth = 0;
-            while !(depth == 0 && peek!(self, Tag::Comma))
-                && !peek!(self, Tag::RightBrace)
-                && !peek!(self, Tag::Semicolon)
-                && !self.eof()
-            {
-                if peek!(self, Tag::LeftParen) {
-                    depth += 1;
-                } else if peek!(self, Tag::RightParen) {
-                    depth -= 1;
-                }
-                self.advance()?;
-            }
+            next
+        };
+
+        let max = self.max_initialisers(type_spec)?;
+        if !is_designated && max.is_some_and(|max| index >= max) {
+            let is_incomplete = matches!(
+                &self.arena[type_spec].kind,
+                AstKind::Struct { def, .. }
+                    if def.member_nodes.get().is_none()
+            );
+            return Err(error(Parsing(if is_incomplete {
+                ParsingError::InitialisingIncompleteType
+            } else {
+                ParsingError::ExcessElementsInInitialiser
+            })));
         }
 
-        Ok(())
+        // Only one member of a union can be initialised.
+        let is_union = matches!(
+            &self.arena[type_spec].kind,
+            AstKind::Struct { def, .. } if def.is_union
+        );
+        if is_union {
+            ci.initialisers.retain(|elem| elem.index == index);
+        }
+
+        let elem_type_spec = self.elem_type_spec(type_spec, index);
+
+        let elem = match ci.get(index) {
+            Some(existing) if self.is_aggregate(elem_type_spec) => {
+                self.partial_initialiser(existing, elem_type_spec)?
+            }
+            _ => self.build_initialiser_for(elem_type_spec),
+        };
+        ci.set(index, elem);
+
+        if is_designated && self.peek_designator() {
+            if !self.is_aggregate(elem_type_spec) {
+                return Err(self.error_at_next(ParsingError::InvalidDesignator));
+            }
+            self.aggregate_initialiser(elem)?;
+        } else {
+            if is_designated {
+                expect!(self, Tag::Assign);
+            }
+            self.initialiser(elem, elem_type_spec)?;
+        }
+
+        Ok(if is_union { 1 } else { index + 1 })
+    }
+
+    fn compound_initialiser(&self, initialiser: AstId) -> CompoundInitialiser {
+        match &self.arena[initialiser].kind {
+            AstKind::CompoundInitialiser(ci) => ci.clone(),
+            _ => unreachable!(),
+        }
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
     fn aggregate_initialiser_braced(
         &mut self,
         initialiser: AstId,
-        type_spec: AstId,
     ) -> Result<(), Error> {
-        let mut ci: CompoundInitialiser = match &self.arena[initialiser].kind {
-            AstKind::CompoundInitialiser(c) => c.clone(),
-            _ => unreachable!(),
-        };
+        let mut ci = self.compound_initialiser(initialiser);
+        // This replaces all of whatever there was before.
+        ci.initialisers.clear();
 
         expect!(self, Tag::LeftBrace);
 
@@ -2242,115 +2334,59 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             return Err(error(Parsing(ParsingError::EmptyInitialiserList)));
         }
 
-        let mut idx = 0usize;
-        let mut first = true;
+        let mut next = 0;
+        loop {
+            next = self.element_initialiser(&mut ci, next)?;
 
-        if ci.max_initialisers.is_none() {
-            let elem_type_spec = match &self.arena[type_spec].kind {
-                AstKind::Array {
-                    type_spec: elem_ts, ..
-                } => *elem_ts,
-                _ => return Ok(()),
-            };
-
-            let count = self.count_array_initialiser_elems(elem_type_spec)?;
-
-            ci.max_initialisers = Some(count);
-            if let AstKind::Array { len, .. } = &self.arena[type_spec].kind {
-                len.set(count);
+            if peek!(self, Tag::RightBrace) {
+                break;
             }
-        }
-
-        while !peek!(self, Tag::RightBrace) {
-            if !first {
-                expect!(self, Tag::Comma);
-
-                if peek!(self, Tag::RightBrace) {
-                    break;
-                }
+            expect!(self, Tag::Comma);
+            if peek!(self, Tag::RightBrace) {
+                break;
             }
-            first = false;
-
-            let nr_elems = ci.max_initialisers.expect("unbounded initialiser");
-
-            if idx < nr_elems {
-                let elem_type_spec = self.elem_type_spec(ci.type_spec, idx);
-                let elem_initialiser =
-                    self.build_initialiser_for(elem_type_spec)?;
-                ci.initialisers.push(elem_initialiser);
-                self.initialiser(elem_initialiser, elem_type_spec)?;
-            } else {
-                let is_incomplete = matches!(
-                    &self.arena[type_spec].kind,
-                    AstKind::Struct { def, .. }
-                        if def.member_nodes.get().is_none()
-                );
-                return Err(error(Parsing(if is_incomplete {
-                    ParsingError::InitialisingIncompleteType
-                } else {
-                    ParsingError::ExcessElementsInInitialiser
-                })));
-            }
-
-            idx += 1;
         }
 
         expect!(self, Tag::RightBrace);
+
+        // An array without a length is as long as it needs to be.
+        if let AstKind::Array {
+            dimension: None,
+            len,
+            ..
+        } = &self.arena[ci.type_spec].kind
+        {
+            len.set(ci.initialisers.last().map_or(0, |elem| elem.index + 1));
+        }
 
         self.arena[initialiser].kind = AstKind::CompoundInitialiser(ci);
 
         Ok(())
     }
 
+    // One without braces of its own, which the enclosing list carries on from.
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
     fn aggregate_initialiser(
         &mut self,
         initialiser: AstId,
-        type_spec: AstId,
     ) -> Result<(), Error> {
-        let mut ci: CompoundInitialiser = match &self.arena[initialiser].kind {
-            AstKind::CompoundInitialiser(c) => c.clone(),
-            _ => unreachable!(),
-        };
+        let mut ci = self.compound_initialiser(initialiser);
+        let max = self.max_initialisers(ci.type_spec)?;
 
-        if ci.max_initialisers.is_none() {
-            let elem_type_spec = match &self.arena[type_spec].kind {
-                AstKind::Array {
-                    type_spec: elem_ts, ..
-                } => *elem_ts,
-                _ => return Ok(()),
-            };
+        let mut next = 0;
+        loop {
+            next = self.element_initialiser(&mut ci, next)?;
 
-            let count = self.count_array_initialiser_elems(elem_type_spec)?;
-
-            ci.max_initialisers = Some(count);
-            if let AstKind::Array { len, .. } = &self.arena[type_spec].kind {
-                len.set(count);
+            // A designator is always for something in the enclosing list.
+            let is_last = max.is_some_and(|max| next >= max)
+                || !peek!(self, Tag::Comma)
+                || peek2!(self, Tag::RightBrace)
+                || peek2!(self, Tag::Dot)
+                || peek2!(self, Tag::LeftBracket);
+            if is_last {
+                break;
             }
-        }
-
-        let max_elems = ci.max_initialisers.expect("unbounded initialiser");
-
-        for idx in 0..max_elems {
-            if idx > 0 {
-                // There may be fewer elements than the array can hold, in which
-                // case the enclosing list deals with whatever comes next.
-                if !peek!(self, Tag::Comma) || peek2!(self, Tag::RightBrace) {
-                    break;
-                }
-                expect!(self, Tag::Comma);
-            }
-
-            if peek!(self, Tag::LeftBracket) || peek!(self, Tag::Dot) {
-                self.arena[initialiser].kind = AstKind::CompoundInitialiser(ci);
-                return Ok(());
-            }
-
-            let elem_type_spec = self.elem_type_spec(ci.type_spec, idx);
-            let elem_initialiser =
-                self.build_initialiser_for(elem_type_spec)?;
-            ci.initialisers.push(elem_initialiser);
-            self.initialiser(elem_initialiser, elem_type_spec)?;
+            expect!(self, Tag::Comma);
         }
 
         self.arena[initialiser].kind = AstKind::CompoundInitialiser(ci);
@@ -2442,14 +2478,17 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         initialiser: AstId,
         type_spec: AstId,
     ) -> Result<(), Error> {
-        let mut initialisers: Vec<AstId> = Vec::new();
+        let mut initialisers: Vec<ElementInitialiser> = Vec::new();
 
         expect!(self, Tag::LeftBrace);
 
         while !peek!(self, Tag::RightBrace) {
-            let elem_initialiser = self.build_initialiser_for(type_spec)?;
+            let elem_initialiser = self.build_initialiser_for(type_spec);
             self.initialiser(elem_initialiser, type_spec)?;
-            initialisers.push(elem_initialiser);
+            initialisers.push(ElementInitialiser {
+                index: initialisers.len(),
+                value: elem_initialiser,
+            });
 
             if !accept!(self, Tag::Comma) {
                 break;
@@ -2462,7 +2501,6 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             AstKind::CompoundInitialiser(CompoundInitialiser {
                 type_spec,
                 initialisers,
-                max_initialisers: None,
             });
 
         Ok(())
@@ -2506,7 +2544,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             if self.string_initialiser(initialiser, type_spec)? {
                 Ok(())
             } else if peek!(self, Tag::LeftBrace) {
-                self.aggregate_initialiser_braced(initialiser, type_spec)
+                self.aggregate_initialiser_braced(initialiser)
             } else if self.is_struct_value_next(type_spec)? {
                 self.arena[initialiser].kind = AstKind::Initialiser {
                     type_spec,
@@ -2514,7 +2552,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 };
                 self.expr_initialiser(initialiser, type_spec)
             } else {
-                self.aggregate_initialiser(initialiser, type_spec)
+                self.aggregate_initialiser(initialiser)
             }
         } else if peek!(self, Tag::LeftBrace) {
             self.scalar_initialiser_braced(initialiser, type_spec)

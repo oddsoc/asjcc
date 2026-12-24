@@ -3030,6 +3030,7 @@ impl TacGenerator {
 
         if let AstKind::CompoundInitialiser(ci) = &arena[init].kind {
             let mut pos = 0;
+            let mut next = 0;
             let has_bit_fields = matches!(&ty.kind, TypeKind::Struct(def)
                 if def.members().iter().any(|m| m.bits.is_some()));
 
@@ -3038,19 +3039,25 @@ impl TacGenerator {
                 self.copy_string(&[], dst, offset, size);
             }
 
-            for (idx, &elem) in ci.initialisers.iter().enumerate() {
+            for &ElementInitialiser { index, value } in &ci.initialisers {
                 let (elem_ty, elem_off, bits) =
-                    Self::init_elem_layout(&ty, idx);
+                    Self::init_elem_layout(&ty, index);
+
+                if index > next && !has_bit_fields {
+                    let gap = elem_off - pos;
+                    self.copy_string(&[], dst, offset + pos, gap);
+                }
+                next = index + 1;
 
                 if let Some(bits) = bits {
-                    let src = self.expr_and_convert(arena, elem);
+                    let src = self.expr_and_convert(arena, value);
                     let object = self.alloc(Tac::Operand(Operand::SubObject {
                         base: dst,
                         off: offset,
                     }));
                     self.store_bits(object, bits, &elem_ty, src);
                 } else {
-                    self.initialise(arena, elem, dst, offset + elem_off);
+                    self.initialise(arena, value, dst, offset + elem_off);
                     pos = elem_off + size_of(&elem_ty);
                 }
             }
@@ -3382,10 +3389,11 @@ impl TacGenerator {
                 // The bytes of the bit-fields since the last other member.
                 let mut bytes: Vec<u8> = Vec::new();
 
-                for (idx, &elem) in ci.initialisers.iter().enumerate() {
+                for elem in &ci.initialisers {
                     let (elem_ty, elem_off, bits) =
-                        Self::init_elem_layout(ty, idx);
-                    let elem_init = self.static_init(arena, &elem_ty, elem);
+                        Self::init_elem_layout(ty, elem.index);
+                    let elem_init =
+                        self.static_init(arena, &elem_ty, elem.value);
                     let Tac::Object(Object::StaticInitList(items, _)) =
                         self.arena[elem_init.0].clone()
                     else {
