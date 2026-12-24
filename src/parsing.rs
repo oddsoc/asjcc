@@ -667,7 +667,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         matches!(&self.arena[type_spec].kind, AstKind::Struct { .. })
     }
 
-    // The members which can be initialised.
+    // The members which can be initialised. An array without a length can't be.
     fn named_members<'a>(
         &'a self,
         def: &'a StructRef,
@@ -677,11 +677,16 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             .into_iter()
             .flatten()
             .copied()
-            .filter(|member| {
-                !matches!(
-                    &self.arena[*member].kind,
-                    AstKind::BitField { name: None, .. }
-                )
+            .filter(|member| match &self.arena[*member].kind {
+                AstKind::BitField { name, .. } => name.is_some(),
+                AstKind::Variable { type_spec, .. } => !matches!(
+                    &self.arena[*type_spec].kind,
+                    AstKind::Array {
+                        dimension: None,
+                        ..
+                    }
+                ),
+                _ => true,
             })
     }
 

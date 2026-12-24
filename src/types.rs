@@ -2267,8 +2267,7 @@ impl TypeAnnotator {
                     ));
                 }
 
-                if is_void_type(&base_ty) || is_incomplete_struct_type(&base_ty)
-                {
+                if !is_complete_type(&base_ty) {
                     return Err(arena.node_error(
                         id,
                         TypeChecking(TypeCheckingError::IncompleteArrayElement),
@@ -2414,7 +2413,7 @@ impl TypeAnnotator {
             self.completing.push(def.clone());
         }
 
-        for &member in members {
+        for (idx, &member) in members.iter().enumerate() {
             let (name, type_spec, width) = match &arena[member].kind {
                 AstKind::Variable {
                     name, type_spec, ..
@@ -2431,11 +2430,18 @@ impl TypeAnnotator {
             let name = name.map(|name| arena.token_str(&name).to_string());
             let (_, ty) = self.annotate(arena, symtab, type_spec)?;
 
+            // The last member of a struct can be an array without a length, as
+            // long as it isn't the only one.
+            let is_flexible_array = matches!(ty.kind, TypeKind::Array(0))
+                && !def.is_union
+                && !names.is_empty()
+                && idx + 1 == members.len();
+
             let error = if width.is_some() && !is_int_type(&ty) {
                 TypeCheckingError::InvalidBitFieldType
             } else if width.is_some_and(|width| width > size_of(&ty) * 8) {
                 TypeCheckingError::BitFieldTooWide
-            } else if !is_complete_type(&ty) {
+            } else if !is_complete_type(&ty) && !is_flexible_array {
                 TypeCheckingError::IncompleteMember(name.unwrap_or_default())
             } else if let Some(name) = usable_names(&name, &ty)
                 .into_iter()
