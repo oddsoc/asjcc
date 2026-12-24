@@ -800,7 +800,8 @@ impl MirGenerator {
         // It was read as a signed integer.
         if !signed && size == 8 {
             let end = self.new_label();
-            self.cmp_zero(src, false);
+            let zero = self.imm(0, size);
+            self.cmp(zero, src);
             self.emit_op(Op::Jcc {
                 cond: CondCode::GreaterOrEq,
                 label: end,
@@ -816,14 +817,13 @@ impl MirGenerator {
     }
 
     // Sets the flags by comparing the left operand with the right one.
-    fn cmp_fp(&mut self, lhs: MirId, rhs: MirId) {
-        let size = self.operand_size(lhs);
-        if size == 16 {
+    fn cmp_fp(&mut self, ty: &TypeRef, lhs: MirId, rhs: MirId) {
+        if is_long_double_type(ty) {
             self.emit_op(Op::Fld(rhs, 16));
             self.emit_op(Op::Fld(lhs, 16));
             self.fpu(FpuOp::Cmp);
         } else {
-            self.emit_op(Op::CmpFp(rhs, lhs, size));
+            self.emit_op(Op::CmpFp(rhs, lhs, size_of(ty)));
         }
     }
 
@@ -1020,15 +1020,13 @@ impl MirGenerator {
         self.emit_op(Op::Cmp(src, dst, size));
     }
 
-    fn cmp_zero(&mut self, operand: MirId, is_fp: bool) {
-        if is_fp {
-            let size = self.operand_size(operand);
-            if size == 16 {
-                self.emit_op(Op::Fld(operand, 16));
-                self.fpu(FpuOp::Zero);
-                self.fpu(FpuOp::Cmp);
-                return;
-            }
+    fn cmp_zero(&mut self, ty: &TypeRef, operand: MirId) {
+        if is_long_double_type(ty) {
+            self.emit_op(Op::Fld(operand, 16));
+            self.fpu(FpuOp::Zero);
+            self.fpu(FpuOp::Cmp);
+        } else if is_fp_type(ty) {
+            let size = size_of(ty);
             let zero = self.pseudo(size, true);
             self.emit_op(Op::XorFp(zero, zero, size));
             self.emit_op(Op::CmpFp(operand, zero, size));
@@ -1043,7 +1041,7 @@ impl MirGenerator {
         let v0 = self.operand(src);
         let v1 = self.operand(dst);
 
-        self.cmp_zero(v0, is_fp);
+        self.cmp_zero(&self.operand_type(src), v0);
         if is_fp {
             self.store_fp_equality(true, v1);
         } else {
@@ -1057,7 +1055,7 @@ impl MirGenerator {
         let v2 = self.operand(dst);
 
         if self.is_fp(lhs) {
-            self.cmp_fp(v0, v1);
+            self.cmp_fp(&self.operand_type(lhs), v0, v1);
             self.store_fp_equality(equal, v2);
         } else {
             self.cmp(v1, v0);
@@ -1088,7 +1086,7 @@ impl MirGenerator {
                 CondCode::GreaterOrEq => (v0, v1, CondCode::AboveOrEq),
                 _ => unreachable!(),
             };
-            self.cmp_fp(v0, v1);
+            self.cmp_fp(&self.operand_type(lhs), v0, v1);
             cond
         } else {
             self.cmp(v1, v0);
@@ -1110,7 +1108,7 @@ impl MirGenerator {
         let v0 = self.operand(expr);
         let label = self.operand(label);
 
-        self.cmp_zero(v0, is_fp);
+        self.cmp_zero(&self.operand_type(expr), v0);
 
         match (on_zero, is_fp) {
             (true, false) => {
@@ -1667,10 +1665,14 @@ impl MirGenerator {
         }
     }
 
-    // One of the members of a va_list.
-    fn va_list_member(&mut self, list: MirId, member: usize) -> MirId {
-        let (off, size) = [(0, 4), (4, 4), (8, 8), (16, 8)][member];
-        self.alloc(Mir::Operand(Operand::Mem(list, off), size))
+    fn va_list_member(&mut self, list: MirId, name: &str) -> MirId {
+        let ty = as_base_type(&self.abi.va_list_type());
+        let TypeKind::Struct(def) = &ty.kind else {
+            unreachable!()
+        };
+        let member = def.member(name).unwrap();
+        let mem = Operand::Mem(list, member.offset as i32);
+        self.alloc(Mir::Operand(mem, size_of(&member.ty)))
     }
 
     fn va_start(&mut self, list: TacId) {
@@ -1681,7 +1683,9 @@ impl MirGenerator {
         let (stack_offset, area) =
             (var_args.stack_offset, var_args.reg_save_area);
 
-        for (member, value) in [(0, gp_offset), (1, fp_offset)] {
+        for (member, value) in
+            [("gp_offset", gp_offset), ("fp_offset", fp_offset)]
+        {
             let v0 = self.imm(value as u64, 4);
             let v1 = self.va_list_member(list, member);
             self.mov(v0, v1);
@@ -1691,7 +1695,9 @@ impl MirGenerator {
         let stack =
             self.alloc(Mir::Operand(Operand::Mem(rbp, stack_offset), 8));
 
-        for (member, value) in [(2, stack), (3, area)] {
+        for (member, value) in
+            [("overflow_arg_area", stack), ("reg_save_area", area)]
+        {
             let address = self.pseudo(8, false);
             self.emit_op(Op::Lea(value, address, 8));
             let v1 = self.va_list_member(list, member);
@@ -1711,8 +1717,8 @@ impl MirGenerator {
 
         // Each class, with the member and limit for its registers.
         let kinds = [
-            (Class::Integer, 0, 8, GP_SAVE_SIZE),
-            (Class::Sse, 1, 16, REG_SAVE_SIZE),
+            (Class::Integer, "gp_offset", 8, GP_SAVE_SIZE),
+            (Class::Sse, "fp_offset", 16, REG_SAVE_SIZE),
         ];
 
         if !classes.is_empty() {
@@ -1734,7 +1740,7 @@ impl MirGenerator {
                 offsets.push(offset);
             }
 
-            let area = self.va_list_member(list, 3);
+            let area = self.va_list_member(list, "reg_save_area");
             let base = self.pseudo(8, false);
             self.mov(area, base);
 
@@ -1752,9 +1758,10 @@ impl MirGenerator {
                 self.emit_op(Op::Add(step, offsets[kind], 8));
             }
 
-            for (class, member, ..) in kinds {
+            for ((class, member, ..), offset) in kinds.into_iter().zip(offsets)
+            {
                 if classes.contains(&class) {
-                    let offset = self.low_bytes(offsets[member], 4);
+                    let offset = self.low_bytes(offset, 4);
                     let v1 = self.va_list_member(list, member);
                     self.mov(offset, v1);
                 }
@@ -1764,7 +1771,7 @@ impl MirGenerator {
             self.emit(on_stack);
         }
 
-        let stack = self.va_list_member(list, 2);
+        let stack = self.va_list_member(list, "overflow_arg_area");
         let address = self.pseudo(8, false);
         self.mov(stack, address);
 
