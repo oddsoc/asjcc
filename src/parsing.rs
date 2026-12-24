@@ -229,6 +229,14 @@ const UNSUPPORTED_ATTRIBUTES: [&str; 17] = [
     "weakref",
 ];
 
+struct DeclSpecs {
+    type_spec: AstId,
+    storage_class: Option<StorageClass>,
+    is_inline: bool,
+    // Whether the type was given by the name of a typedef.
+    is_typedef: bool,
+}
+
 // These have the values of the __ATOMIC macros.
 #[derive(Clone, Copy)]
 enum MemoryOrder {
@@ -343,6 +351,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 continue;
             }
 
+            self.skip_extension()?;
+
             match self.declaration() {
                 Ok(decls) => prog.extend(decls),
                 Err(e) => {
@@ -394,8 +404,14 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
         expect!(self, Tag::Asterisk);
 
-        while self.is_type_qualifier() {
-            qualifiers |= self.type_qualifier()?;
+        loop {
+            if self.is_type_qualifier() {
+                qualifiers |= self.type_qualifier()?;
+            } else if peek!(self, Tag::Attribute) {
+                self.ignored_attributes()?;
+            } else {
+                break;
+            }
         }
 
         let mut pointer = self.alloc(AstKind::Pointer {
@@ -685,6 +701,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         storage_class: Option<StorageClass>,
         allow_name: bool,
     ) -> Result<AstId, Error> {
+        self.ignored_attributes()?;
+
         if peek!(self, Tag::Asterisk) {
             type_spec = self.pointer(type_spec)?;
         }
@@ -702,15 +720,15 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
     fn type_name(&mut self) -> Result<AstId, Error> {
-        let (type_spec, storage_class) = self.declaration_specifiers()?;
+        let specs = self.object_specifiers()?;
 
-        if storage_class.is_some() {
+        if specs.storage_class.is_some() {
             return Err(error(Parsing(
                 ParsingError::TypeNamesCannotHaveStorageClass,
             )));
         }
 
-        self.abstract_declarator(type_spec)
+        self.abstract_declarator(specs.type_spec)
     }
 
     fn array_dimension(arena: &AstArena, expr: AstId) -> Result<usize, Error> {
@@ -939,12 +957,13 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-    fn init_declarator(
-        &mut self,
-        type_spec: AstId,
-        storage_class: Option<StorageClass>,
-        is_inline: bool,
-    ) -> Result<AstId, Error> {
+    fn init_declarator(&mut self, specs: &DeclSpecs) -> Result<AstId, Error> {
+        let DeclSpecs {
+            type_spec,
+            storage_class,
+            is_inline,
+            ..
+        } = *specs;
         let decl = self.declarator(type_spec, storage_class, true)?;
 
         if peek!(self, Tag::Attribute) {
@@ -1070,15 +1089,12 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
     fn init_declarator_list(
         &mut self,
-        type_spec: AstId,
-        storage_class: Option<StorageClass>,
-        is_inline: bool,
+        specs: &DeclSpecs,
     ) -> Result<Vec<AstId>, Error> {
         let mut decls: Vec<AstId> = Vec::new();
 
         loop {
-            let decl =
-                self.init_declarator(type_spec, storage_class, is_inline)?;
+            let decl = self.init_declarator(specs)?;
 
             decls.push(decl);
 
@@ -1106,22 +1122,18 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
     fn declaration(&mut self) -> Result<Vec<AstId>, Error> {
-        let (type_spec, storage_class, is_inline) =
-            self.function_specifiers()?;
+        let specs = self.declaration_specifiers()?;
 
         // Without a name this only declares something if it's a struct or enum.
-        if !is_inline && accept!(self, Tag::Semicolon) {
-            return Ok(if self.is_struct(type_spec) {
-                vec![type_spec]
+        if !specs.is_inline && accept!(self, Tag::Semicolon) {
+            return Ok(if self.is_struct(specs.type_spec) {
+                vec![specs.type_spec]
             } else {
                 vec![]
             });
         }
 
-        let decls =
-            self.init_declarator_list(type_spec, storage_class, is_inline)?;
-
-        Ok(decls)
+        self.init_declarator_list(&specs)
     }
 
     fn is_storage_class(&mut self) -> bool {
@@ -1141,11 +1153,21 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             || self.typedef_at(1).is_some()
     }
 
-    // Whether a declaration is next in a block. A label can have the same name
-    // as a type.
-    fn is_declaration(&mut self) -> bool {
-        self.is_declspec()
-            && !(peek!(self, Tag::Identifier) && peek2!(self, Tag::Colon))
+    // Whether a declaration is next in a block.
+    fn is_declaration(&mut self) -> Result<bool, Error> {
+        // Attributes on their own are a statement.
+        if peek!(self, Tag::Attribute) {
+            let start = self.snapshot();
+            self.attributes()?;
+            let is_statement = peek!(self, Tag::Semicolon);
+            self.restore_state(&start);
+            return Ok(!is_statement);
+        }
+
+        // A label can have the same name as a type.
+        let is_label = peek!(self, Tag::Identifier) && peek2!(self, Tag::Colon);
+
+        Ok(self.is_declspec() && !is_label)
     }
 
     fn is_type_after_next(&self) -> bool {
@@ -1342,25 +1364,20 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         Ok(node)
     }
 
+    // Those of anything other than a function, which can't be inline.
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-    fn declaration_specifiers(
-        &mut self,
-    ) -> Result<(AstId, Option<StorageClass>), Error> {
-        let (type_spec, storage_class, is_inline) =
-            self.function_specifiers()?;
+    fn object_specifiers(&mut self) -> Result<DeclSpecs, Error> {
+        let specs = self.declaration_specifiers()?;
 
-        if is_inline {
+        if specs.is_inline {
             return Err(self.error_at_next(ParsingError::InvalidInline));
         }
 
-        Ok((type_spec, storage_class))
+        Ok(specs)
     }
 
-    // Those of a declaration which can be of a function, so can include inline.
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-    fn function_specifiers(
-        &mut self,
-    ) -> Result<(AstId, Option<StorageClass>, bool), Error> {
+    fn declaration_specifiers(&mut self) -> Result<DeclSpecs, Error> {
         let mut type_specs: Vec<String> = vec![];
         let mut storage_classes: Vec<StorageClass> = vec![];
         // A struct, union, enum or typedef, which can't be combined with others.
@@ -1368,7 +1385,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         let mut is_typedef = false;
         let mut qualifiers = 0;
         let mut is_inline = false;
-        let mut attributes = None;
+        let mut attributes = Attributes::default();
+        let mut attributes_at = None;
 
         loop {
             if self.is_type_spec() {
@@ -1406,8 +1424,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             } else if accept!(self, Tag::Inline) {
                 is_inline = true;
             } else if peek!(self, Tag::Attribute) {
-                let token = self.state.tokens[1].unwrap();
-                attributes = Some((self.attributes()?, token));
+                attributes_at = self.state.tokens[1];
+                attributes.merge(self.attributes()?);
             } else {
                 break;
             }
@@ -1423,7 +1441,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         };
         let type_spec = self.qualified(type_spec, qualifiers, is_typedef)?;
 
-        if let Some((attributes, token)) = attributes {
+        if let Some(token) = attributes_at {
             if attributes.is_packed {
                 return Err(error_at(
                     token.loc,
@@ -1439,7 +1457,12 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             return Err(error(Parsing(ParsingError::InvalidStorageClass)));
         }
 
-        Ok((type_spec, storage_classes.first().copied(), is_inline))
+        Ok(DeclSpecs {
+            type_spec,
+            storage_class: storage_classes.first().copied(),
+            is_inline,
+            is_typedef,
+        })
     }
 
     fn error_at_next(&self, class: ParsingError) -> Error {
@@ -1494,9 +1517,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
         let members = if is_definition {
             let members = self.member_list()?;
-            let after = self.attributes()?;
-            attributes.is_packed |= after.is_packed;
-            attributes.alignment = attributes.alignment.max(after.alignment);
+            attributes.merge(self.attributes()?);
 
             let nodes: Vec<AstId> = members.iter().map(|m| m.node).collect();
             if def.member_nodes.set(nodes.clone()).is_err()
@@ -1530,6 +1551,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
     fn enum_specifier(&mut self) -> Result<AstId, Error> {
         expect!(self, Tag::Enum);
+        self.ignored_attributes()?;
 
         let tag = if peek!(self, Tag::LeftBrace) {
             None
@@ -1597,6 +1619,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             expect!(self, Tag::Identifier);
             let token = self.state.tokens[0].unwrap();
             let name = token.as_str(self.buf);
+            self.ignored_attributes()?;
 
             if accept!(self, Tag::Assign) {
                 value = self.constant(&token)?;
@@ -1664,7 +1687,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         ))
     }
 
-    // Those which weren't skipped along with the ones that can be ignored.
+    // Most attributes only affect warnings and optimisation, so are ignored.
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
     fn attributes(&mut self) -> Result<Attributes, Error> {
         let mut attributes = Attributes::default();
@@ -1682,12 +1705,21 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                     .ok_or(error(Parsing(ParsingError::UnexpectedEof)))?;
                 self.advance()?;
 
-                match attribute_name(name.as_str(self.buf)) {
+                let name_str = attribute_name(name.as_str(self.buf));
+                match name_str {
                     "packed" => attributes.is_packed = true,
                     "aligned" => {
                         let alignment = self.alignment(&name)?;
                         attributes.alignment =
                             attributes.alignment.max(alignment);
+                    }
+                    _ if UNSUPPORTED_ATTRIBUTES.contains(&name_str) => {
+                        return Err(error_at(
+                            name.loc,
+                            Parsing(ParsingError::UnsupportedAttribute(
+                                name_str.to_string(),
+                            )),
+                        ));
                     }
                     _ => self.skip_attribute_args()?,
                 }
@@ -1697,6 +1729,31 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         }
 
         Ok(attributes)
+    }
+
+    // Attributes where there's nothing that has a layout for them to change.
+    fn ignored_attributes(&mut self) -> Result<(), Error> {
+        let token = self.state.tokens[1];
+        let attributes = self.attributes()?;
+
+        let name = if attributes.is_packed {
+            "packed"
+        } else if attributes.alignment > 0 {
+            "aligned"
+        } else {
+            return Ok(());
+        };
+
+        Err(error_at(
+            token.unwrap().loc,
+            Parsing(ParsingError::UnsupportedAttribute(name.to_string())),
+        ))
+    }
+
+    // This only stops gcc from warning about what comes after it.
+    fn skip_extension(&mut self) -> Result<(), Error> {
+        while accept!(self, Tag::Extension) {}
+        Ok(())
     }
 
     fn alignment(&mut self, name: &Token) -> Result<u8, Error> {
@@ -1801,15 +1858,17 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         }
 
         while !accept!(self, Tag::RightBrace) {
-            let (type_spec, storage_class) = self.declaration_specifiers()?;
+            self.skip_extension()?;
+            let specs = self.object_specifiers()?;
+            let type_spec = specs.type_spec;
 
-            if storage_class.is_some() {
+            if specs.storage_class.is_some() {
                 return Err(
                     self.error_at_next(ParsingError::InvalidStorageClass)
                 );
             }
 
-            if self.is_anonymous_member(type_spec) {
+            if self.is_anonymous_member(&specs) {
                 expect!(self, Tag::Semicolon);
                 members.push(MemberDecl {
                     node: type_spec,
@@ -1844,16 +1903,15 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         Ok(members)
     }
 
-    // Whether the member just read is a struct or union with neither a tag nor
-    // a name. A type name on its own doesn't declare a member.
-    fn is_anonymous_member(&self, type_spec: AstId) -> bool {
+    // Whether these are all there is of a member, which is a struct or union
+    // with neither a tag nor a name. The name of a type doesn't declare one.
+    fn is_anonymous_member(&self, specs: &DeclSpecs) -> bool {
         peek!(self, Tag::Semicolon)
+            && !specs.is_typedef
             && matches!(
-                &self.arena[type_spec].kind,
+                &self.arena[specs.type_spec].kind,
                 AstKind::Struct { tag: None, .. }
             )
-            && self.state.tokens[0]
-                .is_some_and(|token| !matches!(token.tag, Tag::Identifier))
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
@@ -1964,16 +2022,20 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
     fn parameter(&mut self) -> Result<AstId, Error> {
-        let (type_spec, storage_class) = self.declaration_specifiers()?;
+        let specs = self.object_specifiers()?;
 
-        if storage_class.is_some() {
-            if let Some(StorageClass::Register) = storage_class {
+        if specs.storage_class.is_some() {
+            if let Some(StorageClass::Register) = specs.storage_class {
             } else {
                 return Err(error(Parsing(ParsingError::InvalidStorageClass)));
             }
         }
 
-        self.declarator(type_spec, storage_class, true)
+        let param =
+            self.declarator(specs.type_spec, specs.storage_class, true)?;
+        self.ignored_attributes()?;
+
+        Ok(param)
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
@@ -2675,6 +2737,10 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             self.break_stmt()
         } else if peek!(self, Tag::Continue) {
             self.continue_stmt()
+        } else if peek!(self, Tag::Attribute) {
+            self.ignored_attributes()?;
+            expect!(self, Tag::Semicolon);
+            Ok(self.alloc(AstKind::EmptyStmt))
         } else if accept!(self, Tag::Semicolon) {
             Ok(self.alloc(AstKind::EmptyStmt))
         } else {
@@ -2713,16 +2779,15 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
     fn for_init(&mut self) -> Result<AstId, Error> {
         if self.is_declspec() {
-            let (type_spec, storage_class) = self.declaration_specifiers()?;
+            let specs = self.object_specifiers()?;
 
-            if storage_class.is_some() {
+            if specs.storage_class.is_some() {
                 return Err(error(Parsing(
                     ParsingError::LoopInitialDeclarationIsInvalid,
                 )));
             }
 
-            let decls =
-                self.init_declarator_list(type_spec, storage_class, false)?;
+            let decls = self.init_declarator_list(&specs)?;
 
             let all_variables = decls.iter().all(|&decl| {
                 matches!(self.arena[decl].kind, AstKind::Variable { .. })
@@ -2831,6 +2896,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         if accept!(self, Tag::Identifier) {
             let label = *self.state.tokens[0].as_ref().unwrap();
             expect!(self, Tag::Colon);
+            self.ignored_attributes()?;
             let stmt = self.statement()?;
             self.symtab.add_label(
                 self.state.scope,
@@ -2870,7 +2936,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         expect!(self, Tag::LeftBrace);
 
         while !accept!(self, Tag::RightBrace) {
-            if self.is_declaration() {
+            self.skip_extension()?;
+            if self.is_declaration()? {
                 body.extend(self.declaration()?);
             } else {
                 body.push(self.statement()?);
@@ -2889,7 +2956,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         expect!(self, Tag::LeftBrace);
 
         while !accept!(self, Tag::RightBrace) {
-            if self.is_declaration() {
+            self.skip_extension()?;
+            if self.is_declaration()? {
                 body.extend(self.declaration()?);
             } else {
                 body.push(self.statement()?);
@@ -3394,6 +3462,9 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         } else if accept!(self, Tag::Decr) {
             let subexpr = self.factor()?;
             return self.pre_decr(subexpr);
+        } else if peek!(self, Tag::Extension) {
+            self.skip_extension()?;
+            return self.factor();
         } else if accept!(self, Tag::SizeOf) {
             return self.size_of();
         } else if accept!(self, Tag::AlignOf) {
@@ -3814,62 +3885,22 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     }
 
     fn pull_token(&mut self) -> Result<(), Error> {
-        self.state.tokens[2] = None;
-
-        while let Some(token) = self.state.tokeniser.iter().next() {
-            let token = *token?;
-
-            // This only stops gcc from warning about what comes after it.
-            if matches!(token.tag, Tag::Extension)
-                || (matches!(token.tag, Tag::Attribute)
-                    && self.skip_attribute()?)
-            {
-                continue;
-            }
-
-            self.state.tokens[2] = Some(token);
-            break;
-        }
-
-        Ok(())
-    }
-
-    // Most attributes only affect warnings and optimisation, so can be ignored
-    // wherever they are. Returns false for those which the parser needs to see.
-    fn skip_attribute(&mut self) -> Result<bool, Error> {
-        let mut tokeniser = self.state.tokeniser.clone();
-        let mut depth = 0;
-
-        while let Some(token) = tokeniser.iter().next() {
-            let token = *token?;
-
-            match token.tag {
-                Tag::LeftParen => depth += 1,
-                Tag::RightParen => depth -= 1,
-                Tag::Identifier if depth == 2 => {
-                    let name = attribute_name(token.as_str(self.buf));
-                    if matches!(name, "aligned" | "packed") {
-                        return Ok(false);
-                    }
-                    if UNSUPPORTED_ATTRIBUTES.contains(&name) {
-                        return Err(error_at(
-                            token.loc,
-                            Parsing(ParsingError::UnsupportedAttribute(
-                                name.to_string(),
-                            )),
-                        ));
-                    }
+        match self.state.tokeniser.iter().next() {
+            Some(res) => match res {
+                Ok(token) => {
+                    self.state.tokens[2] = Some(*token);
+                    Ok(())
                 }
-                _ => {}
-            }
-
-            if depth == 0 {
-                break;
+                Err(e) => {
+                    self.state.tokens[2] = None;
+                    Err(e)
+                }
+            },
+            None => {
+                self.state.tokens[2] = None;
+                Ok(())
             }
         }
-
-        self.state.tokeniser = tokeniser;
-        Ok(true)
     }
 
     fn advance(&mut self) -> Result<(), Error> {

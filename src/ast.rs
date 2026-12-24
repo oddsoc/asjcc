@@ -41,6 +41,13 @@ pub struct Attributes {
     pub alignment: u8,
 }
 
+impl Attributes {
+    pub fn merge(&mut self, other: Attributes) {
+        self.is_packed |= other.is_packed;
+        self.alignment = self.alignment.max(other.alignment);
+    }
+}
+
 // A declaration in a struct or union.
 pub struct MemberDecl {
     pub node: AstId,

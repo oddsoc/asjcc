@@ -76,5 +76,13 @@ int main(void) {
         m.a++;
     }
     if (m.a != 1) return 18;
+
+    enum { LOW __attribute__((deprecated)), HIGH __attribute__((unused)) = 5 };
+    __attribute__((unused)) int count = 0, *__attribute__((unused)) at = &count;
+    __extension__ int (__attribute__((unused)) *call)(int) = quiet;
+again: __attribute__((unused))
+    ++*at;
+    if (count < HIGH) goto again;
+    if (__extension__ call(count) + -__extension__ LOW != 5) return 21;
     return 0;
 }
