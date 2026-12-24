@@ -6,6 +6,7 @@ struct mixed { char a; int b; double c; } __attribute__((__packed__));
 struct partly { char a; int b __attribute__((packed)); char c; int d; };
 struct bits { char a; int b : 13, c : 30; long d : 50; } __attribute__((packed));
 struct wide { int a; int b __attribute__((aligned(16))); };
+struct moved { char a[5]; unsigned b : 24 __attribute__((aligned(2))); };
 struct whole { char a; } __attribute__((unused, aligned(8)));
 struct both { char a; long b; } __attribute__((packed, aligned(4)));
 struct most { char a; } __attribute__((aligned));
@@ -43,6 +44,7 @@ int main(void) {
     if (__alignof__(struct event) != 1 || _Alignof(struct wide) != 16) return 6;
     if (_Alignof(struct both) != 4 || _Alignof(long double) != 16) return 7;
     if (_Alignof(int[3]) != 4 || __alignof(char *) != 8) return 8;
+    if (sizeof(struct moved) != 12) return 20;
     if (sizeof(named) != 8 || _Alignof(named) != 16) return 19;
 
     if (global.b != -4000 || global.c != 500000000) return 9;

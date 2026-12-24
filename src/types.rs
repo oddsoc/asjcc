@@ -182,15 +182,16 @@ impl StructType {
             let start = match width {
                 _ if self.is_union => 0,
                 Some(0) => usize::next_multiple_of(end, natural_align * 8),
-                // A bit-field follows on from the member before it, unless it
-                // would cross a boundary of its type.
-                Some(width)
-                    if is_packed || end / unit == (end + width - 1) / unit =>
-                {
-                    usize::next_multiple_of(end, bit_align)
-                }
-                Some(_) => {
-                    usize::next_multiple_of(end, unit.max(min_align * 8))
+                Some(width) => {
+                    let start = usize::next_multiple_of(end, bit_align);
+
+                    // A bit-field follows on from the member before it, unless
+                    // it would cross a boundary of its type.
+                    if is_packed || start / unit == (start + width - 1) / unit {
+                        start
+                    } else {
+                        usize::next_multiple_of(start, unit.max(bit_align))
+                    }
                 }
                 None => usize::next_multiple_of(end, member_align * 8),
             };
