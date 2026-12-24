@@ -31,6 +31,7 @@ use crate::errors::{
 };
 use crate::expr::*;
 use crate::symtab::*;
+use crate::types::{is_callable_type, type_of};
 use crate::walk::ast::AstVisitor;
 
 pub struct Analyser;
@@ -283,7 +284,7 @@ impl AstVisitor for Analyser {
     ) -> Result<(), Error> {
         if let AstKind::Call { expr, .. } = &stage.arena[id].kind {
             let callee = *expr;
-            if !is_callable(&stage.arena, &stage.symtab, callee) {
+            if !is_callable_type(&type_of(&stage.arena, callee)) {
                 return Err(stage
                     .arena
                     .node_error(id, Semantic(SemanticError::NotAFunction)));

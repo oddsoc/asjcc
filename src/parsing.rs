@@ -477,7 +477,11 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             let is_function =
                 matches!(self.arena[type_spec].kind, AstKind::Function { .. });
 
-            if is_function && storage_class != Some(StorageClass::Typedef) {
+            if is_function && self.state.fn_param {
+                self.function_parameter(type_spec, storage_class, *ident)
+            } else if is_function
+                && storage_class != Some(StorageClass::Typedef)
+            {
                 // A typedef can be used to declare more than one function.
                 let type_spec = self.arena.alloc_clone(type_spec);
                 let AstKind::Function { name, sym, .. } =
@@ -555,7 +559,12 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         let mut inner_type_spec = type_spec;
         let mut name: Option<Token> = None;
 
-        if accept!(self, Tag::LeftParen) {
+        // Without a name, these can be the parameters of a function.
+        let is_params = (self.state.fn_param || !allow_name)
+            && peek!(self, Tag::LeftParen)
+            && (peek2!(self, Tag::RightParen) || self.is_type_after_next());
+
+        if !is_params && accept!(self, Tag::LeftParen) {
             let start = self.snapshot();
             self.skip_declarator(allow_name)?;
 
@@ -1023,6 +1032,14 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     fn is_declaration(&mut self) -> bool {
         self.is_declspec()
             && !(peek!(self, Tag::Identifier) && peek2!(self, Tag::Colon))
+    }
+
+    fn is_type_after_next(&self) -> bool {
+        self.typedef_at(2).is_some()
+            || self.state.tokens[2].as_ref().is_some_and(|token| {
+                Self::is_type_spec_tag(&token.tag)
+                    || Self::is_type_qualifier_tag(&token.tag)
+            })
     }
 
     // The type which one of the next tokens stands for, if it names one.
@@ -1564,10 +1581,12 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         let params = self.parameter_list()?;
         let mut sym: Option<SymId> = None;
         let is_typedef = storage_class == Some(StorageClass::Typedef);
+        let is_param = self.state.fn_param;
 
         if let Some(ident) = &name
             && !self.state.backtracking
             && !is_typedef
+            && !is_param
         {
             sym = Some(self.symtab.declare_sym(SymDecl {
                 id: self.symtab.parent_of(self.state.scope),
@@ -1585,7 +1604,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         }
 
         let decl = self.alloc(AstKind::Function {
-            name: name.filter(|_| !is_typedef),
+            name: name.filter(|_| !is_typedef && !is_param),
             sym,
             params,
             block: None,
@@ -1598,11 +1617,28 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             return self.typedef(decl, name);
         }
 
+        if is_param && let Some(name) = name {
+            return self.function_parameter(decl, storage_class, name);
+        }
+
         if let Some(sym) = sym {
             self.symtab[sym].node = Some(decl);
         }
 
         Ok(decl)
+    }
+
+    // A parameter declared as a function is a pointer to one.
+    fn function_parameter(
+        &mut self,
+        type_spec: AstId,
+        storage_class: Option<StorageClass>,
+        name: Token,
+    ) -> Result<AstId, Error> {
+        let pointer = self.alloc(AstKind::Pointer {
+            base_type_spec: type_spec,
+        });
+        self.variable(pointer, storage_class, name)
     }
 
     fn determine_definition_type(
@@ -3003,12 +3039,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
     fn size_of(&mut self) -> Result<AstId, Error> {
-        let is_type_name = peek!(self, Tag::LeftParen)
-            && (self.typedef_at(2).is_some()
-                || self.state.tokens[2].as_ref().is_some_and(|token| {
-                    Self::is_type_spec_tag(&token.tag)
-                        || Self::is_type_qualifier_tag(&token.tag)
-                }));
+        let is_type_name =
+            peek!(self, Tag::LeftParen) && self.is_type_after_next();
 
         let operand = if is_type_name {
             expect!(self, Tag::LeftParen);

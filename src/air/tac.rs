@@ -230,10 +230,12 @@ pub enum Op {
 
 impl Op {
     // The values which are read. Not what GetAddr points at, as only its
-    // address is used, nor the function being called.
+    // address is used.
     pub fn sources_mut(&mut self) -> Vec<&mut TacId> {
         match self {
-            Self::Call { args, .. } => args.iter_mut().collect(),
+            Self::Call { func, args, .. } => {
+                std::iter::once(func).chain(args).collect()
+            }
             Self::DoubleToInt { src, .. }
             | Self::DoubleToUlong { src, .. }
             | Self::IntToDouble { src, .. }
@@ -1476,7 +1478,18 @@ impl TacGenerator {
         }
 
         let result = self.tmp_var(node.ty.clone());
-        let func = self.expr_and_convert(arena, lhs);
+        let func = if is_function_type(&type_of(arena, lhs)) {
+            let loc = self.expr(arena, lhs);
+            match &self.arena[loc.0] {
+                Tac::Operand(
+                    Operand::PlainOperand(func)
+                    | Operand::DereferencedPtr(func),
+                ) => *func,
+                _ => unreachable!(),
+            }
+        } else {
+            self.expr_and_convert(arena, lhs)
+        };
 
         let call = self.alloc(Tac::Op(Op::Call {
             ty: node.ty.clone(),

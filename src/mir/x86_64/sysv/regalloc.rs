@@ -247,8 +247,9 @@ impl<'a> Function<'a> {
             }
             Op::Push(src, _) => self.read(*src, &mut info),
             Op::Pop(dst, _) => self.write(*dst, &mut info),
-            Op::Call(_, args) => {
+            Op::Call(func, args) => {
                 info.reads = regs(args);
+                self.read(*func, &mut info);
                 info.writes = (0..NR_REGS)
                     .filter(|n| {
                         node_reg(*n).is_some_and(|r| !is_callee_saved(r))

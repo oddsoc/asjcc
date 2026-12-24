@@ -281,7 +281,7 @@ impl<'a> AsmMir<'a> {
                     Mir::Operand(Operand::Sym(name, _), _) => {
                         write!(f, "{}", name)
                     }
-                    _ => write!(f, "{}", AsmMir { arena, id: *func }),
+                    _ => write!(f, "*{}", AsmMir { arena, id: *func }),
                 }
             }
 

@@ -32,8 +32,8 @@ use crate::mir::abi::Abi;
 
 use crate::types::{
     TypeKind, TypeRef, alignment_of, as_base_type, double_type, is_array_type,
-    is_double_type, is_scalar_type, is_signed, is_struct_type, is_volatile,
-    long_type, size_of,
+    is_double_type, is_function_type, is_scalar_type, is_signed,
+    is_struct_type, is_volatile, long_type, size_of,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1164,6 +1164,14 @@ impl MirGenerator {
             self.emit_op(Op::PushBytes(stack_padding));
         }
 
+        // Either the name of a function, or a register which points to one.
+        let is_direct = matches!(&self.tac_arena[func],
+            Tac::Operand(tac::Operand::Sym(ty, _)) if is_function_type(ty));
+        let mut callee = self.operand(func);
+        if !is_direct {
+            callee = self.address_in_reg(callee);
+        }
+
         let mut used: Vec<Register> = Vec::new();
 
         for (reg, arg, idx) in locs.regs {
@@ -1184,8 +1192,7 @@ impl MirGenerator {
             self.push_arg(*arg);
         }
 
-        let func = self.operand(func);
-        self.emit_op(Op::Call(func, used));
+        self.emit_op(Op::Call(callee, used));
 
         if stack_size + stack_padding > 0 {
             self.emit_op(Op::PopBytes(stack_size + stack_padding));

@@ -317,20 +317,6 @@ pub fn eval_while_parsing(
     Ok(())
 }
 
-pub fn is_callable(arena: &AstArena, symtab: &SymTab, id: AstId) -> bool {
-    if let AstKind::Identifier { .. } = &arena[id].kind
-        && let Some(sym) = resolve(symtab, arena, &id)
-        && let Some(node) = sym_as_node(symtab, sym)
-    {
-        match &arena[node].kind {
-            AstKind::Function { .. } => return true,
-            _ => return false,
-        }
-    }
-
-    false
-}
-
 pub fn is_lvalue(arena: &AstArena, id: AstId) -> bool {
     match &arena[id].kind {
         AstKind::Identifier { .. }

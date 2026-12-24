@@ -488,6 +488,12 @@ pub fn is_function_type(ty: &TypeRef) -> bool {
     matches!(ty.kind, TypeKind::Function { .. })
 }
 
+// Whether something of this type can be called.
+pub fn is_callable_type(ty: &TypeRef) -> bool {
+    is_function_type(ty)
+        || (is_pointer_type(ty) && is_function_type(&as_base_type(ty)))
+}
+
 pub fn is_scalar_type(ty: &TypeRef) -> bool {
     ty.flags & IS_SCALAR != 0
 }
@@ -1841,9 +1847,14 @@ impl TypeAnnotator {
             }
 
             AstKind::Call { expr: callee, args } => {
-                let (new_callee, call_ty) =
-                    self.annotate_and_convert(arena, symtab, *callee)?;
-                arena[*callee] = arena[new_callee].clone();
+                let (_, mut call_ty) = self.annotate(arena, symtab, *callee)?;
+
+                // A function can be called by name, or through a pointer.
+                if !is_function_type(&call_ty) {
+                    (_, call_ty) =
+                        self.annotate_and_convert(arena, symtab, *callee)?;
+                    call_ty = as_base_type(&call_ty);
+                }
 
                 if let TypeKind::Function {
                     param_tys,
@@ -2081,6 +2092,8 @@ impl TypeAnnotator {
         let node_ty = if is_array_type(ty) {
             let base_ty = base_type(ty).expect("array without basetype");
             pointer_type(&base_ty)
+        } else if is_function_type(ty) {
+            pointer_type(ty)
         } else {
             unqualified_type(ty)
         };
@@ -2098,7 +2111,7 @@ impl TypeAnnotator {
         expect_complete_struct(arena, id, &ty)?;
         let conv_ty = self.type_convert(&ty)?;
 
-        if is_array_type(&ty) {
+        if is_array_type(&ty) || is_function_type(&ty) {
             let inner = arena.alloc_clone(node);
             let scope = scope_of(arena, node);
             let addr_of = arena.alloc(
