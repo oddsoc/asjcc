@@ -1252,6 +1252,16 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                     }
                     return Ok(self.alloc(AstKind::Void));
                 }
+                "_Bool" => {
+                    if type_specs.len() > 1 {
+                        return Err(error(Parsing(
+                            ParsingError::InvalidTypeSpecifier,
+                        )));
+                    }
+                    let node = self.alloc(AstKind::Int);
+                    self.arena[node].ty = bool_type();
+                    return Ok(node);
+                }
                 "__builtin_va_list" => {
                     if type_specs.len() > 1 {
                         return Err(error(Parsing(
@@ -2532,6 +2542,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 | Tag::Double
                 | Tag::VaList
                 | Tag::Void
+                | Tag::_Bool
                 | Tag::Struct
                 | Tag::Union
                 | Tag::Enum
@@ -2583,6 +2594,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             Ok("__builtin_va_list".to_string())
         } else if accept!(self, Tag::Void) {
             Ok("void".to_string())
+        } else if accept!(self, Tag::_Bool) {
+            Ok("_Bool".to_string())
         } else {
             Err(error(Parsing(ParsingError::InvalidTypeSpecifier)))
         }

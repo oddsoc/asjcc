@@ -64,6 +64,7 @@ pub enum TypeKind {
     Char,
     SignedChar,
     UnsignedChar,
+    Bool,
     Short,
     Int,
     Long,
@@ -331,6 +332,10 @@ pub fn signed_char_type() -> TypeRef {
 
 pub fn unsigned_char_type() -> TypeRef {
     base_char_type(TypeKind::UnsignedChar, 0)
+}
+
+pub fn bool_type() -> TypeRef {
+    base_char_type(TypeKind::Bool, 0)
 }
 
 pub fn short_type(is_signed: bool) -> TypeRef {
@@ -695,11 +700,16 @@ pub fn is_char_type(ty: &TypeRef) -> bool {
     )
 }
 
+pub fn is_bool_type(ty: &TypeRef) -> bool {
+    matches!(ty.kind, TypeKind::Bool)
+}
+
 pub fn is_int_type(ty: &TypeRef) -> bool {
     is_char_type(ty)
         || matches!(
             ty.kind,
-            TypeKind::Short
+            TypeKind::Bool
+                | TypeKind::Short
                 | TypeKind::Int
                 | TypeKind::Long
                 | TypeKind::LongLong
@@ -824,6 +834,7 @@ fn convert_by_assignment(
         Ok(id)
     } else if (is_arithmetic_type(from_ty) && is_arithmetic_type(ty))
         || (is_null_pointer_const_expr(arena, id) && is_pointer_type(ty))
+        || (is_pointer_type(from_ty) && is_bool_type(ty))
     {
         Ok(cast_to(arena, id, ty))
     } else if is_pointer_type(from_ty)
@@ -2486,9 +2497,15 @@ impl TypeAnnotator {
                 && !names.is_empty()
                 && idx + 1 == members.len();
 
+            let max_width = if is_bool_type(&ty) {
+                1
+            } else {
+                size_of(&ty) * 8
+            };
+
             let error = if width.is_some() && !is_int_type(&ty) {
                 TypeCheckingError::InvalidBitFieldType
-            } else if width.is_some_and(|width| width > size_of(&ty) * 8) {
+            } else if width.is_some_and(|width| width > max_width) {
                 TypeCheckingError::BitFieldTooWide
             } else if !is_complete_type(&ty) && !is_flexible_array {
                 TypeCheckingError::IncompleteMember(name.unwrap_or_default())

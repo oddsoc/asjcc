@@ -90,6 +90,11 @@ impl Value {
             }));
         }
 
+        // Anything other than zero is true, however small it is.
+        if is_bool_type(ty) {
+            return Some(AstKind::ConstInt(self.is_non_zero() as i32));
+        }
+
         let bits = match self {
             Value::Signed(n) => n as u64,
             Value::Unsigned(n) => n,
@@ -481,6 +486,15 @@ pub fn const_address(
 
             if is_pointer_type(ty) || (is_int_type(ty) && size_of(ty) == 8) {
                 return Some(address);
+            }
+
+            // Nothing has an address of zero.
+            let is_number = matches!(address.base, AddressBase::None);
+            if is_bool_type(ty) && !is_number {
+                return Some(Address {
+                    base: AddressBase::None,
+                    offset: 1,
+                });
             }
 
             // Only a number can be made smaller.

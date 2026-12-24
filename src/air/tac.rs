@@ -828,6 +828,13 @@ impl TacGenerator {
         val: TacId,
         incr: bool,
     ) -> TacId {
+        if is_bool_type(ty) {
+            let int_ty = int_type(true);
+            let val = self.cast(ty, &int_ty, &val);
+            let val = self.emit_incr_or_decr(&int_ty, val, incr);
+            return self.cast(&int_ty, ty, &val);
+        }
+
         let ty = ty.clone();
         let dst = self.tmp_var(ty.clone());
 
@@ -1936,6 +1943,33 @@ impl TacGenerator {
         self.emit(truncate);
     }
 
+    // Anything other than zero is true, so none of the value can be ignored.
+    fn cast_to_bool(&mut self, from_ty: &TypeRef, src: TacId) -> TacId {
+        let zero = if is_fp_type(from_ty) {
+            self.const_fp(from_ty, 0.0)
+        } else {
+            self.integer(&unqualified_type(from_ty), 0)
+        };
+
+        let is_true = self.tmp_var(int_type(true));
+        let cmp = self.alloc(Tac::Op(Op::NotEq {
+            ty: from_ty.clone(),
+            lhs: src,
+            rhs: zero,
+            dst: is_true,
+        }));
+        self.emit(cmp);
+
+        let dst = self.tmp_var(bool_type());
+        let truncate = self.alloc(Tac::Op(Op::Truncate {
+            ty: bool_type(),
+            src: is_true,
+            dst,
+        }));
+        self.emit(truncate);
+        dst
+    }
+
     fn cast(
         &mut self,
         from_ty: &TypeRef,
@@ -1946,6 +1980,10 @@ impl TacGenerator {
 
         if is_unqualified_match(from_ty, to_ty) {
             return src;
+        }
+
+        if is_bool_type(to_ty) {
+            return self.cast_to_bool(from_ty, src);
         }
 
         // There are no conversions between floating point and types smaller than
