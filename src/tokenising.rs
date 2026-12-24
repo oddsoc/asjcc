@@ -495,10 +495,20 @@ impl<'buf> Tokeniser<'buf> {
                     value = v;
                     overflowed = of;
                 }
-                b'0'..=b'7' => {
+                b'0'..=b'9' => {
                     let (_, v, of) = self.digits(8);
                     value = v;
                     overflowed = of;
+
+                    // It might turn out to be a decimal with a fraction.
+                    if self.peek_byte().is_ascii_digit() {
+                        self.decimal_digits()?;
+                        if !matches!(self.peek_byte(), b'.' | b'e' | b'E') {
+                            return Err(error(Tokenising(
+                                TokenisingError::InvalidIntegerLiteral,
+                            )));
+                        }
+                    }
                 }
                 b'.' => {
                     return self.const_double();
