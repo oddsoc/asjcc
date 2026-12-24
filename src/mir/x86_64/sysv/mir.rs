@@ -344,6 +344,20 @@ pub enum Mir {
     Meta(Meta),
 }
 
+// Where the register arguments of a variadic function are saved. Each vector
+// register is given 16 bytes.
+const GP_SAVE_SIZE: usize = 6 * 8;
+const REG_SAVE_SIZE: usize = GP_SAVE_SIZE + 8 * 16;
+
+// What va_start needs to know about the function it's used in.
+struct VarArgs {
+    reg_save_area: MirId,
+    gp_offset: usize,
+    fp_offset: usize,
+    // Where the extra arguments start on the stack, from the frame pointer.
+    stack_offset: i32,
+}
+
 const GP_ARG_REGS: [Register; 6] = [
     Register::Rdi,
     Register::Rsi,
@@ -413,6 +427,7 @@ pub struct MirGenerator {
     label_map: LabelMap,
     next_label: usize,
     aliased: HashSet<String>,
+    var_args: Option<VarArgs>,
     pseudos: Vec<Pseudo>,
     // The bits of each floating point constant, and its size.
     fp_consts: Vec<(u64, usize)>,
@@ -1348,6 +1363,8 @@ impl MirGenerator {
                 let v1 = self.operand(*dst);
                 self.copy(ty, v0, v1);
             }
+            tac::Op::VaStart { list } => self.va_start(*list),
+            tac::Op::VaArg { ty, list, dst } => self.va_arg(ty, *list, *dst),
             tac::Op::Store { ty, src, dst } => {
                 let v0 = self.operand(*src);
                 let v1 = self.pointee(*dst, size_of(ty));
@@ -1402,6 +1419,163 @@ impl MirGenerator {
         }
     }
 
+    fn uses_va_start(&self, body: &[TacId]) -> bool {
+        body.iter().any(|id| {
+            matches!(self.tac_arena[*id], Tac::Op(tac::Op::VaStart { .. }))
+        })
+    }
+
+    // Saves the argument registers which aren't used by named parameters.
+    fn save_arg_regs(&mut self, nr_gp: usize, nr_fp: usize) -> VarArgs {
+        let reg_save_area = self.stack_slot(REG_SAVE_SIZE, 16);
+        let gp_offset = nr_gp * 8;
+        let fp_offset = GP_SAVE_SIZE + nr_fp * 16;
+
+        for (idx, reg) in GP_ARG_REGS.iter().enumerate().skip(nr_gp) {
+            let v0 = self.reg(*reg, 8);
+            let v1 = self.part_of(reg_save_area, idx * 8, 8);
+            self.mov(v0, v1);
+        }
+
+        for (idx, reg) in FP_ARG_REGS.iter().enumerate().skip(nr_fp) {
+            let v0 = self.reg(*reg, 8);
+            let v1 = self.part_of(reg_save_area, GP_SAVE_SIZE + idx * 16, 8);
+            self.mov_scalar(true, v0, v1);
+        }
+
+        VarArgs {
+            reg_save_area,
+            gp_offset,
+            fp_offset,
+            stack_offset: 0,
+        }
+    }
+
+    // One of the members of a va_list.
+    fn va_list_member(&mut self, list: MirId, member: usize) -> MirId {
+        let (off, size) = [(0, 4), (4, 4), (8, 8), (16, 8)][member];
+        self.alloc(Mir::Operand(Operand::Mem(list, off), size))
+    }
+
+    fn va_start(&mut self, list: TacId) {
+        let list = self.operand(list);
+        let list = self.address_in_reg(list);
+        let var_args = self.var_args.as_ref().unwrap();
+        let (gp_offset, fp_offset) = (var_args.gp_offset, var_args.fp_offset);
+        let (stack_offset, area) =
+            (var_args.stack_offset, var_args.reg_save_area);
+
+        for (member, value) in [(0, gp_offset), (1, fp_offset)] {
+            let v0 = self.imm(value as u64, 4);
+            let v1 = self.va_list_member(list, member);
+            self.mov(v0, v1);
+        }
+
+        let rbp = self.reg(Register::Rbp, 8);
+        let stack =
+            self.alloc(Mir::Operand(Operand::Mem(rbp, stack_offset), 8));
+
+        for (member, value) in [(2, stack), (3, area)] {
+            let address = self.pseudo(8, false);
+            self.emit_op(Op::Lea(value, address, 8));
+            let v1 = self.va_list_member(list, member);
+            self.mov(address, v1);
+        }
+    }
+
+    // Copies an argument from where the registers were saved, or from the stack
+    // if there weren't enough registers left for all of it.
+    fn va_arg(&mut self, ty: &TypeRef, list: TacId, dst: TacId) {
+        let list = self.operand(list);
+        let list = self.address_in_reg(list);
+        let dst = self.operand(dst);
+        let classes = classify(ty);
+        let on_stack = self.new_label();
+        let end = self.new_label();
+
+        // Each class, with the member and limit for its registers.
+        let kinds = [
+            (Class::Integer, 0, 8, GP_SAVE_SIZE),
+            (Class::Sse, 1, 16, REG_SAVE_SIZE),
+        ];
+
+        if !classes.is_empty() {
+            let mut offsets = Vec::new();
+
+            for (class, member, step, limit) in kinds {
+                let nr = classes.iter().filter(|c| **c == class).count();
+                let v0 = self.va_list_member(list, member);
+                let offset = self.pseudo(8, false);
+                if nr > 0 {
+                    self.zero_extend(v0, offset);
+                    let last = self.imm((limit - nr * step) as u64, 8);
+                    self.cmp(last, offset);
+                    self.emit_op(Op::Jcc {
+                        cond: CondCode::Above,
+                        label: on_stack,
+                    });
+                }
+                offsets.push(offset);
+            }
+
+            let area = self.va_list_member(list, 3);
+            let base = self.pseudo(8, false);
+            self.mov(area, base);
+
+            for (idx, class) in classes.iter().enumerate() {
+                let kind = (*class == Class::Sse) as usize;
+                let (_, _, step, _) = kinds[kind];
+                let address = self.pseudo(8, false);
+                self.mov(base, address);
+                self.emit_op(Op::Add(offsets[kind], address, 8));
+                self.copy_arg_part(ty, address, dst, idx);
+                let step = self.imm(step as u64, 8);
+                self.emit_op(Op::Add(step, offsets[kind], 8));
+            }
+
+            for (class, member, ..) in kinds {
+                if classes.contains(&class) {
+                    let offset = self.low_bytes(offsets[member], 4);
+                    let v1 = self.va_list_member(list, member);
+                    self.mov(offset, v1);
+                }
+            }
+
+            self.emit_op(Op::Jmp(end));
+            self.emit(on_stack);
+        }
+
+        let stack = self.va_list_member(list, 2);
+        let address = self.pseudo(8, false);
+        self.mov(stack, address);
+        let v0 =
+            self.alloc(Mir::Operand(Operand::Mem(address, 0), size_of(ty)));
+        self.copy(ty, v0, dst);
+        let size = self.imm(stack_arg_size(ty) as u64, 8);
+        self.emit_op(Op::Add(size, address, 8));
+        self.mov(address, stack);
+        self.emit(end);
+    }
+
+    // Copies an eightbyte of an argument.
+    fn copy_arg_part(
+        &mut self,
+        ty: &TypeRef,
+        address: MirId,
+        dst: MirId,
+        idx: usize,
+    ) {
+        let size = (size_of(ty) - idx * 8).min(8);
+        let v0 = self.alloc(Mir::Operand(Operand::Mem(address, 0), size));
+
+        if is_scalar_type(ty) {
+            self.copy(ty, v0, dst);
+        } else {
+            let v1 = self.part_of(dst, idx * 8, size);
+            self.copy_bytes(v0, v1, size);
+        }
+    }
+
     // Variables which have to stay in memory as they're used by address.
     fn aliased_variables(&self, body: &[TacId]) -> HashSet<String> {
         body.iter()
@@ -1443,6 +1617,12 @@ impl MirGenerator {
 
         let locs = self.assign_args(params, returns_in_memory as usize);
 
+        self.var_args = self.uses_va_start(body).then(|| {
+            let nr_fp = locs.regs.iter().filter(|(r, ..)| r.is_xmm()).count();
+            let nr_gp = locs.regs.len() - nr_fp + returns_in_memory as usize;
+            self.save_arg_regs(nr_gp, nr_fp)
+        });
+
         for (reg, param, idx) in locs.regs {
             let ty = self.operand_type(param);
             let v0 = self.operand(param);
@@ -1459,6 +1639,10 @@ impl MirGenerator {
                 self.alloc(Mir::Operand(Operand::Mem(rbp, off), size_of(&ty)));
             self.copy(&ty, v1, v0);
             off += stack_arg_size(&ty) as i32;
+        }
+
+        if let Some(var_args) = &mut self.var_args {
+            var_args.stack_offset = off;
         }
 
         for id in body {
@@ -1597,6 +1781,7 @@ impl AbstractMirGenerator for MirGenerator {
             next_label: 0,
             aliased: HashSet::new(),
             pseudos: Vec::new(),
+            var_args: None,
             fp_consts: Vec::new(),
             stack_top: 0,
             tac_arena: TacArena {

@@ -357,6 +357,13 @@ pub fn struct_type(def: &StructRef) -> TypeRef {
     })
 }
 
+// A complete struct type, which wasn't declared by the program.
+pub fn struct_type_with(tag: &str, members: Vec<(String, TypeRef)>) -> TypeRef {
+    let def = StructType::new(Some(tag.to_string()), false);
+    def.complete(members);
+    struct_type(&Rc::new(def))
+}
+
 pub fn array_type(basetype: &TypeRef, len: usize) -> TypeRef {
     Rc::new(Type {
         kind: TypeKind::Array(len),
@@ -611,6 +618,16 @@ pub fn is_function_type(ty: &TypeRef) -> bool {
 }
 
 // Whether something of this type can be called.
+pub fn is_variadic_type(ty: &TypeRef) -> bool {
+    matches!(
+        ty.kind,
+        TypeKind::Function {
+            is_variadic: true,
+            ..
+        }
+    )
+}
+
 pub fn is_callable_type(ty: &TypeRef) -> bool {
     is_function_type(ty)
         || (is_pointer_type(ty) && is_function_type(&as_base_type(ty)))
@@ -933,13 +950,6 @@ impl TypeAnnotator {
                 type_spec: rty_spec,
                 ..
             } => {
-                if let AstKind::Array { .. } = &arena[*rty_spec].kind {
-                    return Err(arena.node_error(
-                        id,
-                        TypeChecking(TypeCheckingError::CannotReturnArray),
-                    ));
-                }
-
                 let mut param_tys: Vec<TypeRef> = vec![];
 
                 for &param in params {
@@ -961,6 +971,13 @@ impl TypeAnnotator {
 
                 let (_, return_ty) = self.annotate(arena, symtab, *rty_spec)?;
                 let return_ty = unqualified_type(&return_ty);
+
+                if is_array_type(&return_ty) {
+                    return Err(arena.node_error(
+                        id,
+                        TypeChecking(TypeCheckingError::CannotReturnArray),
+                    ));
+                }
 
                 if let TypeKind::Function { .. } = &return_ty.kind {
                     return Err(arena.node_error(
@@ -1977,6 +1994,41 @@ impl TypeAnnotator {
                 }
             }
 
+            AstKind::VaOp { op, list, src } => {
+                self.annotate_va_list(arena, symtab, *list, true)?;
+                if let Some(src) = src {
+                    self.annotate_va_list(arena, symtab, *src, false)?;
+                }
+
+                let is_variadic = self
+                    .current_fn
+                    .and_then(|sym| sym_as_node(symtab, sym))
+                    .is_some_and(|f| is_variadic_type(&type_of(arena, f)));
+
+                if *op == VaOp::Start && !is_variadic {
+                    return Err(arena.node_error(
+                        id,
+                        TypeChecking(TypeCheckingError::NotVariadic),
+                    ));
+                }
+
+                node_ty = void_type();
+            }
+
+            AstKind::VaArg { list, type_spec } => {
+                self.annotate_va_list(arena, symtab, *list, true)?;
+                let (_, ty) = self.annotate(arena, symtab, *type_spec)?;
+
+                if !is_complete_type(&ty) || is_array_type(&ty) {
+                    return Err(arena.node_error(
+                        id,
+                        TypeChecking(TypeCheckingError::InvalidVaArgType),
+                    ));
+                }
+
+                node_ty = unqualified_type(&ty);
+            }
+
             AstKind::SizeOf { operand, .. } => {
                 let (_, ty) = self.annotate(arena, symtab, *operand)?;
 
@@ -2274,6 +2326,33 @@ impl TypeAnnotator {
         };
 
         Ok(node_ty)
+    }
+
+    // A va_list is an array, so what's used is a pointer to its element.
+    fn annotate_va_list(
+        &mut self,
+        arena: &mut AstArena,
+        symtab: &SymTab,
+        id: AstId,
+        is_modified: bool,
+    ) -> Result<(), Error> {
+        let (_, ty) = self.annotate_and_convert(arena, symtab, id)?;
+        let elem = as_base_type(&abi().va_list_type());
+
+        let is_va_list = is_pointer_type(&ty) && {
+            let pointee = as_base_type(&ty);
+            is_unqualified_match(&pointee, &elem)
+                && !(is_modified && has_qualifier(&pointee, CONST))
+        };
+
+        if is_va_list {
+            Ok(())
+        } else {
+            Err(arena.node_error(
+                id,
+                TypeChecking(TypeCheckingError::ExpectedVaList),
+            ))
+        }
     }
 
     fn annotate_and_convert(

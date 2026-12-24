@@ -64,6 +64,7 @@ impl AstArena<'_> {
             | AstKind::Int
             | AstKind::Enum
             | AstKind::Double
+            | AstKind::VaList
             | AstKind::Struct { .. }
             | AstKind::Identifier { .. }
             | AstKind::Break { .. }
@@ -223,6 +224,16 @@ impl AstArena<'_> {
                     args.get(index - 1).copied()
                 }
             }
+            AstKind::VaOp { list, src, .. } => match index {
+                0 => Some(*list),
+                1 => *src,
+                _ => None,
+            },
+            AstKind::VaArg { list, type_spec } => match index {
+                0 => Some(*list),
+                1 => Some(*type_spec),
+                _ => None,
+            },
             AstKind::Cast { type_spec, expr } => match index {
                 0 => Some(*expr),
                 1 => *type_spec,
@@ -270,6 +281,7 @@ pub trait AstVisitor {
             AstKind::Char => self.visit_char(stage, id),
             AstKind::Int => self.visit_int(stage, id),
             AstKind::Enum => self.visit_enum(stage, id),
+            AstKind::VaList => self.visit_va_list(stage, id),
             AstKind::Double => self.visit_double(stage, id),
             AstKind::Struct { .. } => self.visit_struct(stage, id),
             AstKind::Pointer { .. } => self.visit_pointer(stage, id),
@@ -330,6 +342,8 @@ pub trait AstVisitor {
             AstKind::Subscript { .. } => self.visit_subscript(stage, id),
             AstKind::Member { .. } => self.visit_member(stage, id),
             AstKind::Cast { .. } => self.visit_cast(stage, id),
+            AstKind::VaOp { .. } => self.visit_va_op(stage, id),
+            AstKind::VaArg { .. } => self.visit_va_arg(stage, id),
             AstKind::SizeOf { .. } => self.visit_size_of(stage, id),
             AstKind::AddrOf { .. } => self.visit_addr_of(stage, id),
             AstKind::Deref { .. } => self.visit_deref(stage, id),
@@ -913,6 +927,30 @@ pub trait AstVisitor {
     }
 
     fn visit_cast(
+        &mut self,
+        _stage: &mut AstStage<'_>,
+        _id: AstId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn visit_va_list(
+        &mut self,
+        _stage: &mut AstStage<'_>,
+        _id: AstId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn visit_va_op(
+        &mut self,
+        _stage: &mut AstStage<'_>,
+        _id: AstId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn visit_va_arg(
         &mut self,
         _stage: &mut AstStage<'_>,
         _id: AstId,

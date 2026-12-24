@@ -22,6 +22,28 @@
  */
 
 use crate::mir::abi::Abi;
+use crate::types::{
+    TypeRef, array_type, int_type, pointer_type, struct_type_with, void_type,
+};
+
+// Where the next argument of a variadic function is. The first two members are
+// offsets into where its register arguments were saved.
+fn new_va_list_type() -> TypeRef {
+    let ptr = pointer_type(&void_type());
+    let members = vec![
+        ("gp_offset".to_string(), int_type(false)),
+        ("fp_offset".to_string(), int_type(false)),
+        ("overflow_arg_area".to_string(), ptr.clone()),
+        ("reg_save_area".to_string(), ptr),
+    ];
+
+    array_type(&struct_type_with("__va_list_tag", members), 1)
+}
+
+thread_local! {
+    // A struct is only equal to itself, so there can only be one of these.
+    static VA_LIST: TypeRef = new_va_list_type();
+}
 
 pub struct SysvAbi;
 
@@ -94,5 +116,9 @@ impl Abi for SysvAbi {
     }
     fn stack_alignment(&self) -> usize {
         16
+    }
+
+    fn va_list_type(&self) -> TypeRef {
+        VA_LIST.with(|ty| ty.clone())
     }
 }

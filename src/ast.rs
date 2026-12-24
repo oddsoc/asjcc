@@ -57,6 +57,14 @@ pub struct CompoundInitialiser {
     pub max_initialisers: Option<usize>,
 }
 
+// What can be done with a va_list, other than getting an argument from it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum VaOp {
+    Start,
+    Copy,
+    End,
+}
+
 #[derive(Debug, Clone)]
 #[allow(unused)]
 pub enum AstKind {
@@ -79,6 +87,7 @@ pub enum AstKind {
     Int,
     Enum,
     Double,
+    VaList,
     Struct {
         tag: Option<Token>,
         def: StructRef,
@@ -305,6 +314,16 @@ pub enum AstKind {
         type_spec: Option<AstId>,
         expr: AstId,
     },
+    VaOp {
+        op: VaOp,
+        list: AstId,
+        // What a list is copied from.
+        src: Option<AstId>,
+    },
+    VaArg {
+        list: AstId,
+        type_spec: AstId,
+    },
     SizeOf {
         operand: AstId,
         size: usize,
@@ -436,6 +455,8 @@ impl<'src> AstArena<'src> {
             AstKind::Plus { expr } => self.key_token(*expr),
             AstKind::Not { expr } => self.key_token(*expr),
             AstKind::SizeOf { operand, .. } => self.key_token(*operand),
+            AstKind::VaOp { list, .. } => self.key_token(*list),
+            AstKind::VaArg { list, .. } => self.key_token(*list),
             AstKind::AddrOf { expr } => self.key_token(*expr),
             AstKind::Deref { expr } => self.key_token(*expr),
             AstKind::PreIncr { expr } => self.key_token(*expr),

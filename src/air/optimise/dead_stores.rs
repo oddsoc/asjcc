@@ -43,7 +43,7 @@ impl Liveness<'_> {
             live.remove(dst);
         }
 
-        if matches!(op, Op::Call { .. } | Op::Load { .. }) {
+        if matches!(op, Op::Call { .. } | Op::Load { .. } | Op::VaArg { .. }) {
             live.union(&self.aliased);
         }
         if matches!(op, Op::Return(..)) {
@@ -58,7 +58,7 @@ impl Liveness<'_> {
     }
 
     fn is_dead(&self, tac: &TacArena, op: &Op, live: &BitSet) -> bool {
-        !matches!(op, Op::Call { .. })
+        !matches!(op, Op::Call { .. } | Op::VaArg { .. })
             && !is_volatile_access(tac, op)
             && op
                 .target()

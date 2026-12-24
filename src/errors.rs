@@ -178,6 +178,9 @@ pub enum TypeCheckingError {
     CannotCastFpToPointer,
     TooManyArguments,
     TooFewArguments,
+    ExpectedVaList,
+    InvalidVaArgType,
+    NotVariadic,
     FunctionArray,
     IncompatibleElementInArrayInitialiser,
     InvalidArrayInitialiser,
@@ -472,6 +475,15 @@ impl TypeCheckingError {
             }
             TypeCheckingError::TooManyArguments => {
                 "too many arguments".to_string()
+            }
+            TypeCheckingError::ExpectedVaList => {
+                "expected a va_list".to_string()
+            }
+            TypeCheckingError::InvalidVaArgType => {
+                "arguments can't have this type".to_string()
+            }
+            TypeCheckingError::NotVariadic => {
+                "va_start used in a function which isn't variadic".to_string()
             }
             TypeCheckingError::TooFewArguments => {
                 "too few arguments".to_string()

@@ -35,6 +35,12 @@ impl Tree for AirStage {
     fn child(&self, id: TacId, index: usize) -> Option<TacId> {
         match &self.tac[id] {
             Tac::Op(op) => match op {
+                Op::VaStart { list } => (index == 0).then_some(*list),
+                Op::VaArg { list, dst, .. } => match index {
+                    0 => Some(*list),
+                    1 => Some(*dst),
+                    _ => None,
+                },
                 Op::Call {
                     func, args, dst, ..
                 } => {
@@ -211,6 +217,8 @@ pub trait AirVisitor {
             Tac::Op(Op::Return(..)) => self.visit_return(stage, id),
             Tac::Op(Op::GetAddr { .. }) => self.visit_get_addr(stage, id),
             Tac::Op(Op::Load { .. }) => self.visit_load(stage, id),
+            Tac::Op(Op::VaStart { .. }) => self.visit_va_start(stage, id),
+            Tac::Op(Op::VaArg { .. }) => self.visit_va_arg(stage, id),
             Tac::Op(Op::Store { .. }) => self.visit_store(stage, id),
             Tac::Operand(Operand::Integer { .. }) => {
                 self.visit_integer(stage, id)
@@ -536,6 +544,22 @@ pub trait AirVisitor {
     }
 
     fn visit_load(
+        &mut self,
+        _s: &mut AirStage,
+        _id: TacId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn visit_va_start(
+        &mut self,
+        _s: &mut AirStage,
+        _id: TacId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn visit_va_arg(
         &mut self,
         _s: &mut AirStage,
         _id: TacId,

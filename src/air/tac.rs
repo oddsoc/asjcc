@@ -24,6 +24,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use crate::abi::abi;
 use crate::air::AirGenerator;
 use crate::ast::*;
 use crate::expr::{AddressBase, const_address, convert_const};
@@ -229,6 +230,16 @@ pub enum Op {
         src: TacId,
         dst: TacId,
     },
+    // Points a va_list at the first of the extra arguments.
+    VaStart {
+        list: TacId,
+    },
+    // Gets the next argument, and moves the va_list on to the one after it.
+    VaArg {
+        ty: TypeRef,
+        list: TacId,
+        dst: TacId,
+    },
     Store {
         ty: TypeRef,
         src: TacId,
@@ -259,6 +270,7 @@ impl Op {
             | Self::CopyFromOffset { src, .. }
             | Self::Load { src, .. } => vec![src],
             Self::Store { src, dst, .. } => vec![src, dst],
+            Self::VaStart { list } | Self::VaArg { list, .. } => vec![list],
             Self::Mul { lhs, rhs, .. }
             | Self::Div { lhs, rhs, .. }
             | Self::Mod { lhs, rhs, .. }
@@ -302,6 +314,7 @@ impl Op {
             | Self::CopyFromOffset { dst, .. }
             | Self::GetAddr { dst, .. }
             | Self::Load { dst, .. }
+            | Self::VaArg { dst, .. }
             | Self::Mul { dst, .. }
             | Self::Div { dst, .. }
             | Self::Mod { dst, .. }
@@ -320,6 +333,7 @@ impl Op {
             | Self::Greater { dst, .. }
             | Self::GreaterOrEq { dst, .. } => Some(*dst),
             Self::Store { .. }
+            | Self::VaStart { .. }
             | Self::Jump(_)
             | Self::JumpOnZero { .. }
             | Self::JumpOnNotZero { .. }
@@ -1500,13 +1514,7 @@ impl TacGenerator {
         } else {
             as_base_type(&func_ty)
         };
-        let is_variadic = matches!(
-            func_ty.kind,
-            TypeKind::Function {
-                is_variadic: true,
-                ..
-            }
-        );
+        let is_variadic = is_variadic_type(&func_ty);
 
         let result = self.tmp_var(node.ty.clone());
         let func = if is_direct {
@@ -2270,6 +2278,46 @@ impl TacGenerator {
                 value: Some(lhs),
             } => {
                 result = self.expr_and_convert(arena, *lhs);
+            }
+
+            AstKind::VaOp { op, list, src } => {
+                let list = self.expr_and_convert(arena, *list);
+                match op {
+                    VaOp::Start => {
+                        let op = self.alloc(Tac::Op(Op::VaStart { list }));
+                        self.emit(op);
+                    }
+                    VaOp::Copy => {
+                        let src = self.expr_and_convert(arena, src.unwrap());
+                        let ty = as_base_type(&abi().va_list_type());
+                        let copy = self.tmp_var(ty.clone());
+                        let load = self.alloc(Tac::Op(Op::Load {
+                            ty: ty.clone(),
+                            src,
+                            dst: copy,
+                        }));
+                        self.emit(load);
+                        let store = self.alloc(Tac::Op(Op::Store {
+                            ty,
+                            src: copy,
+                            dst: list,
+                        }));
+                        self.emit(store);
+                    }
+                    VaOp::End => {}
+                }
+                result = self.tmp_var(ty);
+            }
+
+            AstKind::VaArg { list, .. } => {
+                let list = self.expr_and_convert(arena, *list);
+                result = self.tmp_var(ty.clone());
+                let op = self.alloc(Tac::Op(Op::VaArg {
+                    ty,
+                    list,
+                    dst: result,
+                }));
+                self.emit(op);
             }
 
             AstKind::SizeOf { size, .. } => {

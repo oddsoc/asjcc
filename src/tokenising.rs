@@ -96,6 +96,7 @@ fn keyword_map(ident: &str) -> Tag {
         "_Bool" => _Bool,
         "_Complex" => _Complex,
         "_Imaginary" => _Imaginary,
+        "__builtin_va_list" => VaList,
         _ => Identifier,
     }
 }
@@ -121,7 +122,7 @@ fn combine_char(value: u32, ch: u32, count: u32) -> u32 {
 #[inline(never)]
 fn keyword_map_ucn(source: &str) -> Tag {
     use TokenTag::*;
-    let mut buf = [0u8; 12];
+    let mut buf = [0u8; 17];
     let mut len = 0;
     let mut chars = source.bytes();
 
@@ -222,6 +223,7 @@ fn keyword_map_ucn(source: &str) -> Tag {
         b"_Bool" => _Bool,
         b"_Complex" => _Complex,
         b"_Imaginary" => _Imaginary,
+        b"__builtin_va_list" => VaList,
         _ => UcnIdentifier,
     }
 }

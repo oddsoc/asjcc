@@ -332,7 +332,9 @@ fn fold(tac: &TacArena, op: &Op) -> Folded {
         | Op::Return(..)
         | Op::GetAddr { .. }
         | Op::Load { .. }
-        | Op::Store { .. } => None,
+        | Op::Store { .. }
+        | Op::VaStart { .. }
+        | Op::VaArg { .. } => None,
     };
 
     value.map_or(Folded::No, Folded::Value)

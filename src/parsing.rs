@@ -23,6 +23,7 @@
 
 use std::cell::Cell;
 
+use crate::abi::abi;
 use crate::ast::*;
 use crate::errors::{
     Error,
@@ -1154,6 +1155,16 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                     }
                     return Ok(self.alloc(AstKind::Void));
                 }
+                "__builtin_va_list" => {
+                    if type_specs.len() > 1 {
+                        return Err(error(Parsing(
+                            ParsingError::InvalidTypeSpecifier,
+                        )));
+                    }
+                    let node = self.alloc(AstKind::VaList);
+                    self.arena[node].ty = abi().va_list_type();
+                    return Ok(node);
+                }
                 _ => unreachable!("unexpected token tag"),
             }
         }
@@ -2196,6 +2207,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 | Tag::Long
                 | Tag::Float
                 | Tag::Double
+                | Tag::VaList
                 | Tag::Void
                 | Tag::Struct
                 | Tag::Union
@@ -2244,6 +2256,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             Ok("float".to_string())
         } else if accept!(self, Tag::Double) {
             Ok("double".to_string())
+        } else if accept!(self, Tag::VaList) {
+            Ok("__builtin_va_list".to_string())
         } else if accept!(self, Tag::Void) {
             Ok("void".to_string())
         } else {
@@ -3024,6 +3038,11 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             inner_expr
         } else if accept!(self, Tag::Identifier) {
             let name = *self.state.tokens[0].as_ref().unwrap();
+
+            if let Some(expr) = self.va_builtin(name.as_str(self.buf))? {
+                return self.postfix(expr);
+            }
+
             let Some(sym) =
                 self.symtab.get_sym(self.state.scope, name.as_str(self.buf))
             else {
@@ -3065,6 +3084,46 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         }
 
         Ok(expr)
+    }
+
+    // The functions behind the macros in stdarg.h, if this is one of them.
+    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
+    fn va_builtin(&mut self, name: &str) -> Result<Option<AstId>, Error> {
+        let op = match name {
+            "__builtin_va_start" | "__builtin_c23_va_start" => {
+                Some(VaOp::Start)
+            }
+            "__builtin_va_copy" => Some(VaOp::Copy),
+            "__builtin_va_end" => Some(VaOp::End),
+            "__builtin_va_arg" => None,
+            _ => return Ok(None),
+        };
+
+        expect!(self, Tag::LeftParen);
+        let list = self.assignment_expr()?;
+
+        let kind = match op {
+            Some(op) => {
+                let mut src = None;
+                if op == VaOp::Copy {
+                    expect!(self, Tag::Comma);
+                    src = Some(self.assignment_expr()?);
+                } else if op == VaOp::Start && accept!(self, Tag::Comma) {
+                    // This names the last parameter, which isn't needed.
+                    self.assignment_expr()?;
+                }
+                AstKind::VaOp { op, list, src }
+            }
+            None => {
+                expect!(self, Tag::Comma);
+                let type_spec = self.type_name()?;
+                AstKind::VaArg { list, type_spec }
+            }
+        };
+
+        expect!(self, Tag::RightParen);
+
+        Ok(Some(self.alloc(kind)))
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]

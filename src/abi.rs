@@ -21,6 +21,7 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
+use crate::types::TypeRef;
 use std::sync::OnceLock;
 
 pub trait Abi: Send + Sync {
@@ -47,6 +48,7 @@ pub trait Abi: Send + Sync {
     fn function_size(&self) -> usize;
     fn function_alignment(&self) -> usize;
     fn stack_alignment(&self) -> usize;
+    fn va_list_type(&self) -> TypeRef;
 }
 
 static ABI: OnceLock<&'static dyn Abi> = OnceLock::new();

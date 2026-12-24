@@ -158,7 +158,13 @@ impl Copies {
             return;
         }
 
-        if matches!(op, Op::Call { .. } | Op::Store { .. }) {
+        if matches!(
+            op,
+            Op::Call { .. }
+                | Op::Store { .. }
+                | Op::VaStart { .. }
+                | Op::VaArg { .. }
+        ) {
             reaching.subtract(&self.aliased);
         }
 
