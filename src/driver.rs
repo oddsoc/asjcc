@@ -50,6 +50,7 @@ pub struct Config {
     pub output_asm: bool,
     pub output_dir: Option<PathBuf>,
     pub link_to: Vec<String>,
+    pub preprocessor_args: Vec<String>,
     pub optimise: Optimisations,
 }
 
@@ -72,6 +73,9 @@ fn usage(program: &str) {
     eprintln!("                     Remove writes which are never read");
     eprintln!("  -o <output>        Write output to <output>");
     eprintln!("  -l <library>       Link against <library>");
+    eprintln!("  -D <name>[=value]  Define a macro");
+    eprintln!("  -U <name>          Undefine a macro");
+    eprintln!("  -I <dir>           Search <dir> for headers");
     eprintln!("  --help             Show this help message and exit");
 }
 
@@ -139,6 +143,12 @@ pub fn parse_args(args: &[String]) -> (Vec<Translation>, Config) {
                 let lib = parse_option_arg(args, &mut i, "-l");
                 config.link_to.push(lib.to_string());
             }
+            _ if ["-D", "-U", "-I"].iter().any(|o| arg.starts_with(o)) => {
+                let option = &arg[..2];
+                let value = parse_option_arg(args, &mut i, option);
+                config.preprocessor_args.push(option.to_string());
+                config.preprocessor_args.push(value.to_string());
+            }
             _ if arg.starts_with('-') => {
                 eprintln!("unknown option: {}", arg);
                 std::process::exit(1);
@@ -201,11 +211,11 @@ fn create_temp_dir() -> PathBuf {
     }
 }
 
-fn load_source(c_file: &PathBuf) -> String {
+fn load_source(c_file: &PathBuf, config: &Config) -> String {
     let mut bytes = fs::read(c_file).unwrap();
 
-    if has_directives(&bytes) {
-        bytes = preprocess_cc(c_file);
+    if has_directives(&bytes) || !config.preprocessor_args.is_empty() {
+        bytes = preprocess_cc(c_file, config);
     }
 
     preprocess(bytes).unwrap()
@@ -258,9 +268,9 @@ fn verify(stage: &mut AstStage, filename: &str) {
     }
 }
 
-fn tokenise(translations: &[Translation], _config: &Config) {
+fn tokenise(translations: &[Translation], config: &Config) {
     for translation in translations {
-        let text = load_source(&translation.c_file);
+        let text = load_source(&translation.c_file, config);
         let mut tokeniser = Tokeniser::new(&text);
         let mut nr_tokens: usize = 0;
         for tok in &mut tokeniser {
@@ -279,7 +289,7 @@ fn tokenise(translations: &[Translation], _config: &Config) {
 fn parse(translations: &[Translation], config: &Config) {
     let validate = config.validate;
     for translation in translations {
-        let text = load_source(&translation.c_file);
+        let text = load_source(&translation.c_file, config);
         if let Some(mut stage) = parse_source(&text, &translation.c_file)
             && validate
         {
@@ -297,7 +307,7 @@ fn codegen(translations: &[Translation], config: &Config) {
     let mut mirs = Vec::new();
 
     for translation in translations {
-        let text = load_source(&translation.c_file);
+        let text = load_source(&translation.c_file, config);
         let Some(mut stage) = parse_source(&text, &translation.c_file) else {
             continue;
         };
@@ -362,9 +372,10 @@ fn codegen(translations: &[Translation], config: &Config) {
     }
 }
 
-fn preprocess_cc(c_file: &PathBuf) -> Vec<u8> {
+fn preprocess_cc(c_file: &PathBuf, config: &Config) -> Vec<u8> {
     let output = Command::new("cc")
         .args(["-E", "-std=c17"])
+        .args(&config.preprocessor_args)
         .arg(c_file)
         .stderr(Stdio::inherit())
         .output()

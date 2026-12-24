@@ -48,6 +48,10 @@ run_tests() {
             || echo "FAILED: tests/$name.c ($?)"
     done
 
+    $cc -DONE -D VALUE=42 -DGONE -UGONE -Itests/include -o target/options \
+        tests/options.c && target/options \
+        || echo "FAILED: tests/options.c ($?)"
+
     # A failed link must be reported.
     $cc -o target/undefined_symbol tests/undefined_symbol.c 2>/dev/null \
         && echo "FAILED: tests/undefined_symbol.c linked"
