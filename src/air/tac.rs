@@ -497,7 +497,7 @@ impl TacGenerator {
 
         self.alloc(Tac::Operand(Operand::Sym(
             array_type(&char_type(), bytes.len() + 1),
-            format!(".L{idx}"),
+            format!(".LS{idx}"),
         )))
     }
 
@@ -3240,7 +3240,7 @@ impl TacGenerator {
                 )));
                 self.alloc(Tac::Object(Object::Data(
                     ty,
-                    format!(".L{idx}"),
+                    format!(".LS{idx}"),
                     false,
                     true,
                     list,
