@@ -426,8 +426,26 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
     fn array(&mut self, type_spec: AstId) -> Result<AstId, Error> {
         let mut dimensions = Vec::new();
+        let mut qualifiers = 0;
 
         while accept!(self, Tag::LeftBracket) {
+            // A parameter is really a pointer, which these are about.
+            if self.state.fn_param && dimensions.is_empty() {
+                let mut is_static = false;
+                while self.is_type_qualifier() || peek!(self, Tag::Static) {
+                    if accept!(self, Tag::Static) {
+                        is_static = true;
+                    } else {
+                        qualifiers |= self.type_qualifier()?;
+                    }
+                }
+                if is_static && peek!(self, Tag::RightBracket) {
+                    return Err(
+                        self.error_at_next(ParsingError::MalformedExpression)
+                    );
+                }
+            }
+
             let dimension = if accept!(self, Tag::RightBracket) {
                 None
             } else {
@@ -439,13 +457,20 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         }
 
         let mut elem_type_spec = type_spec;
-        for dim in dimensions.into_iter().rev() {
+        for (idx, dim) in dimensions.into_iter().enumerate().rev() {
             let len = if let Some(d) = dim {
                 eval_while_parsing(&mut self.arena, self.symtab, d)?;
                 Self::array_dimension(&self.arena, d)?
             } else {
                 0
             };
+
+            if idx == 0 && qualifiers != 0 {
+                let pointer = self.alloc(AstKind::Pointer {
+                    base_type_spec: elem_type_spec,
+                });
+                return self.qualified(pointer, qualifiers, false);
+            }
 
             elem_type_spec = self.alloc(AstKind::Array {
                 type_spec: elem_type_spec,
@@ -3397,22 +3422,19 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     }
 
     fn pull_token(&mut self) -> Result<(), Error> {
-        match self.state.tokeniser.iter().next() {
-            Some(res) => match res {
-                Ok(token) => {
-                    self.state.tokens[2] = Some(*token);
-                    Ok(())
-                }
-                Err(e) => {
-                    self.state.tokens[2] = None;
-                    Err(e)
-                }
-            },
-            None => {
-                self.state.tokens[2] = None;
-                Ok(())
+        self.state.tokens[2] = None;
+
+        while let Some(token) = self.state.tokeniser.iter().next() {
+            let token = *token?;
+
+            // This only stops gcc from warning about what comes after it.
+            if !matches!(token.tag, Tag::Extension) {
+                self.state.tokens[2] = Some(token);
+                break;
             }
         }
+
+        Ok(())
     }
 
     fn advance(&mut self) -> Result<(), Error> {
