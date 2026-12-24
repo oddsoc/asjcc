@@ -74,6 +74,8 @@ pub enum TypeKind {
     Array(usize),
     Function {
         param_tys: Vec<TypeRef>,
+        // Whether it can be called with more arguments than these.
+        is_variadic: bool,
         return_ty: TypeRef,
     },
     Struct(StructRef),
@@ -480,13 +482,15 @@ fn composite_type(ty0: &TypeRef, ty1: &TypeRef) -> Option<TypeRef> {
         (
             TypeKind::Function {
                 param_tys: params0,
+                is_variadic: variadic0,
                 return_ty: return0,
             },
             TypeKind::Function {
                 param_tys: params1,
+                is_variadic: variadic1,
                 return_ty: return1,
             },
-        ) if params0.len() == params1.len() => {
+        ) if params0.len() == params1.len() && variadic0 == variadic1 => {
             let param_tys = params0
                 .iter()
                 .zip(params1)
@@ -496,6 +500,7 @@ fn composite_type(ty0: &TypeRef, ty1: &TypeRef) -> Option<TypeRef> {
             Rc::new(Type {
                 kind: TypeKind::Function {
                     param_tys,
+                    is_variadic: *variadic0,
                     return_ty,
                 },
                 ..Type::clone(ty0)
@@ -621,6 +626,23 @@ pub fn is_arithmetic_type(ty: &TypeRef) -> bool {
 
 fn int_type_rank(ty: &TypeRef) -> usize {
     ty.size - if is_signed(ty) { 1 } else { 0 }
+}
+
+// Converts an argument which has no parameter to give it a type.
+fn promote_argument(arena: &mut AstArena, id: AstId) -> Result<AstId, Error> {
+    let ty = type_of(arena, id);
+    expect_complete_struct(arena, id, &ty)?;
+
+    if is_void_type(&ty) {
+        Err(arena.node_error(
+            id,
+            TypeChecking(TypeCheckingError::CannotConvertTypeForAssign),
+        ))
+    } else if is_float_type(&ty) {
+        Ok(cast_to(arena, id, &double_type()))
+    } else {
+        Ok(cast_to(arena, id, &promoted_type(&ty)))
+    }
 }
 
 fn convert_by_assignment(
@@ -906,6 +928,7 @@ impl TypeAnnotator {
                 name,
                 sym,
                 params,
+                is_variadic,
                 block,
                 type_spec: rty_spec,
                 ..
@@ -927,7 +950,7 @@ impl TypeAnnotator {
                 let has_void =
                     param_tys.iter().any(|p| matches!(p.kind, TypeKind::Void));
 
-                if has_void && param_tys.len() > 1 {
+                if has_void && (param_tys.len() > 1 || *is_variadic) {
                     return Err(arena.node_error(
                         id,
                         TypeChecking(TypeCheckingError::SurplusVoidParam),
@@ -956,6 +979,7 @@ impl TypeAnnotator {
                 let ty = Rc::new(Type {
                     kind: TypeKind::Function {
                         param_tys,
+                        is_variadic: *is_variadic,
                         return_ty: return_ty.clone(),
                     },
                     basetype: None,
@@ -1984,12 +2008,13 @@ impl TypeAnnotator {
 
                 if let TypeKind::Function {
                     param_tys,
+                    is_variadic,
                     return_ty,
                 } = &call_ty.kind
                 {
                     expect_complete_struct(arena, id, return_ty)?;
 
-                    if args.len() > param_tys.len() {
+                    if args.len() > param_tys.len() && !is_variadic {
                         return Err(arena.node_error(
                             id,
                             TypeChecking(TypeCheckingError::TooManyArguments),
@@ -2006,6 +2031,12 @@ impl TypeAnnotator {
 
                             let new_arg =
                                 convert_by_assignment(arena, *arg, param_ty)?;
+                            arena[*arg] = arena[new_arg].clone();
+                        }
+                        for arg in args.iter().skip(param_tys.len()) {
+                            self.annotate_and_convert(arena, symtab, *arg)?;
+
+                            let new_arg = promote_argument(arena, *arg)?;
                             arena[*arg] = arena[new_arg].clone();
                         }
                         node_ty = return_ty.clone();

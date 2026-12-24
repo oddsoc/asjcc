@@ -40,6 +40,7 @@ pub enum Op {
         ty: TypeRef,
         func: TacId,
         args: Vec<TacId>,
+        is_variadic: bool,
         dst: Option<TacId>,
     },
     FpToInt {
@@ -1492,8 +1493,23 @@ impl TacGenerator {
             arg_vals.push(self.expr_and_convert(arena, arg));
         }
 
+        let func_ty = type_of(arena, lhs);
+        let is_direct = is_function_type(&func_ty);
+        let func_ty = if is_direct {
+            func_ty
+        } else {
+            as_base_type(&func_ty)
+        };
+        let is_variadic = matches!(
+            func_ty.kind,
+            TypeKind::Function {
+                is_variadic: true,
+                ..
+            }
+        );
+
         let result = self.tmp_var(node.ty.clone());
-        let func = if is_function_type(&type_of(arena, lhs)) {
+        let func = if is_direct {
             let loc = self.expr(arena, lhs);
             match &self.arena[loc.0] {
                 Tac::Operand(
@@ -1510,6 +1526,7 @@ impl TacGenerator {
             ty: node.ty.clone(),
             func,
             args: arg_vals,
+            is_variadic,
             dst: (!is_void_type(&node.ty)).then_some(result),
         }));
         self.emit(call);
@@ -2740,7 +2757,7 @@ impl TacGenerator {
                 sym,
                 params,
                 block,
-                type_spec: _,
+                ..
             } => {
                 if let Some(ident) = name {
                     self.function(arena, node, ident, *sym, params, block)

@@ -1542,9 +1542,11 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         }
     }
 
+    // The parameters, and whether they're followed by an ellipsis.
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-    fn parameter_list(&mut self) -> Result<Vec<AstId>, Error> {
+    fn parameter_list(&mut self) -> Result<(Vec<AstId>, bool), Error> {
         let mut params: Vec<AstId> = vec![];
+        let mut is_variadic = false;
         expect!(self, Tag::LeftParen);
 
         let fn_param = self.state.fn_param;
@@ -1560,8 +1562,14 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
                     if accept!(self, Tag::RightParen) {
                         break;
-                    } else {
-                        expect!(self, Tag::Comma);
+                    }
+
+                    expect!(self, Tag::Comma);
+
+                    if accept!(self, Tag::Ellipsis) {
+                        is_variadic = true;
+                        expect!(self, Tag::RightParen);
+                        break;
                     }
                 }
             }
@@ -1569,6 +1577,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
         // The void can also come from a typedef.
         if let [param] = params[..]
+            && !is_variadic
             && matches!(self.arena[param].kind, AstKind::Void)
         {
             params.clear();
@@ -1576,7 +1585,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
         self.state.fn_param = fn_param;
 
-        Ok(params)
+        Ok((params, is_variadic))
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
@@ -1603,7 +1612,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         // The parameters are also in scope in the body, which goes back to this
         // scope using that of the function's node.
         self.open_scope(ScopeKind::Function);
-        let params = self.parameter_list()?;
+        let (params, is_variadic) = self.parameter_list()?;
         let mut sym: Option<SymId> = None;
         let is_typedef = storage_class == Some(StorageClass::Typedef);
         let is_param = self.state.fn_param;
@@ -1632,6 +1641,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             name: name.filter(|_| !is_typedef && !is_param),
             sym,
             params,
+            is_variadic,
             block: None,
             type_spec,
         });

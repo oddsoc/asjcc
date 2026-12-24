@@ -1159,6 +1159,7 @@ impl MirGenerator {
         ty: &TypeRef,
         func: TacId,
         args: &[TacId],
+        is_variadic: bool,
         dst: Option<TacId>,
     ) {
         let returns_in_memory =
@@ -1205,6 +1206,15 @@ impl MirGenerator {
 
         for arg in locs.stack.iter().rev() {
             self.push_arg(*arg);
+        }
+
+        // These are also told how many vector registers are used.
+        if is_variadic {
+            let nr_fp = used.iter().filter(|reg| reg.is_xmm()).count();
+            let nr_fp = self.imm(nr_fp as u64, 4);
+            let eax = self.reg(Register::Rax, 4);
+            self.mov(nr_fp, eax);
+            used.push(Register::Rax);
         }
 
         self.emit_op(Op::Call(callee, used));
@@ -1385,8 +1395,9 @@ impl MirGenerator {
                 ty,
                 func,
                 args,
+                is_variadic,
                 dst,
-            } => self.call(ty, *func, args, *dst),
+            } => self.call(ty, *func, args, *is_variadic, *dst),
             tac::Op::Return(ty, value) => self.return_stmt(ty, *value),
         }
     }

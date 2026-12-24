@@ -92,6 +92,7 @@ pub enum AstKind {
         name: Option<Token>,
         sym: Option<SymId>,
         params: Vec<AstId>,
+        is_variadic: bool,
         block: Option<AstId>,
         type_spec: AstId,
     },

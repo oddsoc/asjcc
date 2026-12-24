@@ -1283,6 +1283,11 @@ impl<'buf> Tokeniser<'buf> {
                     b'.' => {
                         if self.take_and_peek().is_ascii_digit() {
                             self.const_double()?;
+                        } else if self.buf[self.tok.loc.end..].starts_with("..")
+                        {
+                            self.take_byte();
+                            self.take_byte();
+                            self.tok.tag = Tag::Ellipsis;
                         } else {
                             self.tok.tag = Tag::Dot;
                         }

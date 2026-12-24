@@ -43,7 +43,7 @@ run_tests() {
     $cc --validate tests/array_decls.c
 
     # Each of these returns the number of the failed check.
-    for name in int_literals unary_plus comma for_decls const_exprs enums declarators typedefs qualifiers function_pointers address_consts redeclarations shorts floats; do
+    for name in int_literals unary_plus comma for_decls const_exprs enums declarators typedefs qualifiers function_pointers address_consts redeclarations shorts floats variadic_calls; do
         $cc -o target/$name tests/$name.c && target/$name \
             || echo "FAILED: tests/$name.c ($?)"
     done
