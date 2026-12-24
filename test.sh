@@ -42,9 +42,11 @@ run_tests() {
     # do so make sure that the compiler can validate these sloppy array declarations.
     $cc --validate tests/array_decls.c
 
-    # Check the types given to integer constants.
-    $cc -o target/int_literals tests/int_literals.c && target/int_literals \
-        || echo "FAILED: tests/int_literals.c ($?)"
+    # Each of these returns the number of the failed check.
+    for name in int_literals unary_plus; do
+        $cc -o target/$name tests/$name.c && target/$name \
+            || echo "FAILED: tests/$name.c ($?)"
+    done
 
     # A failed link must be reported.
     $cc -o target/undefined_symbol tests/undefined_symbol.c 2>/dev/null \

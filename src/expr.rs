@@ -599,6 +599,14 @@ fn fold_node(arena: &mut AstArena, id: AstId) -> AstId {
             ),
             _ => id,
         },
+        AstKind::Plus { expr: inner } => match &arena[*inner].kind {
+            AstKind::ConstInt(_)
+            | AstKind::ConstLong(_)
+            | AstKind::ConstUnsignedInt(_)
+            | AstKind::ConstUnsignedLong(_)
+            | AstKind::ConstDouble(_) => *inner,
+            _ => id,
+        },
         AstKind::Complement { expr: inner } => match &arena[*inner].kind {
             AstKind::ConstInt(n) => as_const_int(arena, !(*n), scope),
             AstKind::ConstLong(n) => as_const_long(arena, !(*n), scope),
@@ -1015,6 +1023,14 @@ impl AstVisitor for Folder {
     }
 
     fn visit_negate(
+        &mut self,
+        s: &mut AstStage<'_>,
+        id: AstId,
+    ) -> Result<(), Error> {
+        self.fold(s, id)
+    }
+
+    fn visit_plus(
         &mut self,
         s: &mut AstStage<'_>,
         id: AstId,

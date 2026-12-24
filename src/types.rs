@@ -1530,7 +1530,7 @@ impl TypeAnnotator {
                 node_ty = ty;
             }
 
-            AstKind::Negate { expr: inner } => {
+            AstKind::Negate { expr: inner } | AstKind::Plus { expr: inner } => {
                 let (new_inner, inner_ty) =
                     self.annotate_and_convert(arena, symtab, *inner)?;
 

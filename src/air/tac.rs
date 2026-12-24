@@ -2020,6 +2020,9 @@ impl TacGenerator {
             AstKind::Negate { expr: lhs } => {
                 result = self.negate(arena, node, *lhs);
             }
+            AstKind::Plus { expr: lhs } => {
+                result = self.expr_and_convert(arena, *lhs);
+            }
             AstKind::Not { expr: lhs } => {
                 result = self.not(arena, node, *lhs);
             }

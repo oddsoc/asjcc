@@ -2498,6 +2498,9 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         } else if accept!(self, Tag::Minus) {
             let subexpr = self.factor()?;
             return Ok(self.alloc(AstKind::Negate { expr: subexpr }));
+        } else if accept!(self, Tag::Plus) {
+            let subexpr = self.factor()?;
+            return Ok(self.alloc(AstKind::Plus { expr: subexpr }));
         } else if accept!(self, Tag::Bang) {
             let subexpr = self.factor()?;
             return Ok(self.alloc(AstKind::Not { expr: subexpr }));

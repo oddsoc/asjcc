@@ -178,6 +178,9 @@ pub enum AstKind {
     Negate {
         expr: AstId,
     },
+    Plus {
+        expr: AstId,
+    },
     Not {
         expr: AstId,
     },
@@ -414,6 +417,7 @@ impl<'src> AstArena<'src> {
             AstKind::Cast { expr, .. } => self.key_token(*expr),
             AstKind::Complement { expr } => self.key_token(*expr),
             AstKind::Negate { expr } => self.key_token(*expr),
+            AstKind::Plus { expr } => self.key_token(*expr),
             AstKind::Not { expr } => self.key_token(*expr),
             AstKind::SizeOf { operand, .. } => self.key_token(*operand),
             AstKind::AddrOf { expr } => self.key_token(*expr),

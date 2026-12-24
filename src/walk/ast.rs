@@ -166,6 +166,7 @@ impl Tree for AstStage<'_> {
             },
             AstKind::Complement { expr }
             | AstKind::Negate { expr }
+            | AstKind::Plus { expr }
             | AstKind::Not { expr }
             | AstKind::PreIncr { expr }
             | AstKind::PreDecr { expr }
@@ -283,6 +284,7 @@ pub trait AstVisitor {
             AstKind::Ternary { .. } => self.visit_ternary(stage, id),
             AstKind::Complement { .. } => self.visit_complement(stage, id),
             AstKind::Negate { .. } => self.visit_negate(stage, id),
+            AstKind::Plus { .. } => self.visit_plus(stage, id),
             AstKind::Not { .. } => self.visit_not(stage, id),
             AstKind::PreIncr { .. } => self.visit_pre_incr(stage, id),
             AstKind::PreDecr { .. } => self.visit_pre_decr(stage, id),
@@ -625,6 +627,14 @@ pub trait AstVisitor {
     }
 
     fn visit_negate(
+        &mut self,
+        _stage: &mut AstStage<'_>,
+        _id: AstId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn visit_plus(
         &mut self,
         _stage: &mut AstStage<'_>,
         _id: AstId,
