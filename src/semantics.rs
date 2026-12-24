@@ -182,7 +182,7 @@ impl AstVisitor for Analyser {
             && let Some(init) = init
             && let Some(sym) = resolve(&stage.symtab, &stage.arena, &id)
             && has_static_storage_duration(&stage.symtab, sym)
-            && !is_const_expr(&stage.arena, *init)
+            && !is_const_expr(&stage.arena, &stage.symtab, *init)
         {
             return Err(stage
                 .arena

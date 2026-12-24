@@ -326,7 +326,7 @@ pub enum Object {
         size: usize,
         value: Vec<u8>,
     },
-    InitSym(String),
+    InitSym(String, i64),
 }
 
 #[derive(Debug, PartialEq, Clone)]
@@ -1467,9 +1467,14 @@ impl MirGenerator {
                         value: value.clone(),
                     })))
                 }
-                Tac::Operand(tac::Operand::Sym(_, name)) => {
-                    let name = name.clone();
-                    Some(self.alloc(Mir::Object(Object::InitSym(name))))
+                Tac::Operand(tac::Operand::SubObject { base, off }) => {
+                    let Tac::Operand(tac::Operand::Sym(_, name)) =
+                        &self.tac_arena[*base]
+                    else {
+                        unreachable!()
+                    };
+                    let init = Object::InitSym(name.clone(), *off as i64);
+                    Some(self.alloc(Mir::Object(init)))
                 }
                 _ => None,
             }

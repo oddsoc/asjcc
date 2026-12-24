@@ -22,9 +22,11 @@
  */
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use crate::air::AirGenerator;
 use crate::ast::*;
+use crate::expr::{AddressBase, const_address};
 use crate::symtab::*;
 use crate::tokenising::Token;
 use crate::types::*;
@@ -392,7 +394,7 @@ pub struct TacGenerator {
     str_consts: HashMap<Vec<u8>, usize>,
     pub arena: Vec<Tac>,
     tac_code: Vec<TacId>,
-    symtab: Option<SymTab>,
+    symtab: Option<Rc<SymTab>>,
 }
 
 impl AirGenerator for TacGenerator {
@@ -411,7 +413,7 @@ impl AirGenerator for TacGenerator {
     }
 
     fn lower(&mut self, stage: AstStage) -> Self::Air {
-        self.symtab = Some(stage.symtab);
+        self.symtab = Some(Rc::new(stage.symtab));
         let mut scope: Option<ScopeId> = None;
         self.tac_code.clear();
         for &node_id in &stage.root {
@@ -419,7 +421,7 @@ impl AirGenerator for TacGenerator {
             self.stmt_or_decl(&stage.arena, node_id);
         }
         if let Some(s) = scope {
-            let symtab = self.symtab.take().unwrap();
+            let symtab = self.symtab.clone().unwrap();
             let top_scope = symtab.upto_top(s);
             let tac_vec = self.symbols(&stage.arena, &symtab, top_scope);
             self.tac_code.extend(tac_vec);
@@ -2916,6 +2918,23 @@ impl TacGenerator {
         Some(self.alloc(Tac::Object(Object::StaticInit(ty, zero))))
     }
 
+    fn address_base(
+        &mut self,
+        arena: &AstArena,
+        base: AddressBase,
+    ) -> Option<TacId> {
+        let id = match base {
+            AddressBase::Name(id) | AddressBase::String(id) => id,
+            AddressBase::None => return None,
+        };
+        let loc = self.expr(arena, id);
+
+        match &self.arena[loc.0] {
+            Tac::Operand(Operand::PlainOperand(sym)) => Some(*sym),
+            _ => Some(loc),
+        }
+    }
+
     fn static_init(
         &mut self,
         arena: &AstArena,
@@ -2957,8 +2976,34 @@ impl TacGenerator {
             } => {
                 return self.static_init(arena, ty, *expr);
             }
-            AstKind::Cast { expr, .. } => {
-                return self.static_init(arena, ty, *expr);
+            AstKind::Cast { .. }
+            | AstKind::AddrOf { .. }
+            | AstKind::Add { .. }
+            | AstKind::Subtract { .. } => {
+                let Some(address) = const_address(arena, self.scopes(), init)
+                else {
+                    let AstKind::Cast { expr, .. } = &arena[init].kind else {
+                        unreachable!()
+                    };
+                    return self.static_init(arena, ty, *expr);
+                };
+
+                if let Some(base) = self.address_base(arena, address.base) {
+                    let operand =
+                        self.alloc(Tac::Operand(Operand::SubObject {
+                            base,
+                            off: address.offset as usize,
+                        }));
+                    init_list.push(self.alloc(Tac::Object(
+                        Object::StaticInit(ty.clone(), operand),
+                    )));
+                    return self.alloc(Tac::Object(Object::StaticInitList(
+                        init_list,
+                        alignment_of(ty),
+                    )));
+                }
+
+                value = address.offset as u64;
             }
             AstKind::ConstString(bytes) => {
                 let string =
@@ -2967,22 +3012,6 @@ impl TacGenerator {
                     ty.clone(),
                     string,
                 ))));
-                return self.alloc(Tac::Object(Object::StaticInitList(
-                    init_list,
-                    alignment_of(ty),
-                )));
-            }
-            AstKind::AddrOf { expr } => {
-                let AstKind::ConstString(bytes) = &arena[*expr].kind else {
-                    unreachable!()
-                };
-                let sym = self.const_string(bytes);
-                init_list.push(
-                    self.alloc(Tac::Object(Object::StaticInit(
-                        ty.clone(),
-                        sym,
-                    ))),
-                );
                 return self.alloc(Tac::Object(Object::StaticInitList(
                     init_list,
                     alignment_of(ty),

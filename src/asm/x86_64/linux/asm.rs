@@ -446,8 +446,12 @@ fn fmt_init_value(
             }
             *size
         }
-        Mir::Object(Object::InitSym(name)) => {
-            writeln!(f, "\t.quad {}", name).unwrap();
+        Mir::Object(Object::InitSym(name, off)) => {
+            if *off == 0 {
+                writeln!(f, "\t.quad {}", name).unwrap();
+            } else {
+                writeln!(f, "\t.quad {}{:+}", name, off).unwrap();
+            }
             8
         }
         _ => unreachable!(),

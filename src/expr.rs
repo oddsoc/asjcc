@@ -37,7 +37,11 @@ enum Value {
 
 impl Value {
     fn of(arena: &AstArena, id: AstId) -> Option<Value> {
-        match arena[id].kind {
+        Self::from_kind(&arena[id].kind)
+    }
+
+    fn from_kind(kind: &AstKind) -> Option<Value> {
+        match *kind {
             AstKind::ConstChar(n) => Some(Value::Signed(n as i64)),
             AstKind::ConstUnsignedChar(n) => Some(Value::Unsigned(n as u64)),
             AstKind::ConstInt(n) => Some(Value::Signed(n as i64)),
@@ -410,11 +414,138 @@ pub fn is_const_string_expr(arena: &AstArena, id: AstId) -> bool {
     }
 }
 
-pub fn is_const_expr(arena: &AstArena, id: AstId) -> bool {
+// What the address of something with static storage is relative to.
+#[derive(Clone, Copy)]
+pub enum AddressBase {
+    // The identifier of a variable or function.
+    Name(AstId),
+    String(AstId),
+    // There isn't one, so the offset is the whole address.
+    None,
+}
+
+#[derive(Clone, Copy)]
+pub struct Address {
+    pub base: AddressBase,
+    pub offset: i64,
+}
+
+impl Address {
+    fn add(self, count: i64, size: usize) -> Address {
+        Address {
+            base: self.base,
+            offset: self.offset.wrapping_add(count.wrapping_mul(size as i64)),
+        }
+    }
+}
+
+fn const_offset(arena: &AstArena, id: AstId) -> Option<i64> {
+    Some(Value::of(arena, id)?.bits()? as i64)
+}
+
+// The value of an expression which is an address, or an integer made from one,
+// if it's known before the program is run.
+pub fn const_address(
+    arena: &AstArena,
+    symtab: &SymTab,
+    id: AstId,
+) -> Option<Address> {
+    let ty = &arena[id].ty;
+
+    match &arena[id].kind {
+        AstKind::Initialiser {
+            value: Some(expr), ..
+        } => const_address(arena, symtab, *expr),
+        AstKind::AddrOf { expr } => object_address(arena, symtab, *expr),
+        AstKind::Cast { expr, .. } => {
+            let address = const_address(arena, symtab, *expr)?;
+
+            if is_pointer_type(ty) || (is_int_type(ty) && size_of(ty) == 8) {
+                return Some(address);
+            }
+
+            // Only a number can be made smaller.
+            let AddressBase::None = address.base else {
+                return None;
+            };
+            let kind = Value::Signed(address.offset).convert_to(ty)?;
+            let offset = Value::from_kind(&kind)?.bits()? as i64;
+            Some(Address { offset, ..address })
+        }
+        AstKind::Add { left, right } => {
+            if let Some(count) = const_offset(arena, *right) {
+                let address = const_address(arena, symtab, *left)?;
+                Some(address.add(count, step_size(ty)))
+            } else {
+                let count = const_offset(arena, *left)?;
+                let address = const_address(arena, symtab, *right)?;
+                Some(address.add(count, step_size(ty)))
+            }
+        }
+        AstKind::Subtract { left, right } => {
+            let count = const_offset(arena, *right)?;
+            let address = const_address(arena, symtab, *left)?;
+            Some(address.add(count.wrapping_neg(), step_size(ty)))
+        }
+        _ => Some(Address {
+            base: AddressBase::None,
+            offset: const_offset(arena, id)?,
+        }),
+    }
+}
+
+// How far adding one to a value of this type moves it.
+fn step_size(ty: &TypeRef) -> usize {
+    if is_pointer_type(ty) {
+        size_of(&as_base_type(ty))
+    } else {
+        1
+    }
+}
+
+fn object_address(
+    arena: &AstArena,
+    symtab: &SymTab,
+    id: AstId,
+) -> Option<Address> {
+    match &arena[id].kind {
+        AstKind::Identifier { .. } => {
+            let sym = resolve(symtab, arena, &id)?;
+            let is_static = symtab[sym].kind == SymKind::Function
+                || has_static_storage_duration(symtab, sym);
+
+            is_static.then_some(Address {
+                base: AddressBase::Name(id),
+                offset: 0,
+            })
+        }
+        AstKind::ConstString(_) => Some(Address {
+            base: AddressBase::String(id),
+            offset: 0,
+        }),
+        AstKind::Deref { expr } => const_address(arena, symtab, *expr),
+        AstKind::Subscript { left, right } => {
+            let index = const_offset(arena, *right)?;
+            let address = const_address(arena, symtab, *left)?;
+            Some(address.add(index, size_of(&arena[id].ty)))
+        }
+        AstKind::Member { expr, name } => {
+            let TypeKind::Struct(def) = &arena[*expr].ty.kind else {
+                return None;
+            };
+            let member = def.member(arena.token_str(name))?;
+            let address = object_address(arena, symtab, *expr)?;
+            Some(address.add(1, member.offset))
+        }
+        _ => None,
+    }
+}
+
+pub fn is_const_expr(arena: &AstArena, symtab: &SymTab, id: AstId) -> bool {
     match &arena[id].kind {
         AstKind::CompoundInitialiser(initialiser) => {
             for elem_initialiser in &initialiser.initialisers {
-                if !is_const_expr(arena, *elem_initialiser) {
+                if !is_const_expr(arena, symtab, *elem_initialiser) {
                     return false;
                 }
             }
@@ -426,6 +557,7 @@ pub fn is_const_expr(arena: &AstArena, id: AstId) -> bool {
                 || is_const_unsigned_int_expr(arena, id)
                 || is_const_double_expr(arena, id)
                 || is_const_string_expr(arena, id)
+                || const_address(arena, symtab, id).is_some()
         }
     }
 }
