@@ -2168,6 +2168,13 @@ impl TacGenerator {
             AstKind::Identifier { name, .. } => {
                 result = self.identifier(arena, node, expr_id, name);
             }
+            AstKind::Comma {
+                left: lhs,
+                right: rhs,
+            } => {
+                self.expr_and_convert(arena, *lhs);
+                result = self.expr_and_convert(arena, *rhs);
+            }
             AstKind::Call { expr: lhs, args } => {
                 result = self.call(arena, node, *lhs, args);
             }

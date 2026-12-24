@@ -1453,6 +1453,14 @@ impl TypeAnnotator {
                 node_ty = common_ty;
             }
 
+            AstKind::Comma { left, right } => {
+                self.annotate_and_convert(arena, symtab, *left)?;
+                let (_, rhs_ty) =
+                    self.annotate_and_convert(arena, symtab, *right)?;
+
+                node_ty = rhs_ty;
+            }
+
             AstKind::Not { expr: inner } => {
                 let (new_inner, inner_ty) =
                     self.annotate_and_convert(arena, symtab, *inner)?;

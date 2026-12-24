@@ -201,6 +201,7 @@ impl Tree for AstStage<'_> {
             | AstKind::GreaterOrEq { left, right }
             | AstKind::Assign { left, right }
             | AstKind::CompoundAssign { left, right }
+            | AstKind::Comma { left, right }
             | AstKind::Subscript { left, right } => match index {
                 0 => Some(*left),
                 1 => Some(*right),
@@ -312,6 +313,7 @@ pub trait AstVisitor {
             AstKind::CompoundAssign { .. } => {
                 self.visit_compound_assign(stage, id)
             }
+            AstKind::Comma { .. } => self.visit_comma(stage, id),
             AstKind::Call { .. } => self.visit_call(stage, id),
             AstKind::Subscript { .. } => self.visit_subscript(stage, id),
             AstKind::Member { .. } => self.visit_member(stage, id),
@@ -835,6 +837,14 @@ pub trait AstVisitor {
     }
 
     fn visit_compound_assign(
+        &mut self,
+        _stage: &mut AstStage<'_>,
+        _id: AstId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn visit_comma(
         &mut self,
         _stage: &mut AstStage<'_>,
         _id: AstId,

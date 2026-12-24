@@ -276,6 +276,10 @@ pub enum AstKind {
         left: AstId,
         right: AstId,
     },
+    Comma {
+        left: AstId,
+        right: AstId,
+    },
     Call {
         expr: AstId,
         args: Vec<AstId>,
@@ -394,6 +398,7 @@ impl<'src> AstArena<'src> {
             AstKind::Ternary { left, .. } => self.key_token(*left),
             AstKind::Assign { left, .. } => self.key_token(*left),
             AstKind::CompoundAssign { left, .. } => self.key_token(*left),
+            AstKind::Comma { left, .. } => self.key_token(*left),
             AstKind::LogicAnd { left, .. } => self.key_token(*left),
             AstKind::LogicOr { left, .. } => self.key_token(*left),
             AstKind::Equal { left, .. } => self.key_token(*left),

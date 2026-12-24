@@ -365,7 +365,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             let dimension = if accept!(self, Tag::RightBracket) {
                 None
             } else {
-                let dim = self.expr(0)?;
+                let dim = self.assignment_expr()?;
                 expect!(self, Tag::RightBracket);
                 Some(dim)
             };
@@ -682,6 +682,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             | AstKind::PreDecr { expr }
             | AstKind::PostIncr { expr }
             | AstKind::PostDecr { expr } => self.expr_type_spec(*expr),
+            AstKind::Comma { right, .. } => self.expr_type_spec(*right),
             AstKind::Cast { type_spec, .. } => *type_spec,
             _ => None,
         }
@@ -699,7 +700,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         let def = def.clone();
 
         let start = self.snapshot();
-        let expr = self.expr(0)?;
+        let expr = self.assignment_expr()?;
         self.restore_state(&start);
 
         Ok(self.expr_type_spec(expr).is_some_and(|type_spec| {
@@ -797,7 +798,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                         {
                             // A string which can't initialise this is left to
                             // the type checker to reject.
-                            let value = Some(self.expr(0)?);
+                            let value = Some(self.assignment_expr()?);
                             self.arena[initialiser].kind =
                                 AstKind::Initialiser {
                                     type_spec: ts,
@@ -1624,7 +1625,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         initialiser: AstId,
         _type_spec: AstId,
     ) -> Result<(), Error> {
-        let expr = self.expr(0)?;
+        let expr = self.assignment_expr()?;
 
         match &mut self.arena[initialiser].kind {
             AstKind::Initialiser {
@@ -1976,7 +1977,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
             Ok(self.alloc(AstKind::Label { name: label, stmt }))
         } else if accept!(self, Tag::Case) {
-            let expr = self.expr(0)?;
+            let expr = self.assignment_expr()?;
             expect!(self, Tag::Colon);
             let stmt = self.statement()?;
             let case_stmt = self.alloc(AstKind::Case { expr, stmt, idx: 0 });
@@ -2108,7 +2109,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
         if !accept!(self, Tag::RightParen) {
             loop {
-                args.push(self.expr(0)?);
+                args.push(self.assignment_expr()?);
 
                 if accept!(self, Tag::RightParen) {
                     break;
@@ -2148,6 +2149,11 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             left: expr,
             right: idx_expr,
         }))
+    }
+
+    // An expression which stops at a comma, for lists of expressions.
+    fn assignment_expr(&mut self) -> Result<AstId, Error> {
+        self.expr(precedence_of(&Tag::Assign))
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
@@ -2194,6 +2200,9 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 left = self.rshift_eq(left, right)?;
             } else if accept!(self, Tag::Question) {
                 left = self.conditional(left, prec)?;
+            } else if accept!(self, Tag::Comma) {
+                let right = self.assignment_expr()?;
+                left = self.alloc(AstKind::Comma { left, right });
             } else {
                 left = self.binop(left, precedence_of(&peek_tag!(self)) + 1)?;
             }
@@ -2235,6 +2244,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 | Tag::RightShiftEq
                 | Tag::Assign
                 | Tag::Question
+                | Tag::Comma
         )
     }
 
