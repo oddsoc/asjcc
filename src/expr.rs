@@ -292,7 +292,22 @@ fn fold_value(arena: &AstArena, id: AstId) -> Option<Value> {
     }
 }
 
-fn fold_node(arena: &mut AstArena, id: AstId) {
+// The value of a pointer which is converted to an integer, if it isn't to
+// something which only gets an address when linking.
+fn fold_address(arena: &AstArena, symtab: &SymTab, id: AstId) -> Option<Value> {
+    let AstKind::Cast { expr, .. } = arena[id].kind else {
+        return None;
+    };
+    if !is_int_type(&arena[id].ty) || !is_pointer_type(&arena[expr].ty) {
+        return None;
+    }
+
+    let address = const_address(arena, symtab, id)?;
+    matches!(address.base, AddressBase::None)
+        .then_some(Value::Signed(address.offset))
+}
+
+fn fold_node(arena: &mut AstArena, symtab: &SymTab, id: AstId) {
     if let AstKind::Ternary {
         left,
         middle,
@@ -303,21 +318,22 @@ fn fold_node(arena: &mut AstArena, id: AstId) {
             let taken = if cond.is_non_zero() { middle } else { right };
             arena[id] = arena[taken].clone();
         }
-    } else if let Some(value) = fold_value(arena, id)
+    } else if let Some(value) =
+        fold_value(arena, id).or_else(|| fold_address(arena, symtab, id))
         && let Some(kind) = value.convert_to(&arena[id].ty)
     {
         arena[id].kind = kind;
     }
 }
 
-fn fold_tree(arena: &mut AstArena, id: AstId) {
+fn fold_tree(arena: &mut AstArena, symtab: &SymTab, id: AstId) {
     let mut index = 0;
     while let Some(child) = arena.child(id, index) {
-        fold_tree(arena, child);
+        fold_tree(arena, symtab, child);
         index += 1;
     }
 
-    fold_node(arena, id);
+    fold_node(arena, symtab, id);
 }
 
 // Replaces an expression with its value while its file is still being parsed.
@@ -335,7 +351,7 @@ pub fn eval_while_parsing(
     let annotated = annotator.annotate(arena, symtab, id);
 
     if annotated.is_ok() {
-        fold_tree(arena, id);
+        fold_tree(arena, symtab, id);
     }
     let folded = arena[id].clone();
     annotator.undo(arena);
@@ -668,7 +684,7 @@ impl Folder {
         stage: &mut AstStage<'_>,
         id: AstId,
     ) -> Result<(), Error> {
-        fold_node(&mut stage.arena, id);
+        fold_node(&mut stage.arena, &stage.symtab, id);
         Ok(())
     }
 }

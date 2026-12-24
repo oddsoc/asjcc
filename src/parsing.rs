@@ -3381,6 +3381,10 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 return self.postfix(expr);
             }
 
+            if name.as_str(self.buf) == "__builtin_offsetof" {
+                return self.offset_of();
+            }
+
             if let Some(function) = self.state.function
                 && matches!(name.as_str(self.buf), "__func__" | "__FUNCTION__")
             {
@@ -3430,6 +3434,44 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         }
 
         Ok(expr)
+    }
+
+    // The offset of a member is its address in a struct which is at zero.
+    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
+    fn offset_of(&mut self) -> Result<AstId, Error> {
+        expect!(self, Tag::LeftParen);
+        let base_type_spec = self.type_name()?;
+        expect!(self, Tag::Comma);
+
+        let zero = self.alloc(AstKind::ConstInt(0));
+        self.arena[zero].ty = int_type(true);
+        let pointer = self.alloc(AstKind::Pointer { base_type_spec });
+        let pointer = self.alloc(AstKind::Cast {
+            type_spec: Some(pointer),
+            expr: zero,
+        });
+
+        let object = self.alloc(AstKind::Deref { expr: pointer });
+        let mut member = self.member(object)?;
+        loop {
+            if accept!(self, Tag::Dot) {
+                member = self.member(member)?;
+            } else if peek!(self, Tag::LeftBracket) {
+                member = self.subscript(member)?;
+            } else {
+                break;
+            }
+        }
+        expect!(self, Tag::RightParen);
+
+        let address = self.alloc(AstKind::AddrOf { expr: member });
+        let type_spec = self.alloc(AstKind::Int);
+        self.arena[type_spec].ty = long_type(false);
+
+        Ok(self.alloc(AstKind::Cast {
+            type_spec: Some(type_spec),
+            expr: address,
+        }))
     }
 
     // The functions behind the macros in stdarg.h, if this is one of them.
