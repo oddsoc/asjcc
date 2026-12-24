@@ -24,8 +24,9 @@
 use std::collections::HashMap;
 
 use super::cfg;
-use super::{BitSet, VarId, Vars, is_interchangeable, operand_type, sources};
+use super::{VarId, Vars, is_interchangeable, operand_type, sources};
 use crate::air::tac::*;
+use crate::bitset::BitSet;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Value {

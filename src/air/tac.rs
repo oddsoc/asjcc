@@ -2590,7 +2590,7 @@ impl TacGenerator {
         }
     }
 
-    // Fills in all of an object, so anything without an initialiser is zeroed.
+    // Anything without an initialiser is zeroed.
     fn initialise(
         &mut self,
         arena: &AstArena,
@@ -2606,12 +2606,16 @@ impl TacGenerator {
 
             for (idx, &elem) in ci.initialisers.iter().enumerate() {
                 let (elem_ty, elem_off) = Self::init_elem_layout(&ty, idx);
-                self.copy_string(&[], dst, offset + pos, elem_off - pos);
                 self.initialise(arena, elem, dst, offset + elem_off);
                 pos = elem_off + size_of(&elem_ty);
             }
 
-            self.copy_string(&[], dst, offset + pos, size - pos);
+            // Padding is left as it is if every member had an initialiser.
+            let is_whole = matches!(&ty.kind, TypeKind::Struct(def)
+                if ci.initialisers.len() == def.members().len());
+            if !is_whole {
+                self.copy_string(&[], dst, offset + pos, size - pos);
+            }
         } else if let Some(bytes) = Self::array_string_init(arena, init) {
             self.copy_string(bytes, dst, offset, size);
         } else {

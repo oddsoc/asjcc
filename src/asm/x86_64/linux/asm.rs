@@ -201,7 +201,6 @@ impl<'a> AsmMir<'a> {
             Op::Imul(src, dst, size) => {
                 fmt_binary_size(f, arena, "imul", *size, *src, *dst)
             }
-            Op::Mul(src, size) => fmt_unary_size(f, arena, "mul", *size, *src),
             Op::Mulsd(src, dst) => fmt_binary(f, arena, "mulsd", *src, *dst),
             Op::Idiv(src, size) => {
                 fmt_unary_size(f, arena, "idiv", *size, *src)
@@ -262,23 +261,11 @@ impl<'a> AsmMir<'a> {
             Op::Ucomisd(src, dst) => {
                 fmt_binary(f, arena, "ucomisd", *src, *dst)
             }
-            Op::Test(src, dst) => fmt_inst(
-                f,
-                format_args!(
-                    "\ttest\t{}, {}",
-                    AsmMir { arena, id: *src },
-                    AsmMir { arena, id: *dst }
-                ),
-            ),
 
             // Control flow
             Op::Jmp(label) => fmt_inst(
                 f,
                 format_args!("\tjmp\t{}", AsmMir { arena, id: *label }),
-            ),
-            Op::Jnz(label) => fmt_inst(
-                f,
-                format_args!("\tjnz\t{}", AsmMir { arena, id: *label }),
             ),
             Op::Jcc { cond, label } => fmt_inst(
                 f,
@@ -288,7 +275,7 @@ impl<'a> AsmMir<'a> {
                 f,
                 format_args!("\tset{}\t{}", cond, AsmMir { arena, id: *dst }),
             ),
-            Op::Call(func) => {
+            Op::Call(func, _) => {
                 fmt_inst(f, format_args!("\tcall\t"))?;
                 match &arena[*func] {
                     Mir::Operand(Operand::Sym(name, _), _) => {
@@ -302,6 +289,7 @@ impl<'a> AsmMir<'a> {
             Op::Push(val, size) => {
                 fmt_unary_size(f, arena, "push", *size, *val)
             }
+            Op::Pop(dst, size) => fmt_unary_size(f, arena, "pop", *size, *dst),
             Op::PushBytes(n) => {
                 fmt_inst(f, format_args!("\tsubq\t${}, %rsp", n))
             }
@@ -310,7 +298,7 @@ impl<'a> AsmMir<'a> {
             }
 
             // Return
-            Op::Ret => {
+            Op::Ret(_) => {
                 fmt_inst(f, format_args!("\tmovq\t%rbp, %rsp"))?;
                 f.write_char('\n')?;
                 fmt_inst(f, format_args!("\tpopq\t%rbp"))?;
@@ -500,6 +488,7 @@ pub fn emit(filepath: &str, stage: &MirStage) {
                 global,
                 stack,
                 mir,
+                ..
             }) => {
                 writeln!(file, "\t.text").unwrap();
                 if *global {

@@ -21,19 +21,19 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::abi::SysvAbi;
+use super::fixup::Fixup;
+use super::regalloc::RegisterAllocator;
 use crate::air::tac::{self, AirStage, Tac, TacArena, TacId};
-use crate::errors::Error;
 use crate::mir::MirGenerator as AbstractMirGenerator;
 use crate::mir::abi::Abi;
-use crate::walk::Pass;
-use crate::walk::mir::MirVisitor;
 
 use crate::types::{
     TypeKind, TypeRef, alignment_of, as_base_type, double_type, is_array_type,
-    is_double_type, is_signed, is_struct_type, long_type, size_of,
+    is_double_type, is_scalar_type, is_signed, is_struct_type, long_type,
+    size_of,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -151,6 +151,10 @@ impl std::fmt::Display for Register {
 }
 
 impl Register {
+    pub fn is_xmm(self) -> bool {
+        self as usize >= Self::Xmm0 as usize
+    }
+
     pub fn name(self, size: usize) -> &'static str {
         match (self, size) {
             (Self::Rax, 1) => "%al",
@@ -241,6 +245,7 @@ impl Register {
 #[derive(Debug, PartialEq, Clone)]
 pub enum Operand {
     Imm(u64),
+    Pseudo(usize),
     Mem(MirId, i32),
     Idx {
         base: MirId,
@@ -254,7 +259,8 @@ pub enum Operand {
 
 #[derive(Debug, PartialEq, Clone)]
 pub enum Op {
-    Ret,
+    // The registers which hold the result.
+    Ret(Vec<Register>),
     Lea(MirId, MirId, usize),
     Mov(MirId, MirId, usize),
     Movsd(MirId, MirId),
@@ -265,7 +271,6 @@ pub enum Op {
     Not(MirId, usize),
     Neg(MirId, usize),
     Imul(MirId, MirId, usize),
-    Mul(MirId, usize),
     Idiv(MirId, usize),
     Div(MirId, usize),
     Add(MirId, MirId, usize),
@@ -280,14 +285,14 @@ pub enum Op {
     Cmp(MirId, MirId, usize),
     Ucomisd(MirId, MirId),
     Push(MirId, usize),
-    Call(MirId),
+    Pop(MirId, usize),
+    // The function, and the registers which hold its arguments.
+    Call(MirId, Vec<Register>),
     PushBytes(usize),
     PopBytes(usize),
     Jmp(MirId),
-    Jnz(MirId),
     Jcc { cond: CondCode, label: MirId },
     Setcc { cond: CondCode, dst: MirId },
-    Test(MirId, MirId),
     Cqo(usize),
     Addsd(MirId, MirId),
     Subsd(MirId, MirId),
@@ -301,6 +306,7 @@ pub enum Object {
         name: String,
         global: bool,
         stack: usize,
+        saved: Vec<Register>,
         mir: Vec<MirId>,
     },
     Data {
@@ -388,6 +394,14 @@ impl std::ops::Index<MirId> for MirArena {
 #[derive(Debug)]
 pub struct MirStage {
     pub mir: MirArena,
+    pub pseudos: Vec<Pseudo>,
+}
+
+// A value which has yet to be given a register or a place on the stack.
+#[derive(Debug, Clone)]
+pub struct Pseudo {
+    pub size: usize,
+    pub is_double: bool,
 }
 
 pub struct MirGenerator {
@@ -395,6 +409,9 @@ pub struct MirGenerator {
     mir_ids: Vec<MirId>,
     var_map: VarMap,
     label_map: LabelMap,
+    next_label: usize,
+    aliased: HashSet<String>,
+    pseudos: Vec<Pseudo>,
     fp_consts: Vec<u64>,
     stack_top: i32,
     tac_arena: TacArena,
@@ -411,176 +428,149 @@ impl MirGenerator {
         })
     }
 
+    fn new_label(&mut self) -> MirId {
+        let idx = self.next_label;
+        self.next_label += 1;
+        self.label(idx)
+    }
+
+    fn alloc(&mut self, mir: Mir) -> MirId {
+        alloc_mir(&mut self.arena, mir)
+    }
+
+    fn emit(&mut self, mir: MirId) {
+        self.mir_ids.push(mir);
+    }
+
+    fn emit_op(&mut self, op: Op) {
+        let id = self.alloc(Mir::Op(op));
+        self.emit(id);
+    }
+
     fn operand_size(&self, operand: MirId) -> usize {
         operand_size(&self.arena, operand)
     }
 
-    fn reg_for(&mut self, reg: Register, src: MirId) -> MirId {
-        reg_for(&mut self.arena, reg, src)
+    fn reg(&mut self, reg: Register, size: usize) -> MirId {
+        self.alloc(Mir::Operand(Operand::Reg(reg), size))
     }
 
-    fn mov(&mut self, src: MirId, dst: MirId) -> MirId {
-        self.alloc(Mir::Op(Op::Mov(src, dst, self.operand_size(dst))))
+    fn pseudo(&mut self, size: usize, is_double: bool) -> MirId {
+        let id = self.pseudos.len();
+        self.pseudos.push(Pseudo { size, is_double });
+        self.alloc(Mir::Operand(Operand::Pseudo(id), size))
     }
 
-    fn mov_to_xmm_regs(&mut self, src: MirId, dst: MirId) -> (MirId, MirId) {
-        let xmm0 = self.alloc(Mir::Operand(Operand::Reg(Register::Xmm0), 8));
-        let xmm1 = self.alloc(Mir::Operand(Operand::Reg(Register::Xmm1), 8));
-
-        let v0 = self.alloc(Mir::Op(Op::Movsd(src, xmm0)));
-        self.emit(v0);
-        let v1 = self.alloc(Mir::Op(Op::Movsd(dst, xmm1)));
-        self.emit(v1);
-
-        (xmm0, xmm1)
+    // Immediates are always sign extended from their size.
+    fn imm(&mut self, value: u64, size: usize) -> MirId {
+        let shift = 64 - size * 8;
+        let value = (((value << shift) as i64) >> shift) as u64;
+        self.alloc(Mir::Operand(Operand::Imm(value), size))
     }
 
-    fn op_res(&mut self, op: MirId, ans: MirId, dst: MirId) -> MirId {
-        if ans != dst {
-            self.emit(op);
-            self.mov(ans, dst)
-        } else {
-            op
+    // Refers to the low bytes of an operand.
+    fn low_bytes(&mut self, operand: MirId, size: usize) -> MirId {
+        match &self.arena[operand.0] {
+            Mir::Operand(_, old_size) if *old_size == size => operand,
+            Mir::Operand(Operand::Imm(value), _) => {
+                let value = *value;
+                self.imm(value, size)
+            }
+            Mir::Operand(op, _) => {
+                let op = op.clone();
+                self.alloc(Mir::Operand(op, size))
+            }
+            _ => unreachable!(),
         }
     }
 
-    fn xorpd(&mut self, lhs: MirId, rhs: MirId, dst: MirId) -> MirId {
-        let (xmm0, xmm1) = self.mov_to_xmm_regs(lhs, rhs);
-        let v0 = self.alloc(Mir::Op(Op::Xorpd(xmm1, xmm0)));
-        self.emit(v0);
-        self.alloc(Mir::Op(Op::Movsd(xmm0, dst)))
-    }
-
-    fn cmp(&mut self, lhs: MirId, rhs: MirId) -> MirId {
-        let size = self.operand_size(lhs);
-        self.alloc(Mir::Op(Op::Cmp(lhs, rhs, size)))
-    }
-
-    fn comisd(&mut self, lhs: MirId, rhs: MirId) -> MirId {
-        let (xmm0, xmm1) = self.mov_to_xmm_regs(lhs, rhs);
-        self.alloc(Mir::Op(Op::Ucomisd(xmm0, xmm1)))
-    }
-
-    fn mulsd(&mut self, lhs: MirId, rhs: MirId, dst: MirId) -> MirId {
-        let (xmm0, xmm1) = self.mov_to_xmm_regs(rhs, lhs);
-        let v0 = self.alloc(Mir::Op(Op::Mulsd(xmm0, xmm1)));
-        self.emit(v0);
-        self.alloc(Mir::Op(Op::Movsd(xmm1, dst)))
-    }
-
-    fn divsd(&mut self, lhs: MirId, rhs: MirId, dst: MirId) -> MirId {
-        let (xmm0, xmm1) = self.mov_to_xmm_regs(rhs, lhs);
-        let v0 = self.alloc(Mir::Op(Op::Divsd(xmm0, xmm1)));
-        self.emit(v0);
-        self.alloc(Mir::Op(Op::Movsd(xmm1, dst)))
-    }
-
-    fn idiv(&mut self, src: MirId, size: usize) -> MirId {
-        let src = if is_immediate(&self.arena[src.0]) {
-            let r11 = self.alloc(Mir::Operand(
-                Operand::Reg(Register::R11),
-                self.operand_size(src),
-            ));
-            let v0 = self.mov(src, r11);
-            self.emit(v0);
-            r11
+    fn mov(&mut self, src: MirId, dst: MirId) {
+        let size = self.operand_size(dst);
+        if self.operand_size(src) < size {
+            self.zero_extend(src, dst);
         } else {
-            src
-        };
-
-        self.alloc(Mir::Op(Op::Idiv(src, size)))
+            let src = self.low_bytes(src, size);
+            self.emit_op(Op::Mov(src, dst, size));
+        }
     }
 
-    fn div(&mut self, src: MirId, size: usize) -> MirId {
-        let src = if is_immediate(&self.arena[src.0]) {
-            let r11 = self.alloc(Mir::Operand(
-                Operand::Reg(Register::R11),
-                self.operand_size(src),
-            ));
-            let v0 = self.mov(src, r11);
-            self.emit(v0);
-            r11
+    fn mov_scalar(&mut self, is_double: bool, src: MirId, dst: MirId) {
+        if is_double {
+            self.emit_op(Op::Movsd(src, dst));
         } else {
-            src
-        };
-
-        let edx = self.alloc(Mir::Operand(Operand::Reg(Register::Rdx), 4));
-        let v1 = self.alloc(Mir::Op(Op::Xor(edx, edx, 4)));
-        self.emit(v1);
-
-        self.alloc(Mir::Op(Op::Div(src, size)))
+            self.mov(src, dst);
+        }
     }
 
-    fn stack_variable(&mut self, ty: &TypeRef, name: &str) -> MirId {
-        if !self.var_map.contains_key(name) {
-            let ty_size = size_of(ty);
-            let size = ty_size as i32;
-            let stack_align = self.abi.stack_alignment() as i32;
-            let align = if ty_size >= self.abi.stack_alignment() {
+    fn zero_extend(&mut self, src: MirId, dst: MirId) {
+        let size = self.operand_size(dst);
+        let src_size = self.operand_size(src);
+
+        if let Mir::Operand(Operand::Imm(value), _) = &self.arena[src.0] {
+            let value = value & (!0 >> (64 - src_size * 8));
+            let imm = self.imm(value, size);
+            self.emit_op(Op::Mov(imm, dst, size));
+        } else {
+            self.emit_op(Op::Movzx(src, dst, size));
+        }
+    }
+
+    fn sign_extend(&mut self, src: MirId, dst: MirId) {
+        let size = self.operand_size(dst);
+
+        if let Mir::Operand(Operand::Imm(value), _) = &self.arena[src.0] {
+            let value = *value;
+            let imm = self.imm(value, size);
+            self.emit_op(Op::Mov(imm, dst, size));
+        } else {
+            self.emit_op(Op::Movsx(src, dst, size));
+        }
+    }
+
+    // Puts a pointer somewhere it can be dereferenced from.
+    fn address_in_reg(&mut self, ptr: MirId) -> MirId {
+        if let Mir::Operand(Operand::Pseudo(_), _) = &self.arena[ptr.0] {
+            return ptr;
+        }
+
+        let reg = self.pseudo(8, false);
+        self.mov(ptr, reg);
+        reg
+    }
+
+    fn pointee(&mut self, ptr: TacId, size: usize) -> MirId {
+        let ptr = self.operand(ptr);
+        let base = self.address_in_reg(ptr);
+        self.alloc(Mir::Operand(Operand::Mem(base, 0), size))
+    }
+
+    fn stack_slot(&mut self, size: usize, align: usize) -> MirId {
+        self.stack_top -= size as i32;
+        self.stack_top &= !(align as i32 - 1);
+        let rbp = self.reg(Register::Rbp, 8);
+        self.alloc(Mir::Operand(Operand::Mem(rbp, self.stack_top), size))
+    }
+
+    fn variable(&mut self, ty: &TypeRef, name: &str) -> MirId {
+        if let Some(var) = self.var_map.get(name) {
+            return *var;
+        }
+
+        let size = size_of(ty);
+        let var = if is_scalar_type(ty) && !self.aliased.contains(name) {
+            self.pseudo(size, is_double_type(ty))
+        } else {
+            let stack_align = self.abi.stack_alignment();
+            let align = if size >= stack_align {
                 stack_align
             } else {
-                alignment_of(ty) as i32
+                alignment_of(ty)
             };
-
-            self.stack_top -= size;
-            self.stack_top &= !(align - 1);
-            let rbp = self.alloc(Mir::Operand(Operand::Reg(Register::Rbp), 8));
-            let v0 = self.alloc(Mir::Operand(
-                Operand::Mem(rbp, self.stack_top),
-                ty_size,
-            ));
-            self.var_map.insert(name.to_string(), v0);
-        }
-        self.var_map[name]
-    }
-
-    fn invert(&mut self, lhs: TacId, dst: TacId) -> MirId {
-        let v0 = self.expr(lhs);
-        let v1 = self.expr(dst);
-        let size = self.operand_size(v1);
-
-        let v2 = self.mov(v0, v1);
-        self.emit(v2);
-        self.alloc(Mir::Op(Op::Not(v1, size)))
-    }
-
-    fn negate(&mut self, lhs: TacId, dst: TacId) -> MirId {
-        let v0 = self.expr(lhs);
-        let v1 = self.expr(dst);
-        let size = self.operand_size(v1);
-
-        let v2 = self.mov(v0, v1);
-        self.emit(v2);
-        self.alloc(Mir::Op(Op::Neg(v1, size)))
-    }
-
-    fn not(&mut self, lhs: TacId, dst: TacId) -> MirId {
-        let double = self.is_double(lhs);
-        let v0 = self.expr(lhs);
-        let v1 = self.expr(dst);
-
-        let v2 = if double {
-            let xmm1 =
-                self.alloc(Mir::Operand(Operand::Reg(Register::Xmm1), 8));
-            let v3 = self.alloc(Mir::Op(Op::Xorpd(xmm1, xmm1)));
-            self.emit(v3);
-            self.comisd(v0, xmm1)
-        } else {
-            let zero = self
-                .alloc(Mir::Operand(Operand::Imm(0), self.operand_size(v0)));
-            self.cmp(zero, v0)
+            self.stack_slot(size, align)
         };
-        self.emit(v2);
 
-        let v4 =
-            self.alloc(Mir::Operand(Operand::Imm(0), self.operand_size(v1)));
-        let v5 = self.mov(v4, v1);
-        self.emit(v5);
-        self.check_cond(CondCode::Eq, double, v1)
-    }
-
-    fn integer(&mut self, ty: &TypeRef, value: u64) -> MirId {
-        self.alloc(Mir::Operand(Operand::Imm(value), size_of(ty)))
+        self.var_map.insert(name.to_string(), var);
+        var
     }
 
     fn double(&mut self, value: f64) -> MirId {
@@ -615,51 +605,92 @@ impl MirGenerator {
         }
     }
 
-    fn multiply(
+    fn operand(&mut self, id: TacId) -> MirId {
+        match self.tac_arena[id].clone() {
+            Tac::Operand(tac::Operand::Integer { ty, value }) => {
+                self.imm(value, size_of(&ty))
+            }
+            Tac::Operand(tac::Operand::Double(value)) => self.double(value),
+            Tac::Operand(tac::Operand::Pseudo(ty, name)) => {
+                self.variable(&ty, &name)
+            }
+            Tac::Operand(tac::Operand::Sym(ty, name)) => {
+                self.alloc(Mir::Operand(Operand::Sym(name, 0), size_of(&ty)))
+            }
+            Tac::Meta(tac::Meta::Label(idx)) => self.label(idx),
+            _ => unreachable!(),
+        }
+    }
+
+    fn operand_type(&self, id: TacId) -> TypeRef {
+        match &self.tac_arena[id] {
+            Tac::Operand(
+                tac::Operand::Integer { ty, .. }
+                | tac::Operand::Pseudo(ty, _)
+                | tac::Operand::Sym(ty, _),
+            ) => ty.clone(),
+            Tac::Operand(tac::Operand::Double(_)) => double_type(),
+            _ => unreachable!(),
+        }
+    }
+
+    fn is_double(&self, id: TacId) -> bool {
+        is_double_type(&self.operand_type(id))
+    }
+
+    fn unary(&mut self, src: TacId, dst: TacId, op: fn(MirId, usize) -> Op) {
+        let v0 = self.operand(src);
+        let v1 = self.operand(dst);
+        self.mov(v0, v1);
+        self.emit_op(op(v1, self.operand_size(v1)));
+    }
+
+    fn binary(
         &mut self,
-        ty: &TypeRef,
         lhs: TacId,
         rhs: TacId,
         dst: TacId,
-    ) -> MirId {
-        let v0 = self.expr(lhs);
-        let v1 = self.expr(rhs);
-        let v2 = self.expr(dst);
+        op: fn(MirId, MirId, usize) -> Op,
+    ) {
+        let v0 = self.operand(lhs);
+        let v1 = self.operand(rhs);
+        let v2 = self.operand(dst);
+        debug_assert!(v1 != v2 || v0 == v2);
+        let size = self.operand_size(v2);
 
-        if is_double_type(ty) {
-            self.mulsd(v0, v1, v2)
+        self.mov(v0, v2);
+        let v1 = self.low_bytes(v1, size);
+        self.emit_op(op(v1, v2, size));
+    }
+
+    fn double_binary(
+        &mut self,
+        lhs: TacId,
+        rhs: TacId,
+        dst: TacId,
+        op: fn(MirId, MirId) -> Op,
+    ) {
+        let v0 = self.operand(lhs);
+        let v1 = self.operand(rhs);
+        let v2 = self.operand(dst);
+        debug_assert!(v1 != v2 || v0 == v2);
+
+        self.emit_op(Op::Movsd(v0, v2));
+        self.emit_op(op(v1, v2));
+    }
+
+    fn arithmetic(
+        &mut self,
+        lhs: TacId,
+        rhs: TacId,
+        dst: TacId,
+        op: fn(MirId, MirId, usize) -> Op,
+        double_op: fn(MirId, MirId) -> Op,
+    ) {
+        if self.is_double(dst) {
+            self.double_binary(lhs, rhs, dst, double_op);
         } else {
-            let size = self.operand_size(v2);
-            let signed = is_signed(ty);
-
-            if signed {
-                let v3 = self.mov(v0, v2);
-                self.emit(v3);
-                self.alloc(Mir::Op(Op::Imul(v1, v2, size)))
-            } else {
-                let rax =
-                    self.alloc(Mir::Operand(Operand::Reg(Register::Rax), size));
-                let v3 = self.mov(v0, rax);
-                self.emit(v3);
-
-                let v4 = if is_immediate(&self.arena[v1.0]) {
-                    let r11 = self.alloc(Mir::Operand(
-                        Operand::Reg(Register::R11),
-                        self.operand_size(v1),
-                    ));
-                    let v5 = self.mov(v1, r11);
-                    self.emit(v5);
-                    r11
-                } else {
-                    v1
-                };
-
-                let v6 = self.alloc(Mir::Op(Op::Mul(v4, size)));
-                self.emit(v6);
-                let rax =
-                    self.alloc(Mir::Operand(Operand::Reg(Register::Rax), size));
-                self.mov(rax, v2)
-            }
+            self.binary(lhs, rhs, dst, op);
         }
     }
 
@@ -669,431 +700,250 @@ impl MirGenerator {
         lhs: TacId,
         rhs: TacId,
         dst: TacId,
-    ) -> MirId {
-        let v0 = self.expr(lhs);
-        let v1 = self.expr(rhs);
-        let v2 = self.expr(dst);
+        result: Register,
+    ) {
+        let size = size_of(ty);
+        let v0 = self.operand(lhs);
+        let v1 = self.operand(rhs);
+        let v2 = self.operand(dst);
 
-        if is_double_type(ty) {
-            self.divsd(v0, v1, v2)
+        let rax = self.reg(Register::Rax, size);
+        self.mov(v0, rax);
+
+        if is_signed(ty) {
+            self.emit_op(Op::Cqo(size));
+            self.emit_op(Op::Idiv(v1, size));
         } else {
-            let v3 = self.reg_for(Register::Rax, v0);
-            let v4 = self.mov(v0, v3);
-            self.emit(v4);
-            let signed = is_signed(ty);
-            if signed {
-                let v5 = self.alloc(Mir::Op(Op::Cqo(size_of(ty))));
-                self.emit(v5);
-            }
+            let edx = self.reg(Register::Rdx, 4);
+            self.emit_op(Op::Xor(edx, edx, 4));
+            self.emit_op(Op::Div(v1, size));
+        }
 
-            if signed {
-                let v6 = self.idiv(v1, size_of(ty));
-                self.emit(v6);
+        let v3 = self.reg(result, size);
+        self.mov(v3, v2);
+    }
+
+    fn shift(
+        &mut self,
+        lhs: TacId,
+        rhs: TacId,
+        dst: TacId,
+        op: fn(MirId, MirId, usize) -> Op,
+    ) {
+        let v0 = self.operand(lhs);
+        let v1 = self.operand(rhs);
+        let v2 = self.operand(dst);
+        debug_assert!(v1 != v2 || v0 == v2);
+        let size = self.operand_size(v2);
+
+        self.mov(v0, v2);
+
+        let count =
+            if let Mir::Operand(Operand::Imm(count), _) = &self.arena[v1.0] {
+                let count = count & (size.max(4) as u64 * 8 - 1);
+                self.imm(count, 1)
             } else {
-                let v6 = self.div(v1, size_of(ty));
-                self.emit(v6);
-            }
+                let cl = self.reg(Register::Rcx, 1);
+                self.mov(v1, cl);
+                cl
+            };
 
-            let v7 = self.reg_for(Register::Rax, v2);
-            self.mov(v7, v2)
-        }
+        self.emit_op(op(count, v2, size));
     }
 
-    fn modulo(
-        &mut self,
-        ty: &TypeRef,
-        lhs: TacId,
-        rhs: TacId,
-        dst: TacId,
-    ) -> MirId {
-        let v0 = self.expr(lhs);
-        let v1 = self.reg_for(Register::Rax, v0);
-        let v2 = self.mov(v0, v1);
-        self.emit(v2);
-        let signed = is_signed(ty);
-
-        if signed {
-            let v3 = self.alloc(Mir::Op(Op::Cqo(size_of(ty))));
-            self.emit(v3);
-        }
-
-        let v4 = self.expr(rhs);
-        if signed {
-            let v5 = self.idiv(v4, size_of(ty));
-            self.emit(v5);
-        } else {
-            let v5 = self.div(v4, size_of(ty));
-            self.emit(v5);
-        }
-        let v6 = self.expr(dst);
-        let v7 = self.reg_for(Register::Rdx, v6);
-        self.mov(v7, v6)
-    }
-
-    fn add(
-        &mut self,
-        ty: &TypeRef,
-        lhs: TacId,
-        rhs: TacId,
-        dst: TacId,
-    ) -> MirId {
-        let v0 = self.expr(lhs);
-        let v1 = self.expr(rhs);
-        let v2 = self.expr(dst);
-
-        if is_double_type(ty) {
-            let (v3, v4) = self.mov_to_xmm_regs(v1, v0);
-            let v5 = self.alloc(Mir::Op(Op::Addsd(v3, v4)));
-            self.emit(v5);
-            self.alloc(Mir::Op(Op::Movsd(v4, v2)))
-        } else {
-            let size = self.operand_size(v2);
-
-            let v3 = self.mov(v0, v2);
-            self.emit(v3);
-            self.alloc(Mir::Op(Op::Add(v1, v2, size)))
-        }
-    }
-
-    fn add_ptr(
-        &mut self,
-        lhs: TacId,
-        rhs: TacId,
-        mut scale: usize,
-        dst: TacId,
-    ) -> MirId {
-        let v0 = self.expr(lhs);
-        let v1 = self.expr(rhs);
-        let v2 = self.expr(dst);
-        let r10 = self.alloc(Mir::Operand(Operand::Reg(Register::R10), 8));
-        let rdx = self.alloc(Mir::Operand(Operand::Reg(Register::Rdx), 8));
-
-        let v3 = self.mov(v0, r10);
-        self.emit(v3);
+    fn add_ptr(&mut self, lhs: TacId, rhs: TacId, scale: usize, dst: TacId) {
+        let v0 = self.operand(lhs);
+        let v1 = self.operand(rhs);
+        let v2 = self.operand(dst);
 
         if let Mir::Operand(Operand::Imm(index), _) = &self.arena[v1.0]
             && let Some(off) = (*index as i64).checked_mul(scale as i64)
             && let Ok(off) = i32::try_from(off)
         {
-            let v4 = self.alloc(Mir::Operand(Operand::Mem(r10, off), 8));
-            let v5 = self.alloc(Mir::Op(Op::Lea(v4, r10, 8)));
-            return self.op_res(v5, r10, v2);
+            if off == 0 {
+                self.mov(v0, v2);
+            } else {
+                let base = self.address_in_reg(v0);
+                let v3 = self.alloc(Mir::Operand(Operand::Mem(base, off), 8));
+                self.emit_op(Op::Lea(v3, v2, 8));
+            }
+            return;
         }
 
-        let v4 = self.mov(v1, rdx);
-        self.emit(v4);
+        let base = self.address_in_reg(v0);
+        let (index, scale) = if matches!(scale, 1 | 2 | 4 | 8) {
+            (self.address_in_reg(v1), scale)
+        } else {
+            let scaled = self.pseudo(8, false);
+            self.mov(v1, scaled);
+            let size = self.imm(scale as u64, 8);
+            self.emit_op(Op::Imul(size, scaled, 8));
+            (scaled, 1)
+        };
 
-        if !matches!(scale, 1 | 2 | 4 | 8) {
-            let size = self.operand_size(v1);
-            let rax =
-                self.alloc(Mir::Operand(Operand::Reg(Register::Rax), size));
-            let r11 =
-                self.alloc(Mir::Operand(Operand::Reg(Register::R11), size));
-            let v5 = self.mov(rdx, rax);
-            self.emit(v5);
-            let v6 = self.alloc(Mir::Operand(
-                Operand::Imm(scale as u64),
-                self.operand_size(v1),
-            ));
-            let v7 = self.mov(v6, r11);
-            self.emit(v7);
-            let v8 = self.alloc(Mir::Op(Op::Mul(r11, size)));
-            self.emit(v8);
-            let v9 = self.mov(rax, rdx);
-            self.emit(v9);
-            scale = 1;
-        }
-
-        let v10 = self.alloc(Mir::Operand(
+        let v3 = self.alloc(Mir::Operand(
             Operand::Idx {
-                base: r10,
-                index: rdx,
+                base,
+                index,
                 scale,
                 off: 0,
             },
             8,
         ));
-        let v11 = self.alloc(Mir::Op(Op::Lea(v10, r10, 8)));
-
-        self.op_res(v11, r10, v2)
+        self.emit_op(Op::Lea(v3, v2, 8));
     }
 
-    fn subtract(
-        &mut self,
-        ty: &TypeRef,
-        lhs: TacId,
-        rhs: TacId,
-        dst: TacId,
-    ) -> MirId {
-        let v0 = self.expr(lhs);
-        let v1 = self.expr(rhs);
-        let v2 = self.expr(dst);
+    fn setcc(&mut self, cond: CondCode, dst: MirId) {
+        let dst = self.low_bytes(dst, 1);
+        self.emit_op(Op::Setcc { cond, dst });
+    }
 
-        if is_double_type(ty) {
-            let (v3, v4) = self.mov_to_xmm_regs(v1, v0);
-            let v5 = self.alloc(Mir::Op(Op::Subsd(v3, v4)));
-            self.emit(v5);
-            self.alloc(Mir::Op(Op::Movsd(v4, v2)))
+    // Stores whether a condition holds, without changing the flags.
+    fn store_cond(&mut self, cond: CondCode, dst: MirId) {
+        let zero = self.imm(0, self.operand_size(dst));
+        self.mov(zero, dst);
+        self.setcc(cond, dst);
+    }
+
+    // Equality of doubles also depends on whether either of them is a NaN.
+    fn store_double_equality(&mut self, equal: bool, dst: MirId) {
+        let parity = self.pseudo(1, false);
+        let low = self.low_bytes(dst, 1);
+
+        if equal {
+            self.store_cond(CondCode::Eq, dst);
+            self.setcc(CondCode::NoParity, parity);
+            self.emit_op(Op::And(parity, low, 1));
         } else {
-            let size = self.operand_size(v2);
-
-            let v3 = self.mov(v0, v2);
-            self.emit(v3);
-            self.alloc(Mir::Op(Op::Sub(v1, v2, size)))
+            self.store_cond(CondCode::NotEq, dst);
+            self.setcc(CondCode::Parity, parity);
+            self.emit_op(Op::Or(parity, low, 1));
         }
     }
 
-    fn shift_left(&mut self, lhs: TacId, rhs: TacId, dst: TacId) -> MirId {
-        let v0 = self.expr(lhs);
-        let v1 = self.expr(rhs);
-        let v2 = self.expr(dst);
-        let size = self.operand_size(v2);
-
-        let v3 = self.mov(v0, v2);
-        self.emit(v3);
-        self.alloc(Mir::Op(Op::Shl(v1, v2, size)))
+    fn cmp(&mut self, src: MirId, dst: MirId) {
+        let size = self.operand_size(dst);
+        let src = self.low_bytes(src, size);
+        self.emit_op(Op::Cmp(src, dst, size));
     }
 
-    fn shift_right(
-        &mut self,
-        ty: &TypeRef,
-        lhs: TacId,
-        rhs: TacId,
-        dst: TacId,
-    ) -> MirId {
-        let v0 = self.expr(lhs);
-        let v1 = self.expr(rhs);
-        let v2 = self.expr(dst);
-        let size = self.operand_size(v2);
-
-        let v3 = self.mov(v0, v2);
-        self.emit(v3);
-
-        if is_signed(ty) {
-            self.alloc(Mir::Op(Op::Sar(v1, v2, size)))
+    fn cmp_zero(&mut self, operand: MirId, is_double: bool) {
+        if is_double {
+            let zero = self.pseudo(8, true);
+            self.emit_op(Op::Xorpd(zero, zero));
+            self.emit_op(Op::Ucomisd(operand, zero));
         } else {
-            self.alloc(Mir::Op(Op::Shr(v1, v2, size)))
+            let zero = self.imm(0, self.operand_size(operand));
+            self.cmp(zero, operand);
         }
     }
 
-    fn and(&mut self, lhs: TacId, rhs: TacId, dst: TacId) -> MirId {
-        let v0 = self.expr(lhs);
-        let v1 = self.expr(rhs);
-        let v2 = self.expr(dst);
-        let size = self.operand_size(v2);
+    fn not(&mut self, src: TacId, dst: TacId) {
+        let is_double = self.is_double(src);
+        let v0 = self.operand(src);
+        let v1 = self.operand(dst);
 
-        let v3 = self.mov(v0, v2);
-        self.emit(v3);
-        self.alloc(Mir::Op(Op::And(v1, v2, size)))
-    }
-
-    fn or(&mut self, lhs: TacId, rhs: TacId, dst: TacId) -> MirId {
-        let v0 = self.expr(lhs);
-        let v1 = self.expr(rhs);
-        let v2 = self.expr(dst);
-        let size = self.operand_size(v2);
-
-        let v3 = self.mov(v0, v2);
-        self.emit(v3);
-        self.alloc(Mir::Op(Op::Or(v1, v2, size)))
-    }
-
-    fn xor(
-        &mut self,
-        ty: &TypeRef,
-        lhs: TacId,
-        rhs: TacId,
-        dst: TacId,
-    ) -> MirId {
-        let v0 = self.expr(lhs);
-        let v1 = self.expr(rhs);
-        let v2 = self.expr(dst);
-
-        if is_double_type(ty) {
-            self.xorpd(v0, v1, v2)
+        self.cmp_zero(v0, is_double);
+        if is_double {
+            self.store_double_equality(true, v1);
         } else {
-            let size = self.operand_size(v2);
-
-            let v3 = self.mov(v0, v2);
-            self.emit(v3);
-            self.alloc(Mir::Op(Op::Xor(v1, v2, size)))
+            self.store_cond(CondCode::Eq, v1);
         }
     }
 
-    fn equal(&mut self, lhs: TacId, rhs: TacId, dst: TacId) -> MirId {
-        let double = self.is_double(lhs);
-        let v0 = self.expr(lhs);
-        let v1 = self.expr(rhs);
-        let mut np_check = false;
-        let v2 = if double {
-            np_check = true;
-            self.comisd(v1, v0)
+    fn equality(&mut self, equal: bool, lhs: TacId, rhs: TacId, dst: TacId) {
+        let v0 = self.operand(lhs);
+        let v1 = self.operand(rhs);
+        let v2 = self.operand(dst);
+
+        if self.is_double(lhs) {
+            self.emit_op(Op::Ucomisd(v1, v0));
+            self.store_double_equality(equal, v2);
         } else {
-            self.cmp(v1, v0)
-        };
-        self.emit(v2);
-        let v3 = self.expr(dst);
-        let v4 =
-            self.alloc(Mir::Operand(Operand::Imm(0), self.operand_size(v3)));
-        let v5 = self.mov(v4, v3);
-        self.emit(v5);
-        self.check_cond(CondCode::Eq, np_check, v3)
+            self.cmp(v1, v0);
+            let cond = if equal { CondCode::Eq } else { CondCode::NotEq };
+            self.store_cond(cond, v2);
+        }
     }
 
-    fn not_eq(&mut self, lhs: TacId, rhs: TacId, dst: TacId) -> MirId {
-        let double = self.is_double(lhs);
-        let v0 = self.expr(lhs);
-        let v1 = self.expr(rhs);
-        let mut np_check = false;
-        let v2 = if double {
-            np_check = true;
-            self.comisd(v1, v0)
-        } else {
-            self.cmp(v1, v0)
-        };
-        self.emit(v2);
-        let v3 = self.expr(dst);
-        let v4 =
-            self.alloc(Mir::Operand(Operand::Imm(0), self.operand_size(v3)));
-        let v5 = self.mov(v4, v3);
-        self.emit(v5);
-        self.check_neq_cond(v3, np_check)
-    }
-
-    fn less(
+    fn compare(
         &mut self,
         ty: &TypeRef,
+        cond: CondCode,
         lhs: TacId,
         rhs: TacId,
         dst: TacId,
-    ) -> MirId {
-        let double = self.is_double(lhs);
-        let v0 = self.expr(lhs);
-        let v1 = self.expr(rhs);
-        let mut np_check = false;
-        let v2 = if double {
-            np_check = true;
-            self.comisd(v1, v0)
+    ) {
+        let v0 = self.operand(lhs);
+        let v1 = self.operand(rhs);
+        let v2 = self.operand(dst);
+
+        // With a NaN the flags are the same as for less than, so doubles are
+        // only ever tested for being greater.
+        let cond = if self.is_double(lhs) {
+            let (v0, v1, cond) = match cond {
+                CondCode::Less => (v1, v0, CondCode::Above),
+                CondCode::LessOrEq => (v1, v0, CondCode::AboveOrEq),
+                CondCode::Greater => (v0, v1, CondCode::Above),
+                CondCode::GreaterOrEq => (v0, v1, CondCode::AboveOrEq),
+                _ => unreachable!(),
+            };
+            self.emit_op(Op::Ucomisd(v1, v0));
+            cond
         } else {
-            self.cmp(v1, v0)
+            self.cmp(v1, v0);
+            match cond {
+                _ if is_signed(ty) => cond,
+                CondCode::Less => CondCode::Below,
+                CondCode::LessOrEq => CondCode::BelowOrEq,
+                CondCode::Greater => CondCode::Above,
+                CondCode::GreaterOrEq => CondCode::AboveOrEq,
+                _ => unreachable!(),
+            }
         };
-        let v3 = self.expr(dst);
-        self.emit(v2);
-        let v4 =
-            self.alloc(Mir::Operand(Operand::Imm(0), self.operand_size(v3)));
-        let v5 = self.mov(v4, v3);
-        self.emit(v5);
-        let cond = if is_signed(ty) {
-            CondCode::Less
-        } else {
-            CondCode::Below
-        };
-        self.check_cond(cond, np_check, v3)
+
+        self.store_cond(cond, v2);
     }
 
-    fn less_or_eq(
-        &mut self,
-        ty: &TypeRef,
-        lhs: TacId,
-        rhs: TacId,
-        dst: TacId,
-    ) -> MirId {
-        let double = self.is_double(lhs);
-        let v0 = self.expr(lhs);
-        let v1 = self.expr(rhs);
-        let mut np_check = false;
-        let v2 = if double {
-            np_check = true;
-            self.comisd(v1, v0)
-        } else {
-            self.cmp(v1, v0)
-        };
-        let v3 = self.expr(dst);
-        self.emit(v2);
-        let v4 =
-            self.alloc(Mir::Operand(Operand::Imm(0), self.operand_size(v3)));
-        let v5 = self.mov(v4, v3);
-        self.emit(v5);
-        let cond = if is_signed(ty) {
-            CondCode::LessOrEq
-        } else {
-            CondCode::BelowOrEq
-        };
-        self.check_cond(cond, np_check, v3)
-    }
+    fn conditional_jump(&mut self, on_zero: bool, expr: TacId, label: TacId) {
+        let is_double = self.is_double(expr);
+        let v0 = self.operand(expr);
+        let label = self.operand(label);
 
-    fn greater(
-        &mut self,
-        ty: &TypeRef,
-        lhs: TacId,
-        rhs: TacId,
-        dst: TacId,
-    ) -> MirId {
-        let double = self.is_double(lhs);
-        let v0 = self.expr(lhs);
-        let v1 = self.expr(rhs);
-        let mut np_check = false;
-        let v2 = if double {
-            np_check = true;
-            self.comisd(v1, v0)
-        } else {
-            self.cmp(v1, v0)
-        };
-        let v3 = self.expr(dst);
-        self.emit(v2);
-        let v4 =
-            self.alloc(Mir::Operand(Operand::Imm(0), self.operand_size(v3)));
-        let v5 = self.mov(v4, v3);
-        self.emit(v5);
-        let cond = if is_signed(ty) {
-            CondCode::Greater
-        } else {
-            CondCode::Above
-        };
-        self.check_cond(cond, np_check, v3)
-    }
+        self.cmp_zero(v0, is_double);
 
-    fn greater_or_eq(
-        &mut self,
-        ty: &TypeRef,
-        lhs: TacId,
-        rhs: TacId,
-        dst: TacId,
-    ) -> MirId {
-        let double = self.is_double(lhs);
-        let v0 = self.expr(lhs);
-        let v1 = self.expr(rhs);
-        let mut np_check = false;
-        let v2 = if double {
-            np_check = true;
-            self.comisd(v1, v0)
-        } else {
-            self.cmp(v1, v0)
-        };
-        let v3 = self.expr(dst);
-        self.emit(v2);
-        let v4 =
-            self.alloc(Mir::Operand(Operand::Imm(0), self.operand_size(v3)));
-        let v5 = self.mov(v4, v3);
-        self.emit(v5);
-        let cond = if is_signed(ty) {
-            CondCode::GreaterOrEq
-        } else {
-            CondCode::AboveOrEq
-        };
-        self.check_cond(cond, np_check, v3)
-    }
-
-    fn copy(&mut self, src: TacId, dst: TacId) -> MirId {
-        let v0 = self.expr(src);
-        let v1 = self.expr(dst);
-        self.mov(v0, v1)
-    }
-
-    fn copy_struct(&mut self, ty: &TypeRef, src: TacId, dst: TacId) -> MirId {
-        let v0 = self.expr(src);
-        let v1 = self.expr(dst);
-        self.copy_bytes(v0, v1, size_of(ty))
+        match (on_zero, is_double) {
+            (true, false) => {
+                self.emit_op(Op::Jcc {
+                    cond: CondCode::Eq,
+                    label,
+                });
+            }
+            (true, true) => {
+                let is_nan = self.new_label();
+                self.emit_op(Op::Jcc {
+                    cond: CondCode::Parity,
+                    label: is_nan,
+                });
+                self.emit_op(Op::Jcc {
+                    cond: CondCode::Eq,
+                    label,
+                });
+                self.emit(is_nan);
+            }
+            (false, _) => {
+                self.emit_op(Op::Jcc {
+                    cond: CondCode::NotEq,
+                    label,
+                });
+                if is_double {
+                    self.emit_op(Op::Jcc {
+                        cond: CondCode::Parity,
+                        label,
+                    });
+                }
+            }
+        }
     }
 
     // Refers to part of an object in memory.
@@ -1112,11 +962,10 @@ impl MirGenerator {
     }
 
     // Copies exactly this many bytes, as what follows may not be accessible.
-    // Only r11 is overwritten. The last move is returned rather than emitted.
-    fn copy_bytes(&mut self, src: MirId, dst: MirId, size: usize) -> MirId {
+    fn copy_bytes(&mut self, src: MirId, dst: MirId, size: usize) {
         let mut pos = 0;
 
-        loop {
+        while pos < size {
             let width = match size - pos {
                 8.. => 8,
                 4..8 => 4,
@@ -1124,265 +973,31 @@ impl MirGenerator {
             };
             let v0 = self.part_of(src, pos, width);
             let v1 = self.part_of(dst, pos, width);
-            let v2 = self.mov(v0, v1);
-
+            self.mov(v0, v1);
             pos += width;
-            if pos >= size {
-                return v2;
-            }
-            self.emit(v2);
         }
     }
 
-    fn copy_from_offset(
-        &mut self,
-        ty: &TypeRef,
-        src: TacId,
-        off: usize,
-        dst: TacId,
-    ) -> MirId {
-        let v0 = self.expr(src);
-        let v1 = self.part_of(v0, off, size_of(ty));
-        let v2 = self.expr(dst);
-
-        if is_struct_type(ty) {
-            self.copy_bytes(v1, v2, size_of(ty))
+    fn copy(&mut self, ty: &TypeRef, src: MirId, dst: MirId) {
+        if is_scalar_type(ty) {
+            self.mov_scalar(is_double_type(ty), src, dst);
         } else {
-            self.mov(v1, v2)
+            self.copy_bytes(src, dst, size_of(ty));
         }
     }
 
-    fn copy_to_offset(
-        &mut self,
-        ty: &TypeRef,
-        lhs: TacId,
-        dst: TacId,
-        off: usize,
-    ) -> MirId {
-        let v0 = self.expr(lhs);
-        let v1 = self.expr(dst);
-        let v2 = self.part_of(v1, off, size_of(ty));
+    fn int_to_double(&mut self, src: TacId, dst: TacId) {
+        let signed = is_signed(&self.operand_type(src));
+        let mut v0 = self.operand(src);
+        let v1 = self.operand(dst);
 
-        if is_struct_type(ty) {
-            self.copy_bytes(v0, v2, size_of(ty))
-        } else if is_double_type(ty) {
-            let xmm0 =
-                self.alloc(Mir::Operand(Operand::Reg(Register::Xmm0), 8));
-            let v3 = self.alloc(Mir::Op(Op::Movsd(v0, xmm0)));
-            self.emit(v3);
-            self.alloc(Mir::Op(Op::Movsd(xmm0, v2)))
-        } else {
-            self.mov(v0, v2)
-        }
-    }
-
-    fn truncate(&mut self, lhs: TacId, dst: TacId) -> MirId {
-        self.copy(lhs, dst)
-    }
-
-    fn int_to_double(&mut self, signed: bool, lhs: TacId, dst: TacId) -> MirId {
-        let mut v0 = self.expr(lhs);
-        let v1 = self.expr(dst);
-        let conv_size = if signed { self.operand_size(v0) } else { 8 };
-
-        if !is_register(&self.arena[v0.0]) {
-            let r10 = self
-                .alloc(Mir::Operand(Operand::Reg(Register::R10), conv_size));
-            let v2 = self.mov(v0, r10);
-            self.emit(v2);
-            v0 = r10;
+        if !signed && self.operand_size(v0) < 8 {
+            let wide = self.pseudo(8, false);
+            self.zero_extend(v0, wide);
+            v0 = wide;
         }
 
-        let xmm0 = self.alloc(Mir::Operand(Operand::Reg(Register::Xmm0), 8));
-        let v3 = self.alloc(Mir::Op(Op::Cvtsi2sd(v0, xmm0, conv_size)));
-        self.emit(v3);
-        self.alloc(Mir::Op(Op::Movsd(xmm0, v1)))
-    }
-
-    fn double_to_int(&mut self, ty: &TypeRef, lhs: TacId, dst: TacId) -> MirId {
-        let v0 = self.expr(lhs);
-        let v1 = self.expr(dst);
-
-        if !is_register(&self.arena[v1.0]) {
-            let r10 = self
-                .alloc(Mir::Operand(Operand::Reg(Register::R10), size_of(ty)));
-            let v2 = self.alloc(Mir::Op(Op::Cvttsd2si(v0, r10, size_of(ty))));
-            self.emit(v2);
-            self.mov(r10, v1)
-        } else {
-            self.alloc(Mir::Op(Op::Cvttsd2si(v0, v1, size_of(ty))))
-        }
-    }
-
-    fn double_to_ulong(
-        &mut self,
-        ty: &TypeRef,
-        lhs: TacId,
-        dst: TacId,
-    ) -> MirId {
-        let v0 = self.expr(lhs);
-        let v1 = self.expr(dst);
-
-        let r10 =
-            self.alloc(Mir::Operand(Operand::Reg(Register::R10), size_of(ty)));
-
-        let v2 = self.alloc(Mir::Op(Op::Cvttsd2si(v0, r10, 8)));
-        self.emit(v2);
-        self.mov(r10, v1)
-    }
-
-    fn jump(&mut self, lhs: TacId) -> MirId {
-        let v0 = self.expr(lhs);
-        self.alloc(Mir::Op(Op::Jmp(v0)))
-    }
-
-    fn check_neq_cond(&mut self, dst: MirId, np: bool) -> MirId {
-        if np {
-            let v0 = self.alloc(Mir::Op(Op::Setcc {
-                cond: CondCode::NotEq,
-                dst,
-            }));
-            self.emit(v0);
-            let r10 = self.alloc(Mir::Operand(Operand::Reg(Register::R10), 1));
-            let v1 = self.alloc(Mir::Op(Op::Setcc {
-                cond: CondCode::Parity,
-                dst: r10,
-            }));
-            self.emit(v1);
-            self.alloc(Mir::Op(Op::Or(r10, dst, 1)))
-        } else {
-            self.alloc(Mir::Op(Op::Setcc {
-                cond: CondCode::NotEq,
-                dst,
-            }))
-        }
-    }
-
-    fn check_cond(&mut self, cond: CondCode, np: bool, dst: MirId) -> MirId {
-        let v0 = self.alloc(Mir::Op(Op::Setcc { cond, dst }));
-
-        if np {
-            self.emit(v0);
-            let r11 = self.alloc(Mir::Operand(Operand::Reg(Register::R11), 1));
-            let v1 = self.alloc(Mir::Op(Op::Setcc {
-                cond: CondCode::NoParity,
-                dst: r11,
-            }));
-            self.emit(v1);
-            self.alloc(Mir::Op(Op::And(r11, dst, 1)))
-        } else {
-            v0
-        }
-    }
-
-    fn jump_on_zero(&mut self, lhs: TacId, rhs: TacId) -> MirId {
-        let double = self.is_double(lhs);
-        let v0 = self.expr(lhs);
-        let v1 = self.expr(rhs);
-        let mut np_check = false;
-
-        if double {
-            let xmm1 =
-                self.alloc(Mir::Operand(Operand::Reg(Register::Xmm1), 8));
-            let v2 = self.alloc(Mir::Op(Op::Xorpd(xmm1, xmm1)));
-            self.emit(v2);
-            let v3 = self.comisd(v0, xmm1);
-            self.emit(v3);
-            np_check = true;
-        } else {
-            let imm = self
-                .alloc(Mir::Operand(Operand::Imm(0), self.operand_size(v0)));
-            let v2 = self.cmp(imm, v0);
-            self.emit(v2);
-        }
-
-        let r10 = self.alloc(Mir::Operand(Operand::Reg(Register::R10), 1));
-        let v4 = self.check_cond(CondCode::Eq, np_check, r10);
-        self.emit(v4);
-        let v5 = self.alloc(Mir::Op(Op::Test(r10, r10)));
-        self.emit(v5);
-
-        self.alloc(Mir::Op(Op::Jnz(v1)))
-    }
-
-    fn jump_on_not_zero(&mut self, lhs: TacId, rhs: TacId) -> MirId {
-        let double = self.is_double(lhs);
-        let v0 = self.expr(lhs);
-        let mut np_check = false;
-        let v1 = self.expr(rhs);
-
-        if double {
-            let xmm1 =
-                self.alloc(Mir::Operand(Operand::Reg(Register::Xmm1), 8));
-            let v2 = self.alloc(Mir::Op(Op::Xorpd(xmm1, xmm1)));
-            self.emit(v2);
-            let v3 = self.comisd(v0, xmm1);
-            self.emit(v3);
-            let v4 = self.alloc(Mir::Op(Op::Jcc {
-                cond: CondCode::Parity,
-                label: v1,
-            }));
-            self.emit(v4);
-            np_check = true;
-        } else {
-            let imm = self
-                .alloc(Mir::Operand(Operand::Imm(0), self.operand_size(v0)));
-            let v2 = self.cmp(imm, v0);
-            self.emit(v2);
-        }
-
-        let r10 = self.alloc(Mir::Operand(Operand::Reg(Register::R10), 1));
-        let v5 = self.check_cond(CondCode::NotEq, np_check, r10);
-        self.emit(v5);
-        let v6 = self.alloc(Mir::Op(Op::Test(r10, r10)));
-        self.emit(v6);
-
-        self.alloc(Mir::Op(Op::Jnz(v1)))
-    }
-
-    fn is_double(&self, tac: TacId) -> bool {
-        match &self.tac_arena[tac] {
-            Tac::Operand(tac::Operand::Double(_)) => true,
-            Tac::Op(tac::Op::IntToDouble { .. }) => true,
-            Tac::Op(tac::Op::Add { ty, .. })
-            | Tac::Op(tac::Op::Sub { ty, .. })
-            | Tac::Op(tac::Op::Mul { ty, .. })
-            | Tac::Op(tac::Op::Div { ty, .. })
-            | Tac::Op(tac::Op::Mod { ty, .. })
-            | Tac::Op(tac::Op::Neg { ty, .. })
-            | Tac::Op(tac::Op::Copy { ty, .. })
-            | Tac::Op(tac::Op::Truncate { ty, .. })
-            | Tac::Op(tac::Op::SignExt { ty, .. })
-            | Tac::Op(tac::Op::ZeroExt { ty, .. })
-            | Tac::Op(tac::Op::Equal { ty, .. })
-            | Tac::Op(tac::Op::NotEq { ty, .. })
-            | Tac::Op(tac::Op::Less { ty, .. })
-            | Tac::Op(tac::Op::LessOrEq { ty, .. })
-            | Tac::Op(tac::Op::Greater { ty, .. })
-            | Tac::Op(tac::Op::GreaterOrEq { ty, .. })
-            | Tac::Op(tac::Op::And { ty, .. })
-            | Tac::Op(tac::Op::Or { ty, .. })
-            | Tac::Op(tac::Op::Xor { ty, .. })
-            | Tac::Op(tac::Op::Not { ty, .. }) => is_double_type(ty),
-            Tac::Operand(tac::Operand::Pseudo(ty, _)) => is_double_type(ty),
-            Tac::Object(tac::Object::Data(ty, _, _, _, _)) => {
-                is_double_type(ty)
-            }
-            Tac::Operand(tac::Operand::Sym(ty, _)) => is_double_type(ty),
-            _ => false,
-        }
-    }
-
-    fn operand_type(&self, id: TacId) -> TypeRef {
-        match &self.tac_arena[id] {
-            Tac::Operand(
-                tac::Operand::Integer { ty, .. }
-                | tac::Operand::Pseudo(ty, _)
-                | tac::Operand::Sym(ty, _),
-            ) => ty.clone(),
-            Tac::Operand(tac::Operand::Double(_)) => double_type(),
-            _ => unreachable!(),
-        }
+        self.emit_op(Op::Cvtsi2sd(v0, v1, self.operand_size(v0)));
     }
 
     fn assign_args(&self, args: &[TacId], first_gp_reg: usize) -> ArgLocs {
@@ -1436,52 +1051,89 @@ impl MirGenerator {
     // Loads an eightbyte of a value into a register. One which only partly
     // belongs to the value goes via the stack, so that the bytes after the
     // value aren't read.
-    fn load_eightbyte(&mut self, value: MirId, idx: usize, reg: Register) {
-        let size = (self.operand_size(value) - idx * 8).min(8);
-        let v0 = if idx > 0 || size < self.operand_size(value) {
+    fn load_eightbyte(
+        &mut self,
+        ty: &TypeRef,
+        value: MirId,
+        idx: usize,
+        reg: Register,
+    ) {
+        let size = (size_of(ty) - idx * 8).min(8);
+        let v0 = if is_scalar_type(ty) {
+            value
+        } else if matches!(size, 1 | 4 | 8) {
             self.part_of(value, idx * 8, size)
         } else {
-            value
-        };
-
-        let v0 = if matches!(size, 1 | 4 | 8) {
-            v0
-        } else {
-            let slot = self.stack_variable(&long_type(false), ".eightbyte");
-            let copy = self.copy_bytes(v0, slot, size);
-            self.emit(copy);
+            let part = self.part_of(value, idx * 8, size);
+            let slot = self.eightbyte_slot();
+            self.copy_bytes(part, slot, size);
             slot
         };
 
-        let v1 = self.reg_for(reg, v0);
-        let v2 = self.mov_reg(v0, v1, reg);
-        self.emit(v2);
+        let v1 = self.reg(reg, self.operand_size(v0));
+        self.mov_scalar(reg.is_xmm(), v0, v1);
     }
 
-    fn store_eightbyte(&mut self, reg: Register, value: MirId, idx: usize) {
-        let size = (self.operand_size(value) - idx * 8).min(8);
-        let v0 = self.part_of(value, idx * 8, size);
+    fn store_eightbyte(
+        &mut self,
+        ty: &TypeRef,
+        reg: Register,
+        value: MirId,
+        idx: usize,
+    ) {
+        let size = (size_of(ty) - idx * 8).min(8);
+
+        if is_scalar_type(ty) {
+            let v0 = self.reg(reg, size);
+            self.mov_scalar(reg.is_xmm(), v0, value);
+            return;
+        }
+
+        let part = self.part_of(value, idx * 8, size);
 
         if matches!(size, 1 | 4 | 8) {
-            let v1 = self.reg_for(reg, v0);
-            let v2 = self.mov_reg(v1, v0, reg);
-            self.emit(v2);
+            let v0 = self.reg(reg, size);
+            self.mov_scalar(reg.is_xmm(), v0, part);
         } else {
-            let slot = self.stack_variable(&long_type(false), ".eightbyte");
-            let v1 = self.reg_for(reg, slot);
-            let v2 = self.mov(v1, slot);
-            self.emit(v2);
-            let copy = self.copy_bytes(slot, v0, size);
-            self.emit(copy);
+            let slot = self.eightbyte_slot();
+            let v0 = self.reg(reg, 8);
+            self.mov_scalar(reg.is_xmm(), v0, slot);
+            self.copy_bytes(slot, part, size);
         }
     }
 
-    fn mov_reg(&mut self, src: MirId, dst: MirId, reg: Register) -> MirId {
-        if FP_ARG_REGS.contains(&reg) {
-            self.alloc(Mir::Op(Op::Movsd(src, dst)))
-        } else {
-            self.mov(src, dst)
+    fn eightbyte_slot(&mut self) -> MirId {
+        if let Some(slot) = self.var_map.get(".eightbyte") {
+            return *slot;
         }
+
+        let slot = self.stack_slot(8, 8);
+        self.var_map.insert(".eightbyte".to_string(), slot);
+        slot
+    }
+
+    fn push_arg(&mut self, arg: TacId) {
+        let ty = self.operand_type(arg);
+        let v0 = self.operand(arg);
+
+        if is_scalar_type(&ty) && !is_double_type(&ty) {
+            // Reading all of an eightbyte is only safe from a register.
+            let v0 = if is_memory(&self.arena[v0.0]) && size_of(&ty) < 8 {
+                let whole = self.pseudo(size_of(&ty), false);
+                self.mov(v0, whole);
+                whole
+            } else {
+                v0
+            };
+            let v0 = self.low_bytes(v0, 8);
+            self.emit_op(Op::Push(v0, 8));
+            return;
+        }
+
+        self.emit_op(Op::PushBytes(stack_arg_size(&ty)));
+        let rsp = self.reg(Register::Rsp, 8);
+        let v1 = self.alloc(Mir::Operand(Operand::Mem(rsp, 0), size_of(&ty)));
+        self.copy(&ty, v0, v1);
     }
 
     fn call(
@@ -1490,7 +1142,7 @@ impl MirGenerator {
         func: TacId,
         args: &[TacId],
         dst: Option<TacId>,
-    ) -> MirId {
+    ) {
         let returns_in_memory =
             dst.is_some() && is_struct_type(ty) && classify(ty).is_empty();
 
@@ -1506,319 +1158,223 @@ impl MirGenerator {
             (stack_align - (stack_size % stack_align)) % stack_align;
 
         if stack_padding != 0 {
-            let v0 = self.alloc(Mir::Op(Op::PushBytes(stack_padding)));
-            self.emit(v0);
+            self.emit_op(Op::PushBytes(stack_padding));
         }
 
-        for arg in locs.stack.iter().rev() {
-            let ty = self.operand_type(*arg);
-            let v1 = self.expr(*arg);
-            if is_struct_type(&ty) {
-                let v2 =
-                    self.alloc(Mir::Op(Op::PushBytes(stack_arg_size(&ty))));
-                self.emit(v2);
-                let rsp =
-                    self.alloc(Mir::Operand(Operand::Reg(Register::Rsp), 8));
-                let v3 = self
-                    .alloc(Mir::Operand(Operand::Mem(rsp, 0), size_of(&ty)));
-                let v4 = self.copy_bytes(v1, v3, size_of(&ty));
-                self.emit(v4);
-            } else if is_register(&self.arena[v1.0])
-                || is_immediate(&self.arena[v1.0])
-            {
-                let v2 = self.push(v1);
-                self.emit(v2);
-            } else {
-                let v2 = self.reg_for(Register::Rax, v1);
-                let op_size = self.operand_size(v2);
-                let v3 = self.alloc(Mir::Op(Op::Mov(v1, v2, op_size)));
-                self.emit(v3);
-                let rax =
-                    self.alloc(Mir::Operand(Operand::Reg(Register::Rax), 8));
-                let v4 = self.alloc(Mir::Op(Op::Push(rax, 8)));
-                self.emit(v4);
-            }
-        }
+        let mut used: Vec<Register> = Vec::new();
 
         for (reg, arg, idx) in locs.regs {
-            let v1 = self.expr(arg);
-            self.load_eightbyte(v1, idx, reg);
+            let arg_ty = self.operand_type(arg);
+            let v0 = self.operand(arg);
+            self.load_eightbyte(&arg_ty, v0, idx, reg);
+            used.push(reg);
         }
 
         if returns_in_memory && let Some(dst) = dst {
-            let v1 = self.expr(dst);
-            let rdi = self.alloc(Mir::Operand(Operand::Reg(Register::Rdi), 8));
-            let v2 = self.alloc(Mir::Op(Op::Lea(v1, rdi, 8)));
-            self.emit(v2);
+            let v0 = self.operand(dst);
+            let rdi = self.reg(Register::Rdi, 8);
+            self.emit_op(Op::Lea(v0, rdi, 8));
+            used.push(Register::Rdi);
         }
 
-        let v1 = self.expr(func);
-        let mut last = self.alloc(Mir::Op(Op::Call(v1)));
-
-        let pop_bytes = stack_size + stack_padding;
-
-        if pop_bytes > 0 {
-            self.emit(last);
-            last = self.alloc(Mir::Op(Op::PopBytes(pop_bytes)));
+        for arg in locs.stack.iter().rev() {
+            self.push_arg(*arg);
         }
 
-        let Some(dst) = dst else {
-            return last;
-        };
+        let func = self.operand(func);
+        self.emit_op(Op::Call(func, used));
 
-        if returns_in_memory {
-            return last;
+        if stack_size + stack_padding > 0 {
+            self.emit_op(Op::PopBytes(stack_size + stack_padding));
         }
 
-        self.emit(last);
-
-        let v4 = self.expr(dst);
-
-        if is_struct_type(ty) {
+        if let Some(dst) = dst
+            && !returns_in_memory
+        {
+            let v0 = self.operand(dst);
             let regs = Self::return_regs(&classify(ty));
             for (idx, reg) in regs.into_iter().enumerate() {
-                self.store_eightbyte(reg, v4, idx);
+                self.store_eightbyte(ty, reg, v0, idx);
             }
-            // The last store has to be the one returned.
-            return self.mir_ids.pop().unwrap();
-        }
-
-        if is_double_type(ty) {
-            let v5 = self.reg_for(Register::Xmm0, v4);
-            self.alloc(Mir::Op(Op::Movsd(v5, v4)))
-        } else {
-            let v5 = self.reg_for(Register::Rax, v4);
-            let op_size = self.operand_size(v4);
-            self.alloc(Mir::Op(Op::Mov(v5, v4, op_size)))
         }
     }
 
-    fn push(&mut self, src: MirId) -> MirId {
-        if is_large_immediate(&self.arena[src.0]) {
-            let r11 = self.alloc(Mir::Operand(Operand::Reg(Register::R11), 8));
-            let v0 = self.mov(src, r11);
-            self.emit(v0);
-            self.alloc(Mir::Op(Op::Push(r11, 8)))
-        } else {
-            self.alloc(Mir::Op(Op::Push(src, 8)))
-        }
-    }
-
-    fn load(&mut self, ty: &TypeRef, lhs: TacId, rhs: TacId) -> MirId {
-        let v0 = self.expr(lhs);
-        let v1 = self.expr(rhs);
-        let rax = self.alloc(Mir::Operand(Operand::Reg(Register::Rax), 8));
-
-        let v2 = self.mov(v0, rax);
-        self.emit(v2);
-
-        let rax = self.alloc(Mir::Operand(Operand::Reg(Register::Rax), 8));
-        let v3 = self.alloc(Mir::Operand(Operand::Mem(rax, 0), size_of(ty)));
-
-        if is_struct_type(ty) {
-            return self.copy_bytes(v3, v1, size_of(ty));
-        }
-
-        self.mov(v3, v1)
-    }
-
-    fn lea(&mut self, lhs: TacId, rhs: TacId) -> MirId {
-        let v0 = self.expr(lhs);
-        let v1 = self.expr(rhs);
-        let rax = self.alloc(Mir::Operand(Operand::Reg(Register::Rax), 8));
-
-        let v2 = self.alloc(Mir::Op(Op::Lea(v0, rax, 8)));
-        self.op_res(v2, rax, v1)
-    }
-
-    fn store(&mut self, ty: &TypeRef, lhs: TacId, rhs: TacId) -> MirId {
-        let v0 = self.expr(lhs);
-        let v1 = self.expr(rhs);
-        let rax = self.alloc(Mir::Operand(Operand::Reg(Register::Rax), 8));
-
-        let v2 = self.mov(v1, rax);
-        self.emit(v2);
-
-        let rax = self.alloc(Mir::Operand(Operand::Reg(Register::Rax), 8));
-        let v3 = self.alloc(Mir::Operand(Operand::Mem(rax, 0), size_of(ty)));
-
-        if is_struct_type(ty) {
-            return self.copy_bytes(v0, v3, size_of(ty));
-        }
-
-        let v4 = if is_register(&self.arena[v0.0]) {
-            v0
-        } else {
-            let r11 = self.alloc(Mir::Operand(
-                Operand::Reg(Register::R11),
-                self.operand_size(v0),
-            ));
-            let v5 = self.mov(v0, r11);
-            self.emit(v5);
-            r11
+    fn return_stmt(&mut self, ty: &TypeRef, value: Option<TacId>) {
+        let Some(value) = value else {
+            self.emit_op(Op::Ret(Vec::new()));
+            return;
         };
 
-        self.mov(v4, v3)
+        let v0 = self.operand(value);
+        let mut regs = Self::return_regs(&classify(ty));
+
+        if regs.is_empty() {
+            let ptr = self.variable(&long_type(false), ".return_ptr");
+            let v1 =
+                self.alloc(Mir::Operand(Operand::Mem(ptr, 0), size_of(ty)));
+            self.copy_bytes(v0, v1, size_of(ty));
+            let rax = self.reg(Register::Rax, 8);
+            self.mov(ptr, rax);
+            regs.push(Register::Rax);
+        } else {
+            for (idx, reg) in regs.iter().enumerate() {
+                self.load_eightbyte(ty, v0, idx, *reg);
+            }
+        }
+
+        self.emit_op(Op::Ret(regs));
     }
 
-    #[allow(unused_variables)]
-    fn expr(&mut self, node: TacId) -> MirId {
-        let node_data = self.tac_arena[node].clone();
-        match &node_data {
-            Tac::Operand(tac::Operand::Integer { ty, value }) => {
-                self.integer(ty, *value)
+    fn op(&mut self, op: &tac::Op) {
+        match op {
+            tac::Op::Inv { src, dst } => self.unary(*src, *dst, Op::Not),
+            tac::Op::Neg { src, dst, .. } => self.unary(*src, *dst, Op::Neg),
+            tac::Op::Not { src, dst, .. } => self.not(*src, *dst),
+            tac::Op::Add { lhs, rhs, dst, .. } => {
+                self.arithmetic(*lhs, *rhs, *dst, Op::Add, Op::Addsd)
             }
-            Tac::Operand(tac::Operand::Double(value)) => self.double(*value),
-            Tac::Operand(tac::Operand::Pseudo(ty, name)) => {
-                self.stack_variable(ty, name)
+            tac::Op::Sub { lhs, rhs, dst, .. } => {
+                self.arithmetic(*lhs, *rhs, *dst, Op::Sub, Op::Subsd)
             }
-            Tac::Op(tac::Op::Inv { src, dst }) => self.invert(*src, *dst),
-            Tac::Op(tac::Op::Neg { ty: _, src, dst }) => {
-                self.negate(*src, *dst)
+            // The low half of a product doesn't depend on the signs.
+            tac::Op::Mul { lhs, rhs, dst, .. } => {
+                self.arithmetic(*lhs, *rhs, *dst, Op::Imul, Op::Mulsd)
             }
-            Tac::Op(tac::Op::Not { ty: _, src, dst }) => self.not(*src, *dst),
-            Tac::Op(tac::Op::Mul { ty, lhs, rhs, dst }) => {
-                self.multiply(ty, *lhs, *rhs, *dst)
+            tac::Op::Xor { lhs, rhs, dst, .. } => {
+                self.arithmetic(*lhs, *rhs, *dst, Op::Xor, Op::Xorpd)
             }
-            Tac::Op(tac::Op::Div { ty, lhs, rhs, dst }) => {
-                self.divide(ty, *lhs, *rhs, *dst)
+            tac::Op::And { lhs, rhs, dst, .. } => {
+                self.binary(*lhs, *rhs, *dst, Op::And)
             }
-            Tac::Op(tac::Op::Mod { ty, lhs, rhs, dst }) => {
-                self.modulo(ty, *lhs, *rhs, *dst)
+            tac::Op::Or { lhs, rhs, dst, .. } => {
+                self.binary(*lhs, *rhs, *dst, Op::Or)
             }
-            Tac::Op(tac::Op::Add { ty, lhs, rhs, dst }) => {
-                self.add(ty, *lhs, *rhs, *dst)
+            tac::Op::Div { lhs, rhs, dst, .. } if self.is_double(*dst) => {
+                self.double_binary(*lhs, *rhs, *dst, Op::Divsd)
             }
-            Tac::Op(tac::Op::Sub { ty, lhs, rhs, dst }) => {
-                self.subtract(ty, *lhs, *rhs, *dst)
+            tac::Op::Div { ty, lhs, rhs, dst } => {
+                self.divide(ty, *lhs, *rhs, *dst, Register::Rax)
             }
-            Tac::Op(tac::Op::LeftShift { lhs, rhs, dst }) => {
-                self.shift_left(*lhs, *rhs, *dst)
+            tac::Op::Mod { ty, lhs, rhs, dst } => {
+                self.divide(ty, *lhs, *rhs, *dst, Register::Rdx)
             }
-            Tac::Op(tac::Op::RightShift { ty, lhs, rhs, dst }) => {
-                self.shift_right(ty, *lhs, *rhs, *dst)
+            tac::Op::LeftShift { lhs, rhs, dst } => {
+                self.shift(*lhs, *rhs, *dst, Op::Shl)
             }
-            Tac::Op(tac::Op::And {
-                ty: _,
-                lhs,
-                rhs,
-                dst,
-            }) => self.and(*lhs, *rhs, *dst),
-            Tac::Op(tac::Op::Or {
-                ty: _,
-                lhs,
-                rhs,
-                dst,
-            }) => self.or(*lhs, *rhs, *dst),
-            Tac::Op(tac::Op::Xor { ty, lhs, rhs, dst }) => {
-                self.xor(ty, *lhs, *rhs, *dst)
+            tac::Op::RightShift { ty, lhs, rhs, dst } => {
+                let shift = if is_signed(ty) { Op::Sar } else { Op::Shr };
+                self.shift(*lhs, *rhs, *dst, shift)
             }
-            Tac::Op(tac::Op::Less { ty, lhs, rhs, dst }) => {
-                self.less(ty, *lhs, *rhs, *dst)
-            }
-            Tac::Op(tac::Op::LessOrEq { ty, lhs, rhs, dst }) => {
-                self.less_or_eq(ty, *lhs, *rhs, *dst)
-            }
-            Tac::Op(tac::Op::Greater { ty, lhs, rhs, dst }) => {
-                self.greater(ty, *lhs, *rhs, *dst)
-            }
-            Tac::Op(tac::Op::GreaterOrEq { ty, lhs, rhs, dst }) => {
-                self.greater_or_eq(ty, *lhs, *rhs, *dst)
-            }
-            Tac::Op(tac::Op::Equal {
-                ty: _,
-                lhs,
-                rhs,
-                dst,
-            }) => self.equal(*lhs, *rhs, *dst),
-            Tac::Op(tac::Op::NotEq {
-                ty: _,
-                lhs,
-                rhs,
-                dst,
-            }) => self.not_eq(*lhs, *rhs, *dst),
-            Tac::Op(tac::Op::Copy { ty, src, dst }) if is_struct_type(ty) => {
-                self.copy_struct(ty, *src, *dst)
-            }
-            Tac::Op(tac::Op::Copy { ty: _, src, dst }) => self.copy(*src, *dst),
-            Tac::Op(tac::Op::CopyToOffset { ty, src, dst, off }) => {
-                self.copy_to_offset(ty, *src, *dst, *off)
-            }
-            Tac::Op(tac::Op::CopyFromOffset { ty, src, off, dst }) => {
-                self.copy_from_offset(ty, *src, *off, *dst)
-            }
-            Tac::Op(tac::Op::AddPtr {
+            tac::Op::AddPtr {
                 lhs,
                 rhs,
                 scale,
                 dst,
-            }) => self.add_ptr(*lhs, *rhs, *scale, *dst),
-            Tac::Op(tac::Op::Truncate { ty: _, src, dst }) => {
-                self.truncate(*src, *dst)
+            } => self.add_ptr(*lhs, *rhs, *scale, *dst),
+            tac::Op::Equal { lhs, rhs, dst, .. } => {
+                self.equality(true, *lhs, *rhs, *dst)
             }
-            Tac::Op(tac::Op::SignExt { ty, src, dst }) => {
-                let v0 = self.expr(*src);
-                let v1 = self.expr(*dst);
-                let src_size = self.operand_size(v0);
-                let dst_size = self.operand_size(v1);
-                if dst_size > src_size && !is_immediate(&self.arena[v0.0]) {
-                    let v2 = self.reg_for(Register::R11, v1);
-                    let v3 = self.alloc(Mir::Op(Op::Movsx(v0, v2, dst_size)));
-                    self.emit(v3);
-                    self.mov(v2, v1)
-                } else {
-                    self.mov(v0, v1)
-                }
+            tac::Op::NotEq { lhs, rhs, dst, .. } => {
+                self.equality(false, *lhs, *rhs, *dst)
             }
-            Tac::Op(tac::Op::ZeroExt { ty: _, src, dst }) => {
-                self.copy(*src, *dst)
+            tac::Op::Less { ty, lhs, rhs, dst } => {
+                self.compare(ty, CondCode::Less, *lhs, *rhs, *dst)
             }
-            Tac::Op(tac::Op::DoubleToInt { ty, src, dst }) => {
-                self.double_to_int(ty, *src, *dst)
+            tac::Op::LessOrEq { ty, lhs, rhs, dst } => {
+                self.compare(ty, CondCode::LessOrEq, *lhs, *rhs, *dst)
             }
-            Tac::Op(tac::Op::DoubleToUlong { ty, src, dst }) => {
-                self.double_to_ulong(ty, *src, *dst)
+            tac::Op::Greater { ty, lhs, rhs, dst } => {
+                self.compare(ty, CondCode::Greater, *lhs, *rhs, *dst)
             }
-            Tac::Op(tac::Op::IntToDouble { src, dst }) => {
-                let signed = match &self.tac_arena[*src] {
-                    Tac::Operand(
-                        tac::Operand::Pseudo(ty, _)
-                        | tac::Operand::Sym(ty, _)
-                        | tac::Operand::Integer { ty, .. },
-                    ) => is_signed(ty),
-                    _ => false,
-                };
-                self.int_to_double(signed, *src, *dst)
+            tac::Op::GreaterOrEq { ty, lhs, rhs, dst } => {
+                self.compare(ty, CondCode::GreaterOrEq, *lhs, *rhs, *dst)
             }
-            Tac::Op(tac::Op::Jump(label)) => self.jump(*label),
-            Tac::Op(tac::Op::JumpOnZero { expr, label }) => {
-                self.jump_on_zero(*expr, *label)
+            // The type of the operation isn't always that of the operands.
+            tac::Op::Copy { src, dst, .. } => {
+                let ty = self.operand_type(*dst);
+                let v0 = self.operand(*src);
+                let v1 = self.operand(*dst);
+                self.copy(&ty, v0, v1);
             }
-            Tac::Op(tac::Op::JumpOnNotZero { expr, label }) => {
-                self.jump_on_not_zero(*expr, *label)
+            tac::Op::CopyToOffset { ty, src, dst, off } => {
+                let v0 = self.operand(*src);
+                let v1 = self.operand(*dst);
+                let v2 = self.part_of(v1, *off, size_of(ty));
+                self.copy(ty, v0, v2);
             }
-            Tac::Meta(tac::Meta::Label(idx)) => self.label(*idx),
-            Tac::Operand(tac::Operand::Sym(ty, name)) => self.alloc(
-                Mir::Operand(Operand::Sym(name.clone(), 0), size_of(ty)),
-            ),
-            Tac::Op(tac::Op::Call {
+            tac::Op::CopyFromOffset { ty, src, off, dst } => {
+                let v0 = self.operand(*src);
+                let v1 = self.part_of(v0, *off, size_of(ty));
+                let v2 = self.operand(*dst);
+                self.copy(ty, v1, v2);
+            }
+            tac::Op::Load { ty, src, dst } => {
+                let v0 = self.pointee(*src, size_of(ty));
+                let v1 = self.operand(*dst);
+                self.copy(ty, v0, v1);
+            }
+            tac::Op::Store { ty, src, dst } => {
+                let v0 = self.operand(*src);
+                let v1 = self.pointee(*dst, size_of(ty));
+                self.copy(ty, v0, v1);
+            }
+            tac::Op::GetAddr { src, dst, .. } => {
+                let v0 = self.operand(*src);
+                let v1 = self.operand(*dst);
+                self.emit_op(Op::Lea(v0, v1, 8));
+            }
+            tac::Op::Truncate { src, dst, .. }
+            | tac::Op::ZeroExt { src, dst, .. } => {
+                let v0 = self.operand(*src);
+                let v1 = self.operand(*dst);
+                self.mov(v0, v1);
+            }
+            tac::Op::SignExt { src, dst, .. } => {
+                let v0 = self.operand(*src);
+                let v1 = self.operand(*dst);
+                self.sign_extend(v0, v1);
+            }
+            tac::Op::DoubleToInt { ty, src, dst }
+            | tac::Op::DoubleToUlong { ty, src, dst } => {
+                let v0 = self.operand(*src);
+                let v1 = self.operand(*dst);
+                self.emit_op(Op::Cvttsd2si(v0, v1, size_of(ty)));
+            }
+            tac::Op::IntToDouble { src, dst } => self.int_to_double(*src, *dst),
+            tac::Op::Jump(label) => {
+                let label = self.operand(*label);
+                self.emit_op(Op::Jmp(label));
+            }
+            tac::Op::JumpOnZero { expr, label } => {
+                self.conditional_jump(true, *expr, *label)
+            }
+            tac::Op::JumpOnNotZero { expr, label } => {
+                self.conditional_jump(false, *expr, *label)
+            }
+            tac::Op::Call {
                 ty,
                 func,
                 args,
                 dst,
-            }) => self.call(ty, *func, args, *dst),
-            Tac::Op(tac::Op::GetAddr { ty, src, dst }) => self.lea(*src, *dst),
-            Tac::Op(tac::Op::Load { ty, src, dst }) => {
-                self.load(ty, *src, *dst)
-            }
-            Tac::Op(tac::Op::Store { ty, src, dst }) => {
-                self.store(ty, *src, *dst)
-            }
-            Tac::Op(tac::Op::Return(ty, expr)) => self.return_stmt(ty, *expr),
-            _ => {
-                unreachable!()
-            }
+            } => self.call(ty, *func, args, *dst),
+            tac::Op::Return(ty, value) => self.return_stmt(ty, *value),
         }
+    }
+
+    // Variables which have to stay in memory as they're used by address.
+    fn aliased_variables(&self, body: &[TacId]) -> HashSet<String> {
+        body.iter()
+            .filter_map(|id| match &self.tac_arena[*id] {
+                Tac::Op(tac::Op::GetAddr { src, .. }) => Some(*src),
+                _ => None,
+            })
+            .filter_map(|src| match &self.tac_arena[src] {
+                Tac::Operand(tac::Operand::Pseudo(_, name)) => {
+                    Some(name.clone())
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     fn function(
@@ -1829,62 +1385,53 @@ impl MirGenerator {
         params: &[TacId],
         body: &[TacId],
     ) {
-        let saved_var_map = std::mem::take(&mut self.var_map);
-        let saved_label_map = std::mem::take(&mut self.label_map);
-        let saved_stack_top = self.stack_top;
-        let saved_mir_len = self.mir_ids.len();
-
+        self.var_map.clear();
+        self.label_map.clear();
+        self.aliased = self.aliased_variables(body);
         self.stack_top = 0;
+        let saved_mir_len = self.mir_ids.len();
 
         let returns_in_memory =
             is_struct_type(return_ty) && classify(return_ty).is_empty();
 
         if returns_in_memory {
-            let v0 = self.stack_variable(&long_type(false), ".return_ptr");
-            let rdi = self.reg_for(Register::Rdi, v0);
-            let v1 = self.mov(rdi, v0);
-            self.emit(v1);
+            let v0 = self.variable(&long_type(false), ".return_ptr");
+            let rdi = self.reg(Register::Rdi, 8);
+            self.mov(rdi, v0);
         }
 
         let locs = self.assign_args(params, returns_in_memory as usize);
 
         for (reg, param, idx) in locs.regs {
-            let v0 = self.expr(param);
-            self.store_eightbyte(reg, v0, idx);
+            let ty = self.operand_type(param);
+            let v0 = self.operand(param);
+            self.store_eightbyte(&ty, reg, v0, idx);
         }
 
         let mut off = 16;
 
         for param in locs.stack {
             let ty = self.operand_type(param);
-            let v0 = self.expr(param);
-            let rbp = self.alloc(Mir::Operand(Operand::Reg(Register::Rbp), 8));
+            let v0 = self.operand(param);
+            let rbp = self.reg(Register::Rbp, 8);
             let v1 =
                 self.alloc(Mir::Operand(Operand::Mem(rbp, off), size_of(&ty)));
-            let v2 = self.copy_bytes(v1, v0, size_of(&ty));
-            self.emit(v2);
+            self.copy(&ty, v1, v0);
             off += stack_arg_size(&ty) as i32;
         }
 
-        for op in body {
-            self.lower_node(*op);
+        for id in body {
+            self.lower_node(*id);
         }
-
-        let stack_align = self.abi.stack_alignment();
-        let stack_size = ((-self.stack_top) as usize + (stack_align - 1))
-            & !(stack_align - 1);
 
         let body_mir: Vec<MirId> =
             self.mir_ids.drain(saved_mir_len..).collect();
 
-        self.var_map = saved_var_map;
-        self.label_map = saved_label_map;
-        self.stack_top = saved_stack_top;
-
         let func = self.alloc(Mir::Object(Object::Function {
             name: name.to_owned(),
             global,
-            stack: stack_size,
+            stack: -self.stack_top as usize,
+            saved: Vec::new(),
             mir: body_mir,
         }));
         self.emit(func);
@@ -1963,501 +1510,29 @@ impl MirGenerator {
         }
     }
 
-    fn return_stmt(&mut self, ty: &TypeRef, lhs: Option<TacId>) -> MirId {
-        let Some(lhs) = lhs else {
-            return self.alloc(Mir::Op(Op::Ret));
-        };
-
-        let v0 = self.expr(lhs);
-
-        if is_struct_type(ty) {
-            let classes = classify(ty);
-
-            if classes.is_empty() {
-                let v1 = self.stack_variable(&long_type(false), ".return_ptr");
-                let rax = self.reg_for(Register::Rax, v1);
-                let v2 = self.mov(v1, rax);
-                self.emit(v2);
-                let v3 =
-                    self.alloc(Mir::Operand(Operand::Mem(rax, 0), size_of(ty)));
-                let v4 = self.copy_bytes(v0, v3, size_of(ty));
-                self.emit(v4);
-            } else {
-                let regs = Self::return_regs(&classes);
-                for (idx, reg) in regs.into_iter().enumerate() {
-                    self.load_eightbyte(v0, idx, reg);
-                }
-            }
-        } else if is_double_type(ty) {
-            let v1 = self.reg_for(Register::Xmm0, v0);
-            if v0 != v1 {
-                let v2 = self.alloc(Mir::Op(Op::Movsd(v0, v1)));
-                self.emit(v2);
-            }
-        } else {
-            let v1 = self.reg_for(Register::Rax, v0);
-            if v0 != v1 {
-                let op_size = self.operand_size(v1);
-                let v2 = self.alloc(Mir::Op(Op::Mov(v0, v1, op_size)));
-                self.emit(v2);
-            }
-        }
-
-        self.alloc(Mir::Op(Op::Ret))
-    }
-
     fn lower_node(&mut self, node: TacId) {
-        let node_data = self.tac_arena[node].clone();
-        match &node_data {
+        match self.tac_arena[node].clone() {
             Tac::Object(tac::Object::Function {
                 name,
                 global,
                 return_ty,
                 params,
                 tac,
-            }) => {
-                self.function(name, *global, return_ty, params, tac);
-            }
+            }) => self.function(&name, global, &return_ty, &params, &tac),
             Tac::Object(tac::Object::Data(
                 ty,
                 name,
                 global,
                 read_only,
                 init,
-            )) => {
-                self.data(name, *global, *read_only, *init, ty);
-            }
+            )) => self.data(&name, global, read_only, init, &ty),
             Tac::Meta(tac::Meta::Label(idx)) => {
-                let label = self.label(*idx);
+                let label = self.label(idx);
                 self.emit(label);
             }
-            Tac::Op(..) => {
-                let expr = self.expr(node);
-                self.emit(expr);
-            }
-            _ => {
-                println!("Got {:#?}", node);
-                unreachable!()
-            }
-        }
-    }
-
-    fn alloc(&mut self, mir: Mir) -> MirId {
-        alloc_mir(&mut self.arena, mir)
-    }
-
-    fn emit(&mut self, mir: MirId) {
-        self.mir_ids.push(mir);
-    }
-
-    #[allow(dead_code)]
-    fn out(&mut self) -> Vec<MirId> {
-        std::mem::take(&mut self.mir_ids)
-    }
-}
-
-struct Fixup {
-    body: Vec<MirId>,
-}
-
-impl Fixup {
-    fn run(stage: &mut MirStage) {
-        let mut fixup = Self { body: Vec::new() };
-        fixup.walk_roots(stage).expect("fixup pass is infallible");
-    }
-
-    fn mov_fixup(
-        stage: &mut MirStage,
-        result: &mut Vec<MirId>,
-        src: MirId,
-        dst: MirId,
-        size: usize,
-    ) {
-        let arena = &mut stage.mir.arena;
-        let dst_is_mem = is_memory(&arena[dst.0]);
-        let src_is_imm = is_immediate(&arena[src.0]);
-        let src_size = operand_size(arena, src);
-        let dst_size = size;
-
-        let v0 = if src_is_imm && src_size != dst_size {
-            match &arena[src.0] {
-                Mir::Operand(Operand::Imm(val), _) => {
-                    let mask = if dst_size >= 8 {
-                        !0u64
-                    } else {
-                        (1u64 << (dst_size * 8)) - 1
-                    };
-                    alloc_mir(
-                        arena,
-                        Mir::Operand(Operand::Imm(val & mask), dst_size),
-                    )
-                }
-                _ => unreachable!(),
-            }
-        } else {
-            src
-        };
-
-        let v0_is_large_imm = is_large_immediate(&arena[v0.0]);
-        let v0_is_mem = is_memory(&arena[v0.0]);
-
-        let v1 = if (v0_is_mem || v0_is_large_imm) && dst_is_mem {
-            let load_size = operand_size(arena, v0).min(dst_size);
-            let r11 = alloc_mir(
-                arena,
-                Mir::Operand(Operand::Reg(Register::R11), load_size),
-            );
-            result.push(alloc_mir(arena, Mir::Op(Op::Mov(v0, r11, load_size))));
-            r11
-        } else {
-            v0
-        };
-
-        let v1_size = operand_size(arena, v1);
-
-        if dst_size > v1_size {
-            let v2 = reg_for(arena, Register::R11, dst);
-            let r11d =
-                alloc_mir(arena, Mir::Operand(Operand::Reg(Register::R11), 4));
-            let op = if v1_size < 4 {
-                Op::Movzx(v1, r11d, 4)
-            } else {
-                Op::Mov(v1, r11d, v1_size)
-            };
-            result.push(alloc_mir(arena, Mir::Op(op)));
-
-            result.push(alloc_mir(arena, Mir::Op(Op::Mov(v2, dst, dst_size))));
-        } else {
-            result.push(alloc_mir(arena, Mir::Op(Op::Mov(v1, dst, dst_size))));
-        }
-    }
-
-    fn shift_fixup(
-        stage: &mut MirStage,
-        result: &mut Vec<MirId>,
-        src: MirId,
-        dst: MirId,
-        size: usize,
-        variant: fn(MirId, MirId, usize) -> Op,
-    ) {
-        let arena = &mut stage.mir.arena;
-        let src_is_imm = is_immediate(&arena[src.0]);
-        let src_is_reg = is_register(&arena[src.0]);
-
-        let v0 = if !src_is_imm && !src_is_reg {
-            let cl =
-                alloc_mir(arena, Mir::Operand(Operand::Reg(Register::Rcx), 1));
-            result.push(alloc_mir(arena, Mir::Op(Op::Mov(src, cl, 1))));
-            cl
-        } else if src_is_reg && operand_size(arena, src) == 1 {
-            src
-        } else if src_is_reg {
-            let cl =
-                alloc_mir(arena, Mir::Operand(Operand::Reg(Register::Rcx), 1));
-            result.push(alloc_mir(arena, Mir::Op(Op::Mov(src, cl, 1))));
-            cl
-        } else if let Mir::Operand(Operand::Imm(count), _) = &arena[src.0] {
-            let count = count & (size.max(4) as u64 * 8 - 1);
-            alloc_mir(arena, Mir::Operand(Operand::Imm(count), 1))
-        } else {
-            src
-        };
-
-        result.push(alloc_mir(arena, Mir::Op(variant(v0, dst, size))));
-    }
-
-    fn imul_fixup(
-        stage: &mut MirStage,
-        result: &mut Vec<MirId>,
-        src: MirId,
-        dst: MirId,
-        size: usize,
-    ) {
-        let arena = &mut stage.mir.arena;
-        let dst_is_mem = is_memory(&arena[dst.0]);
-        let src_is_imm = is_immediate(&arena[src.0]);
-
-        let v0 = if dst_is_mem {
-            let v1 = reg_for(arena, Register::R10, dst);
-            let load_size = operand_size(arena, dst);
-            result.push(alloc_mir(arena, Mir::Op(Op::Mov(dst, v1, load_size))));
-            v1
-        } else {
-            dst
-        };
-
-        let v2 = if src_is_imm {
-            let v3 = reg_for(arena, Register::R11, src);
-            let load_size = operand_size(arena, src);
-            result.push(alloc_mir(arena, Mir::Op(Op::Mov(src, v3, load_size))));
-            v3
-        } else {
-            src
-        };
-
-        result.push(alloc_mir(arena, Mir::Op(Op::Imul(v2, v0, size))));
-
-        if dst_is_mem && v0 != dst {
-            result.push(alloc_mir(arena, Mir::Op(Op::Mov(v0, dst, size))));
-        }
-    }
-
-    fn alu_fixup(
-        stage: &mut MirStage,
-        result: &mut Vec<MirId>,
-        src: MirId,
-        dst: MirId,
-        size: usize,
-        variant: fn(MirId, MirId, usize) -> Op,
-    ) {
-        let arena = &mut stage.mir.arena;
-        let dst_is_imm = is_immediate(&arena[dst.0]);
-
-        let v0 = if dst_is_imm {
-            let v1 = reg_for(arena, Register::R10, dst);
-            let load_size = operand_size(arena, dst);
-            result.push(alloc_mir(arena, Mir::Op(Op::Mov(dst, v1, load_size))));
-            v1
-        } else {
-            dst
-        };
-
-        let src_is_mem = is_memory(&arena[src.0]);
-        let src_is_large_imm = is_large_immediate(&arena[src.0]);
-
-        let v2 = if (src_is_mem && is_memory(&arena[v0.0])) || src_is_large_imm
-        {
-            let v3 = reg_for(arena, Register::R11, src);
-            let load_size = operand_size(arena, src);
-            result.push(alloc_mir(arena, Mir::Op(Op::Mov(src, v3, load_size))));
-            v3
-        } else {
-            src
-        };
-
-        result.push(alloc_mir(arena, Mir::Op(variant(v2, v0, size))));
-    }
-
-    fn alu_visit(
-        &mut self,
-        stage: &mut MirStage,
-        id: MirId,
-        variant: fn(MirId, MirId, usize) -> Op,
-    ) -> Result<(), Error> {
-        let (src, dst, size) = match &stage.mir[id] {
-            Mir::Op(Op::Add(src, dst, size))
-            | Mir::Op(Op::Sub(src, dst, size))
-            | Mir::Op(Op::And(src, dst, size))
-            | Mir::Op(Op::Or(src, dst, size))
-            | Mir::Op(Op::Xor(src, dst, size))
-            | Mir::Op(Op::Cmp(src, dst, size)) => (*src, *dst, *size),
+            Tac::Op(op) => self.op(&op),
             _ => unreachable!(),
-        };
-        Self::alu_fixup(stage, &mut self.body, src, dst, size, variant);
-        Ok(())
-    }
-
-    fn shift_visit(
-        &mut self,
-        stage: &mut MirStage,
-        id: MirId,
-        variant: fn(MirId, MirId, usize) -> Op,
-    ) -> Result<(), Error> {
-        let (src, dst, size) = match &stage.mir[id] {
-            Mir::Op(Op::Shl(src, dst, size))
-            | Mir::Op(Op::Shr(src, dst, size))
-            | Mir::Op(Op::Sar(src, dst, size)) => (*src, *dst, *size),
-            _ => unreachable!(),
-        };
-        Self::shift_fixup(stage, &mut self.body, src, dst, size, variant);
-        Ok(())
-    }
-}
-
-impl MirVisitor for Fixup {
-    fn enter(&mut self, stage: &mut MirStage, id: MirId) -> Result<(), Error> {
-        if let Mir::Object(Object::Function { .. }) = &stage.mir[id] {
-            self.body.clear();
         }
-        Ok(())
-    }
-
-    fn visit(&mut self, stage: &mut MirStage, id: MirId) -> Result<(), Error> {
-        match &stage.mir[id] {
-            Mir::Object(Object::Function { .. }) => {
-                self.visit_function(stage, id)
-            }
-            Mir::Op(Op::Mov(..)) => self.visit_mov(stage, id),
-            Mir::Op(Op::Add(..)) => self.visit_add(stage, id),
-            Mir::Op(Op::Sub(..)) => self.visit_sub(stage, id),
-            Mir::Op(Op::And(..)) => self.visit_and(stage, id),
-            Mir::Op(Op::Or(..)) => self.visit_or(stage, id),
-            Mir::Op(Op::Xor(..)) => self.visit_xor(stage, id),
-            Mir::Op(Op::Imul(..)) => self.visit_imul(stage, id),
-            Mir::Op(Op::Cmp(..)) => self.visit_cmp(stage, id),
-            Mir::Op(Op::Shl(..)) => self.visit_shl(stage, id),
-            Mir::Op(Op::Shr(..)) => self.visit_shr(stage, id),
-            Mir::Op(Op::Sar(..)) => self.visit_sar(stage, id),
-            Mir::Op(_) | Mir::Meta(Meta::Label(_)) => {
-                self.body.push(id);
-                Ok(())
-            }
-            Mir::Operand(..) | Mir::Object(..) => Ok(()),
-        }
-    }
-
-    fn visit_mov(
-        &mut self,
-        stage: &mut MirStage,
-        id: MirId,
-    ) -> Result<(), Error> {
-        let (src, dst, size) = match &stage.mir[id] {
-            Mir::Op(Op::Mov(src, dst, size)) => (*src, *dst, *size),
-            _ => unreachable!(),
-        };
-        Self::mov_fixup(stage, &mut self.body, src, dst, size);
-        Ok(())
-    }
-
-    fn visit_add(
-        &mut self,
-        stage: &mut MirStage,
-        id: MirId,
-    ) -> Result<(), Error> {
-        self.alu_visit(stage, id, Op::Add)
-    }
-
-    fn visit_sub(
-        &mut self,
-        stage: &mut MirStage,
-        id: MirId,
-    ) -> Result<(), Error> {
-        self.alu_visit(stage, id, Op::Sub)
-    }
-
-    fn visit_and(
-        &mut self,
-        stage: &mut MirStage,
-        id: MirId,
-    ) -> Result<(), Error> {
-        self.alu_visit(stage, id, Op::And)
-    }
-
-    fn visit_or(
-        &mut self,
-        stage: &mut MirStage,
-        id: MirId,
-    ) -> Result<(), Error> {
-        self.alu_visit(stage, id, Op::Or)
-    }
-
-    fn visit_xor(
-        &mut self,
-        stage: &mut MirStage,
-        id: MirId,
-    ) -> Result<(), Error> {
-        self.alu_visit(stage, id, Op::Xor)
-    }
-
-    fn visit_imul(
-        &mut self,
-        stage: &mut MirStage,
-        id: MirId,
-    ) -> Result<(), Error> {
-        let (src, dst, size) = match &stage.mir[id] {
-            Mir::Op(Op::Imul(src, dst, size)) => (*src, *dst, *size),
-            _ => unreachable!(),
-        };
-        Self::imul_fixup(stage, &mut self.body, src, dst, size);
-        Ok(())
-    }
-
-    fn visit_cmp(
-        &mut self,
-        stage: &mut MirStage,
-        id: MirId,
-    ) -> Result<(), Error> {
-        self.alu_visit(stage, id, Op::Cmp)
-    }
-
-    fn visit_shl(
-        &mut self,
-        stage: &mut MirStage,
-        id: MirId,
-    ) -> Result<(), Error> {
-        self.shift_visit(stage, id, Op::Shl)
-    }
-
-    fn visit_shr(
-        &mut self,
-        stage: &mut MirStage,
-        id: MirId,
-    ) -> Result<(), Error> {
-        self.shift_visit(stage, id, Op::Shr)
-    }
-
-    fn visit_sar(
-        &mut self,
-        stage: &mut MirStage,
-        id: MirId,
-    ) -> Result<(), Error> {
-        self.shift_visit(stage, id, Op::Sar)
-    }
-
-    fn visit_function(
-        &mut self,
-        stage: &mut MirStage,
-        id: MirId,
-    ) -> Result<(), Error> {
-        let body = std::mem::take(&mut self.body);
-        if let Mir::Object(Object::Function { mir, .. }) =
-            &mut stage.mir.arena[id.0]
-        {
-            self.body = std::mem::replace(mir, body);
-            self.body.clear();
-        } else {
-            self.body = body;
-        }
-        Ok(())
-    }
-}
-
-struct RegisterAllocator;
-
-impl RegisterAllocator {
-    fn run(stage: &mut MirStage) {
-        let mut allocator = Self;
-        allocator
-            .walk_roots(stage)
-            .expect("register allocator is infallible");
-    }
-
-    fn visit_local_variable(&mut self, _id: MirId, _offset: i32, _size: usize) {
-    }
-}
-
-impl MirVisitor for RegisterAllocator {
-    fn visit_mem(
-        &mut self,
-        stage: &mut MirStage,
-        id: MirId,
-    ) -> Result<(), Error> {
-        let Mir::Operand(Operand::Mem(base, offset), size) = &stage.mir[id]
-        else {
-            return Ok(());
-        };
-
-        let Mir::Operand(Operand::Reg(Register::Rbp), _) = &stage.mir[*base]
-        else {
-            return Ok(());
-        };
-
-        if *offset >= 0 {
-            return Ok(());
-        }
-
-        self.visit_local_variable(id, *offset, *size);
-        Ok(())
     }
 }
 
@@ -2470,6 +1545,9 @@ impl AbstractMirGenerator for MirGenerator {
             mir_ids: vec![],
             var_map: VarMap::new(),
             label_map: LabelMap::new(),
+            next_label: 0,
+            aliased: HashSet::new(),
+            pseudos: Vec::new(),
             fp_consts: Vec::new(),
             stack_top: 0,
             tac_arena: TacArena {
@@ -2483,6 +1561,15 @@ impl AbstractMirGenerator for MirGenerator {
     fn lower(&mut self, stage: AirStage) -> Self::Mir {
         let mut tac = stage.tac;
         let top_level = std::mem::take(&mut tac.top_level);
+        self.next_label = tac
+            .arena
+            .iter()
+            .filter_map(|node| match node {
+                Tac::Meta(tac::Meta::Label(idx)) => Some(idx + 1),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0);
         self.tac_arena = tac;
         for &tac_id in &top_level {
             self.lower_node(tac_id);
@@ -2494,9 +1581,10 @@ impl AbstractMirGenerator for MirGenerator {
                 arena: std::mem::take(&mut self.arena),
                 top_level: std::mem::take(&mut self.mir_ids),
             },
+            pseudos: std::mem::take(&mut self.pseudos),
         };
-        Fixup::run(&mut stage);
         RegisterAllocator::run(&mut stage);
+        Fixup::run(&mut stage);
 
         stage
     }
@@ -2540,58 +1628,24 @@ fn stack_arg_size(ty: &TypeRef) -> usize {
     size_of(ty).next_multiple_of(8)
 }
 
-fn alloc_mir(arena: &mut Vec<Mir>, mir: Mir) -> MirId {
+pub fn alloc_mir(arena: &mut Vec<Mir>, mir: Mir) -> MirId {
     let id = MirId(arena.len());
     arena.push(mir);
     id
 }
 
-fn operand_size(arena: &[Mir], operand: MirId) -> usize {
+pub fn operand_size(arena: &[Mir], operand: MirId) -> usize {
     match &arena[operand.0] {
         Mir::Operand(_, size) => *size,
         _ => unreachable!(),
     }
 }
 
-fn reg_for(arena: &mut Vec<Mir>, reg: Register, src: MirId) -> MirId {
-    match &arena[src.0] {
-        Mir::Operand(_, size) => {
-            alloc_mir(arena, Mir::Operand(Operand::Reg(reg), *size))
-        }
-        _ => unreachable!(),
-    }
-}
-
-fn is_immediate(mir: &Mir) -> bool {
-    matches!(mir, Mir::Operand(Operand::Imm(_), _))
-}
-
-fn is_large_immediate(mir: &Mir) -> bool {
-    match mir {
-        Mir::Operand(Operand::Imm(val), size) => {
-            if *size > 4 {
-                return true;
-            }
-
-            if *val > i32::MAX as u64 {
-                return true;
-            }
-
-            false
-        }
-        _ => false,
-    }
-}
-
-fn is_memory(mir: &Mir) -> bool {
+pub fn is_memory(mir: &Mir) -> bool {
     matches!(
         mir,
         Mir::Operand(Operand::Mem(_, _), _)
             | Mir::Operand(Operand::Sym(..), _)
             | Mir::Operand(Operand::Idx { .. }, _)
     )
-}
-
-fn is_register(mir: &Mir) -> bool {
-    matches!(mir, Mir::Operand(Operand::Reg(_), _))
 }

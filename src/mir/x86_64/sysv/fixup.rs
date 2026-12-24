@@ -1,0 +1,452 @@
+//  SPDX-License-Identifier: MIT
+/*
+ *  Copyright (c) 2025 Andrew Scott-Jones
+ *
+ *  Permission is hereby granted, free of charge, to any person obtaining a
+ *  copy of this software and associated documentation files (the "Software"),
+ *  to deal in the Software without restriction, including without limitation
+ *  the rights to use, copy, modify, merge, publish, distribute, sublicense,
+ *  and/or sell copies of the Software, and to permit persons to whom the
+ *  Software is furnished to do so, subject to the following conditions:
+ *
+ *  The above copyright notice and this permission notice shall be included in
+ *  all copies or substantial portions of the Software.
+ *
+ *  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+ *  OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ *  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ *  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ *  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+ *  FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+ *  DEALINGS IN THE SOFTWARE.
+ */
+
+use super::mir::*;
+use crate::errors::Error;
+use crate::walk::Pass;
+use crate::walk::mir::MirVisitor;
+
+// Rewrites instructions which can't be encoded, once it's known which operands
+// are in memory. The registers used to do so are never allocated.
+pub struct Fixup {
+    body: Vec<MirId>,
+    saved: Vec<Register>,
+}
+
+const GP_SCRATCH: [Register; 2] = [Register::R10, Register::R11];
+const XMM_SCRATCH: [Register; 2] = [Register::Xmm14, Register::Xmm15];
+
+impl Fixup {
+    pub fn run(stage: &mut MirStage) {
+        let mut fixup = Self {
+            body: Vec::new(),
+            saved: Vec::new(),
+        };
+        fixup.walk_roots(stage).expect("fixup pass is infallible");
+    }
+
+    fn emit(&mut self, stage: &mut MirStage, op: Op) {
+        let id = alloc_mir(&mut stage.mir.arena, Mir::Op(op));
+        self.body.push(id);
+    }
+
+    fn reg(stage: &mut MirStage, reg: Register, size: usize) -> MirId {
+        alloc_mir(&mut stage.mir.arena, Mir::Operand(Operand::Reg(reg), size))
+    }
+
+    fn load(
+        &mut self,
+        stage: &mut MirStage,
+        src: MirId,
+        scratch: Register,
+    ) -> MirId {
+        let size = operand_size(&stage.mir.arena, src);
+        let reg = Self::reg(stage, scratch, size);
+        if scratch.is_xmm() {
+            self.emit(stage, Op::Movsd(src, reg));
+        } else {
+            self.emit(stage, Op::Mov(src, reg, size));
+        }
+        reg
+    }
+
+    // Loads the parts of an address which were themselves spilled.
+    fn address(
+        &mut self,
+        stage: &mut MirStage,
+        operand: MirId,
+        scratch: Register,
+    ) -> MirId {
+        let Mir::Operand(op, size) = stage.mir[operand].clone() else {
+            unreachable!()
+        };
+
+        let op = match op {
+            Operand::Mem(base, off) if is_memory(&stage.mir[base]) => {
+                Operand::Mem(self.load(stage, base, scratch), off)
+            }
+            Operand::Idx {
+                mut base,
+                mut index,
+                scale,
+                off,
+            } => {
+                if is_memory(&stage.mir[base]) {
+                    base = self.load(stage, base, GP_SCRATCH[0]);
+                }
+                if is_memory(&stage.mir[index]) {
+                    index = self.load(stage, index, GP_SCRATCH[1]);
+                }
+                Operand::Idx {
+                    base,
+                    index,
+                    scale,
+                    off,
+                }
+            }
+            _ => return operand,
+        };
+
+        alloc_mir(&mut stage.mir.arena, Mir::Operand(op, size))
+    }
+
+    // Copies between two operands of the same size.
+    fn copy(
+        &mut self,
+        stage: &mut MirStage,
+        src: MirId,
+        dst: MirId,
+        size: usize,
+        is_double: bool,
+    ) {
+        if is_same_place(stage, src, dst) {
+            return;
+        }
+
+        let mut src = self.address(stage, src, Register::R11);
+        if is_memory(&stage.mir[dst])
+            && (is_memory(&stage.mir[src])
+                || is_large_immediate(&stage.mir[src]))
+        {
+            let scratch = if is_double {
+                Register::Xmm14
+            } else {
+                Register::R11
+            };
+            src = self.load(stage, src, scratch);
+        }
+        let dst = self.address(stage, dst, Register::R10);
+
+        if is_double {
+            self.emit(stage, Op::Movsd(src, dst));
+        } else {
+            self.emit(stage, Op::Mov(src, dst, size));
+        }
+    }
+
+    // For instructions which can only write to a register.
+    fn write_reg(
+        &mut self,
+        stage: &mut MirStage,
+        dst: MirId,
+        is_double: bool,
+        op: impl Fn(MirId) -> Op,
+    ) {
+        if !is_memory(&stage.mir[dst]) {
+            self.emit(stage, op(dst));
+            return;
+        }
+
+        let scratch = if is_double {
+            Register::Xmm15
+        } else {
+            Register::R11
+        };
+        let size = operand_size(&stage.mir.arena, dst);
+        let reg = Self::reg(stage, scratch, size);
+        self.emit(stage, op(reg));
+        self.copy(stage, reg, dst, size, is_double);
+    }
+
+    fn binary(
+        &mut self,
+        stage: &mut MirStage,
+        src: MirId,
+        dst: MirId,
+        size: usize,
+        op: fn(MirId, MirId, usize) -> Op,
+    ) {
+        let src = if is_large_immediate(&stage.mir[src])
+            || (is_memory(&stage.mir[src]) && is_memory(&stage.mir[dst]))
+        {
+            self.load(stage, src, Register::R11)
+        } else {
+            src
+        };
+
+        self.emit(stage, op(src, dst, size));
+    }
+
+    fn cmp(
+        &mut self,
+        stage: &mut MirStage,
+        src: MirId,
+        dst: MirId,
+        size: usize,
+    ) {
+        let dst = if is_immediate(&stage.mir[dst]) {
+            self.load(stage, dst, Register::R10)
+        } else {
+            dst
+        };
+
+        self.binary(stage, src, dst, size, Op::Cmp);
+    }
+
+    fn imul(
+        &mut self,
+        stage: &mut MirStage,
+        src: MirId,
+        dst: MirId,
+        size: usize,
+    ) {
+        if !is_memory(&stage.mir[dst]) {
+            self.binary(stage, src, dst, size, Op::Imul);
+            return;
+        }
+
+        let reg = self.load(stage, dst, Register::R10);
+        self.binary(stage, src, reg, size, Op::Imul);
+        self.emit(stage, Op::Mov(reg, dst, size));
+    }
+
+    fn double_binary(
+        &mut self,
+        stage: &mut MirStage,
+        src: MirId,
+        dst: MirId,
+        op: fn(MirId, MirId) -> Op,
+        writes: bool,
+    ) {
+        let reg = if is_memory(&stage.mir[dst]) {
+            self.load(stage, dst, XMM_SCRATCH[1])
+        } else {
+            dst
+        };
+
+        self.emit(stage, op(src, reg));
+
+        if writes && reg != dst {
+            self.emit(stage, Op::Movsd(reg, dst));
+        }
+    }
+
+    fn xorpd(&mut self, stage: &mut MirStage, src: MirId, dst: MirId) {
+        // This would need a memory operand to be 16 byte aligned.
+        let src = if is_memory(&stage.mir[src]) {
+            self.load(stage, src, XMM_SCRATCH[0])
+        } else {
+            src
+        };
+
+        self.double_binary(stage, src, dst, Op::Xorpd, true);
+    }
+
+    fn movzx(
+        &mut self,
+        stage: &mut MirStage,
+        src: MirId,
+        dst: MirId,
+        size: usize,
+    ) {
+        // Writing the low half of a register clears the rest of it.
+        if operand_size(&stage.mir.arena, src) < 4 {
+            self.write_reg(stage, dst, false, |dst| Op::Movzx(src, dst, size));
+            return;
+        }
+
+        let reg = match &stage.mir[dst] {
+            Mir::Operand(Operand::Reg(reg), _) => *reg,
+            _ => Register::R11,
+        };
+        let low = Self::reg(stage, reg, 4);
+        self.emit(stage, Op::Mov(src, low, 4));
+        let whole = Self::reg(stage, reg, size);
+        self.copy(stage, whole, dst, size, false);
+    }
+
+    fn div(
+        &mut self,
+        stage: &mut MirStage,
+        src: MirId,
+        size: usize,
+        op: fn(MirId, usize) -> Op,
+    ) {
+        let src = if is_immediate(&stage.mir[src]) {
+            self.load(stage, src, Register::R11)
+        } else {
+            src
+        };
+
+        self.emit(stage, op(src, size));
+    }
+
+    fn op(&mut self, stage: &mut MirStage, id: MirId) {
+        let Mir::Op(op) = stage.mir[id].clone() else {
+            unreachable!()
+        };
+
+        match op {
+            Op::Mov(src, dst, size) => self.copy(stage, src, dst, size, false),
+            Op::Movsd(src, dst) => self.copy(stage, src, dst, 8, true),
+            Op::Movsx(src, dst, size) => {
+                self.write_reg(stage, dst, false, |dst| {
+                    Op::Movsx(src, dst, size)
+                })
+            }
+            Op::Movzx(src, dst, size) => self.movzx(stage, src, dst, size),
+            Op::Lea(src, dst, size) => {
+                let src = self.address(stage, src, Register::R10);
+                self.write_reg(stage, dst, false, |dst| {
+                    Op::Lea(src, dst, size)
+                });
+            }
+            Op::Cvttsd2si(src, dst, size) => {
+                self.write_reg(stage, dst, false, |dst| {
+                    Op::Cvttsd2si(src, dst, size)
+                })
+            }
+            Op::Cvtsi2sd(src, dst, size) => {
+                let src = if is_immediate(&stage.mir[src]) {
+                    self.load(stage, src, Register::R10)
+                } else {
+                    src
+                };
+                self.write_reg(stage, dst, true, |dst| {
+                    Op::Cvtsi2sd(src, dst, size)
+                });
+            }
+            Op::Add(src, dst, size) => {
+                self.binary(stage, src, dst, size, Op::Add)
+            }
+            Op::Sub(src, dst, size) => {
+                self.binary(stage, src, dst, size, Op::Sub)
+            }
+            Op::And(src, dst, size) => {
+                self.binary(stage, src, dst, size, Op::And)
+            }
+            Op::Or(src, dst, size) => {
+                self.binary(stage, src, dst, size, Op::Or)
+            }
+            Op::Xor(src, dst, size) => {
+                self.binary(stage, src, dst, size, Op::Xor)
+            }
+            Op::Imul(src, dst, size) => self.imul(stage, src, dst, size),
+            Op::Cmp(src, dst, size) => self.cmp(stage, src, dst, size),
+            Op::Idiv(src, size) => self.div(stage, src, size, Op::Idiv),
+            Op::Div(src, size) => self.div(stage, src, size, Op::Div),
+            Op::Addsd(src, dst) => {
+                self.double_binary(stage, src, dst, Op::Addsd, true)
+            }
+            Op::Subsd(src, dst) => {
+                self.double_binary(stage, src, dst, Op::Subsd, true)
+            }
+            Op::Mulsd(src, dst) => {
+                self.double_binary(stage, src, dst, Op::Mulsd, true)
+            }
+            Op::Divsd(src, dst) => {
+                self.double_binary(stage, src, dst, Op::Divsd, true)
+            }
+            Op::Ucomisd(src, dst) => {
+                self.double_binary(stage, src, dst, Op::Ucomisd, false)
+            }
+            Op::Xorpd(src, dst) => self.xorpd(stage, src, dst),
+            Op::Push(src, size) => {
+                let src = if is_large_immediate(&stage.mir[src]) {
+                    self.load(stage, src, Register::R11)
+                } else {
+                    src
+                };
+                self.emit(stage, Op::Push(src, size));
+            }
+            Op::Ret(_) => {
+                for reg in self.saved.clone().into_iter().rev() {
+                    let reg = Self::reg(stage, reg, 8);
+                    self.emit(stage, Op::Pop(reg, 8));
+                }
+                self.body.push(id);
+            }
+            Op::Not(..)
+            | Op::Neg(..)
+            | Op::Shl(..)
+            | Op::Shr(..)
+            | Op::Sar(..)
+            | Op::Pop(..)
+            | Op::Call(..)
+            | Op::PushBytes(_)
+            | Op::PopBytes(_)
+            | Op::Jmp(_)
+            | Op::Jcc { .. }
+            | Op::Setcc { .. }
+            | Op::Cqo(_) => self.body.push(id),
+        }
+    }
+}
+
+impl MirVisitor for Fixup {
+    fn enter(&mut self, stage: &mut MirStage, id: MirId) -> Result<(), Error> {
+        if let Mir::Object(Object::Function { saved, .. }) = &stage.mir[id] {
+            self.saved = saved.clone();
+            for reg in self.saved.clone() {
+                let reg = Self::reg(stage, reg, 8);
+                self.emit(stage, Op::Push(reg, 8));
+            }
+        }
+        Ok(())
+    }
+
+    fn visit(&mut self, stage: &mut MirStage, id: MirId) -> Result<(), Error> {
+        match &mut stage.mir.arena[id.0] {
+            Mir::Object(Object::Function { mir, .. }) => {
+                *mir = std::mem::take(&mut self.body);
+            }
+            Mir::Op(_) => self.op(stage, id),
+            Mir::Meta(Meta::Label(_)) => self.body.push(id),
+            Mir::Operand(..) | Mir::Object(..) => {}
+        }
+        Ok(())
+    }
+}
+
+fn is_same_place(stage: &MirStage, a: MirId, b: MirId) -> bool {
+    let (Mir::Operand(a, _), Mir::Operand(b, _)) =
+        (&stage.mir[a], &stage.mir[b])
+    else {
+        return false;
+    };
+
+    match (a, b) {
+        (Operand::Reg(a), Operand::Reg(b)) => a == b,
+        (Operand::Mem(a, a_off), Operand::Mem(b, b_off)) => {
+            a_off == b_off
+                && matches!(
+                    (&stage.mir[*a], &stage.mir[*b]),
+                    (
+                        Mir::Operand(Operand::Reg(a), _),
+                        Mir::Operand(Operand::Reg(b), _),
+                    ) if a == b
+                )
+        }
+        _ => false,
+    }
+}
+
+fn is_immediate(mir: &Mir) -> bool {
+    matches!(mir, Mir::Operand(Operand::Imm(_), _))
+}
+
+// Only a move to a register can have a 64 bit immediate.
+fn is_large_immediate(mir: &Mir) -> bool {
+    matches!(mir, Mir::Operand(Operand::Imm(value), _)
+        if i32::try_from(*value as i64).is_err())
+}

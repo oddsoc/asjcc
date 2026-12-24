@@ -126,60 +126,6 @@ impl Vars {
     }
 }
 
-#[derive(Clone, PartialEq)]
-struct BitSet(Vec<u64>);
-
-impl BitSet {
-    fn empty(len: usize) -> Self {
-        Self(vec![0; len.div_ceil(64)])
-    }
-
-    // Any bits past the end are also set.
-    fn full(len: usize) -> Self {
-        Self(vec![!0; len.div_ceil(64)])
-    }
-
-    fn from_flags(flags: &[bool]) -> Self {
-        let mut set = Self::empty(flags.len());
-        for (idx, flag) in flags.iter().enumerate() {
-            if *flag {
-                set.insert(idx);
-            }
-        }
-        set
-    }
-
-    fn contains(&self, idx: usize) -> bool {
-        self.0[idx / 64] & (1 << (idx % 64)) != 0
-    }
-
-    fn insert(&mut self, idx: usize) {
-        self.0[idx / 64] |= 1 << (idx % 64);
-    }
-
-    fn remove(&mut self, idx: usize) {
-        self.0[idx / 64] &= !(1 << (idx % 64));
-    }
-
-    fn union(&mut self, other: &Self) {
-        for (a, b) in self.0.iter_mut().zip(&other.0) {
-            *a |= b;
-        }
-    }
-
-    fn intersect(&mut self, other: &Self) {
-        for (a, b) in self.0.iter_mut().zip(&other.0) {
-            *a &= b;
-        }
-    }
-
-    fn subtract(&mut self, other: &Self) {
-        for (a, b) in self.0.iter_mut().zip(&other.0) {
-            *a &= !b;
-        }
-    }
-}
-
 fn sources(op: &Op) -> Vec<TacId> {
     op.clone().sources_mut().into_iter().map(|id| *id).collect()
 }

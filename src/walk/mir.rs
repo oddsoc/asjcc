@@ -35,11 +35,10 @@ impl Tree for MirStage {
     fn child(&self, id: MirId, index: usize) -> Option<MirId> {
         match &self.mir[id] {
             Mir::Op(op) => match op {
-                Op::Ret
+                Op::Ret(_)
                 | Op::PushBytes(_)
                 | Op::PopBytes(_)
                 | Op::Jmp(_)
-                | Op::Jnz(_)
                 | Op::Jcc { .. }
                 | Op::Cqo(_) => None,
                 Op::Lea(a, b, ..)
@@ -57,13 +56,12 @@ impl Tree for MirStage {
                 | Op::And(a, b, ..)
                 | Op::Or(a, b, ..)
                 | Op::Xor(a, b, ..)
-                | Op::Cmp(a, b, ..)
-                | Op::Test(a, b) => match index {
+                | Op::Cmp(a, b, ..) => match index {
                     0 => Some(*a),
                     1 => Some(*b),
                     _ => None,
                 },
-                Op::Push(a, ..) => {
+                Op::Push(a, ..) | Op::Pop(a, ..) => {
                     if index == 0 {
                         Some(*a)
                     } else {
@@ -83,10 +81,9 @@ impl Tree for MirStage {
                 },
                 Op::Not(a, ..)
                 | Op::Neg(a, ..)
-                | Op::Mul(a, ..)
                 | Op::Idiv(a, ..)
                 | Op::Div(a, ..)
-                | Op::Call(a) => {
+                | Op::Call(a, _) => {
                     if index == 0 {
                         Some(*a)
                     } else {
@@ -102,7 +99,10 @@ impl Tree for MirStage {
                 }
             },
             Mir::Operand(op, _) => match op {
-                Operand::Imm(_) | Operand::Reg(_) | Operand::Sym(..) => None,
+                Operand::Imm(_)
+                | Operand::Pseudo(_)
+                | Operand::Reg(_)
+                | Operand::Sym(..) => None,
                 Operand::Mem(base, _) => {
                     if index == 0 {
                         Some(*base)
@@ -144,7 +144,7 @@ pub trait MirVisitor {
 
     fn visit(&mut self, stage: &mut MirStage, id: MirId) -> Result<(), Error> {
         match &stage.mir[id] {
-            Mir::Op(Op::Ret) => self.visit_ret(stage, id),
+            Mir::Op(Op::Ret(_)) => self.visit_ret(stage, id),
             Mir::Op(Op::Lea(..)) => self.visit_lea(stage, id),
             Mir::Op(Op::Mov(..)) => self.visit_mov(stage, id),
             Mir::Op(Op::Movsd(..)) => self.visit_movsd(stage, id),
@@ -155,7 +155,6 @@ pub trait MirVisitor {
             Mir::Op(Op::Not(..)) => self.visit_not(stage, id),
             Mir::Op(Op::Neg(..)) => self.visit_neg(stage, id),
             Mir::Op(Op::Imul(..)) => self.visit_imul(stage, id),
-            Mir::Op(Op::Mul(..)) => self.visit_mul(stage, id),
             Mir::Op(Op::Idiv(..)) => self.visit_idiv(stage, id),
             Mir::Op(Op::Div(..)) => self.visit_div(stage, id),
             Mir::Op(Op::Add(..)) => self.visit_add(stage, id),
@@ -170,20 +169,20 @@ pub trait MirVisitor {
             Mir::Op(Op::Cmp(..)) => self.visit_cmp(stage, id),
             Mir::Op(Op::Ucomisd(..)) => self.visit_ucomisd(stage, id),
             Mir::Op(Op::Push(..)) => self.visit_push(stage, id),
+            Mir::Op(Op::Pop(..)) => self.visit_pop(stage, id),
             Mir::Op(Op::Call(..)) => self.visit_call(stage, id),
             Mir::Op(Op::PushBytes(_)) => self.visit_push_bytes(stage, id),
             Mir::Op(Op::PopBytes(_)) => self.visit_pop_bytes(stage, id),
             Mir::Op(Op::Jmp(..)) => self.visit_jmp(stage, id),
-            Mir::Op(Op::Jnz(..)) => self.visit_jnz(stage, id),
             Mir::Op(Op::Jcc { .. }) => self.visit_jcc(stage, id),
             Mir::Op(Op::Setcc { .. }) => self.visit_setcc(stage, id),
-            Mir::Op(Op::Test(..)) => self.visit_test(stage, id),
             Mir::Op(Op::Cqo(_)) => self.visit_cqo(stage, id),
             Mir::Op(Op::Addsd(..)) => self.visit_addsd(stage, id),
             Mir::Op(Op::Subsd(..)) => self.visit_subsd(stage, id),
             Mir::Op(Op::Mulsd(..)) => self.visit_mulsd(stage, id),
             Mir::Op(Op::Divsd(..)) => self.visit_divsd(stage, id),
             Mir::Operand(Operand::Imm(_), _) => self.visit_imm(stage, id),
+            Mir::Operand(Operand::Pseudo(_), _) => self.visit_pseudo(stage, id),
             Mir::Operand(Operand::Mem(..), _) => self.visit_mem(stage, id),
             Mir::Operand(Operand::Idx { .. }, _) => self.visit_idx(stage, id),
             Mir::Operand(Operand::Reg(_), _) => self.visit_reg(stage, id),
@@ -287,14 +286,6 @@ pub trait MirVisitor {
     }
 
     fn visit_imul(
-        &mut self,
-        _s: &mut MirStage,
-        _id: MirId,
-    ) -> Result<(), Error> {
-        Ok(())
-    }
-
-    fn visit_mul(
         &mut self,
         _s: &mut MirStage,
         _id: MirId,
@@ -410,6 +401,14 @@ pub trait MirVisitor {
         Ok(())
     }
 
+    fn visit_pop(
+        &mut self,
+        _s: &mut MirStage,
+        _id: MirId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
     fn visit_call(
         &mut self,
         _s: &mut MirStage,
@@ -450,14 +449,6 @@ pub trait MirVisitor {
         Ok(())
     }
 
-    fn visit_jnz(
-        &mut self,
-        _s: &mut MirStage,
-        _id: MirId,
-    ) -> Result<(), Error> {
-        Ok(())
-    }
-
     fn visit_jcc(
         &mut self,
         _s: &mut MirStage,
@@ -467,14 +458,6 @@ pub trait MirVisitor {
     }
 
     fn visit_setcc(
-        &mut self,
-        _s: &mut MirStage,
-        _id: MirId,
-    ) -> Result<(), Error> {
-        Ok(())
-    }
-
-    fn visit_test(
         &mut self,
         _s: &mut MirStage,
         _id: MirId,
@@ -523,6 +506,14 @@ pub trait MirVisitor {
     }
 
     fn visit_imm(
+        &mut self,
+        _s: &mut MirStage,
+        _id: MirId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn visit_pseudo(
         &mut self,
         _s: &mut MirStage,
         _id: MirId,

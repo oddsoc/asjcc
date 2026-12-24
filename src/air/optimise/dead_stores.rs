@@ -22,8 +22,9 @@
  */
 
 use super::cfg;
-use super::{BitSet, Vars, sources};
+use super::{Vars, sources};
 use crate::air::tac::*;
+use crate::bitset::BitSet;
 
 struct Liveness<'a> {
     vars: &'a Vars,

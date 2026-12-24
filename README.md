@@ -2,7 +2,7 @@
 
 **asjcc** is an in-development C compiler based on the book *Writing a C Compiler* by Nora Sandler.
 
-The compiler currently supports all C language features required to pass the book's official test suite up through **chapter 15**, including every extra-credit feature. I have also added support for some features not covered by the book, for example, asjcc can handle lazy array initialisers with nested brackets omitted (see tests/array_decls.c for examples that are handled). 
+The compiler currently supports all C language features required to pass the book's official test suite up through **chapter 20**, including every extra-credit feature. I have also added support for some features not covered by the book, for example, asjcc can handle lazy array initialisers with nested brackets omitted (see tests/array_decls.c for examples that are handled).
 
 The long-term vision for asjcc is to serve as a playground for exploring language design. For now, I am focussed on working through the book with a secondary goal of learning Rust as I go along.
 

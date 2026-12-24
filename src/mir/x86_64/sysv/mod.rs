@@ -22,6 +22,8 @@
  */
 
 pub mod abi;
+mod fixup;
 pub mod mir;
+mod regalloc;
 
 pub use abi::SysvAbi;
