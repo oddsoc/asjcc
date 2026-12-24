@@ -195,6 +195,8 @@ struct ParserState<'buf> {
     backtracking: bool,
     scope: ScopeId,
     cases: Vec<Vec<AstId>>,
+    // The name of the function whose body this is.
+    function: Option<Token>,
     errors: Vec<Error>,
 }
 
@@ -278,6 +280,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 backtracking: false,
                 scope: ScopeId(0),
                 cases: vec![],
+                function: None,
                 errors: vec![],
             },
             arena: AstArena::new(buf),
@@ -979,7 +982,9 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
                 let scope = self.state.scope;
                 self.state.scope = self.arena[decl].scope;
+                self.state.function = *name;
                 let body = self.function_body()?;
+                self.state.function = None;
                 self.state.scope = scope;
 
                 if let AstKind::Function { block, .. } =
@@ -3363,6 +3368,14 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 return self.postfix(expr);
             }
 
+            if let Some(function) = self.state.function
+                && matches!(name.as_str(self.buf), "__func__" | "__FUNCTION__")
+            {
+                let bytes = function.as_str(self.buf).as_bytes().to_vec();
+                let expr = self.string(bytes);
+                return self.postfix(expr);
+            }
+
             let Some(sym) =
                 self.symtab.get_sym(self.state.scope, name.as_str(self.buf))
             else {
@@ -3613,11 +3626,14 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             }
         }
 
+        Ok(self.string(bytes))
+    }
+
+    fn string(&mut self, bytes: Vec<u8>) -> AstId {
         let ty = array_type(&char_type(), bytes.len() + 1);
         let node = self.alloc(AstKind::ConstString(bytes));
         self.arena[node].ty = ty;
-
-        Ok(node)
+        node
     }
 
     fn eof(&self) -> bool {
