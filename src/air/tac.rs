@@ -1705,10 +1705,10 @@ impl TacGenerator {
             return src;
         }
 
-        // There are no conversions between double and the character types, go
+        // There are no conversions between double and types smaller than int, go
         // via int instead.
-        if (is_char_type(from_ty) && is_double_type(to_ty))
-            || (is_double_type(from_ty) && is_char_type(to_ty))
+        if (is_smaller_than_int(from_ty) && is_double_type(to_ty))
+            || (is_double_type(from_ty) && is_smaller_than_int(to_ty))
         {
             let int_ty = int_type(true);
             let as_int = self.cast(from_ty, &int_ty, lhs);

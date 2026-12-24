@@ -97,6 +97,14 @@ impl Value {
             (TypeKind::UnsignedChar, _) => {
                 Some(AstKind::ConstUnsignedChar(bits as u8))
             }
+            // There aren't any constants with these types, but an int can hold
+            // all of their values.
+            (TypeKind::Short, true) => {
+                Some(AstKind::ConstInt(bits as i16 as i32))
+            }
+            (TypeKind::Short, false) => {
+                Some(AstKind::ConstInt(bits as u16 as i32))
+            }
             (TypeKind::Int, true) => Some(AstKind::ConstInt(bits as i32)),
             (TypeKind::Int, false) => {
                 Some(AstKind::ConstUnsignedInt(bits as u32))

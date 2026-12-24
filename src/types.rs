@@ -64,6 +64,7 @@ pub enum TypeKind {
     Char,
     SignedChar,
     UnsignedChar,
+    Short,
     Int,
     Long,
     LongLong,
@@ -199,6 +200,22 @@ pub fn signed_char_type() -> TypeRef {
 
 pub fn unsigned_char_type() -> TypeRef {
     base_char_type(TypeKind::UnsignedChar, 0)
+}
+
+pub fn short_type(is_signed: bool) -> TypeRef {
+    let flags = if is_signed {
+        IS_SIGNED | IS_SCALAR | IS_ARITHMETIC
+    } else {
+        IS_SCALAR | IS_ARITHMETIC
+    };
+
+    Rc::new(Type {
+        kind: TypeKind::Short,
+        basetype: None,
+        alignment: abi().short_alignment(),
+        size: abi().short_size(),
+        flags,
+    })
 }
 
 pub fn int_type(is_signed: bool) -> TypeRef {
@@ -508,8 +525,16 @@ pub fn is_int_type(ty: &TypeRef) -> bool {
     is_char_type(ty)
         || matches!(
             ty.kind,
-            TypeKind::Int | TypeKind::Long | TypeKind::LongLong
+            TypeKind::Short
+                | TypeKind::Int
+                | TypeKind::Long
+                | TypeKind::LongLong
         )
+}
+
+// Whether this is converted to int before being used in an expression.
+pub fn is_smaller_than_int(ty: &TypeRef) -> bool {
+    is_int_type(ty) && size_of(ty) < abi().int_size()
 }
 
 pub fn is_double_type(ty: &TypeRef) -> bool {
@@ -697,7 +722,7 @@ fn expect_modifiable(
 }
 
 fn promoted_type(ty: &TypeRef) -> TypeRef {
-    if is_char_type(ty) {
+    if is_smaller_than_int(ty) {
         int_type(true)
     } else {
         ty.clone()

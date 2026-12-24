@@ -28,6 +28,8 @@ pub trait Abi: Send + Sync {
     fn pointer_alignment(&self) -> usize;
     fn char_size(&self) -> usize;
     fn char_alignment(&self) -> usize;
+    fn short_size(&self) -> usize;
+    fn short_alignment(&self) -> usize;
     fn int_size(&self) -> usize;
     fn int_alignment(&self) -> usize;
     fn long_size(&self) -> usize;

@@ -1064,7 +1064,7 @@ impl MirGenerator {
         let size = (size_of(ty) - idx * 8).min(8);
         let v0 = if is_scalar_type(ty) {
             value
-        } else if matches!(size, 1 | 4 | 8) {
+        } else if matches!(size, 1 | 2 | 4 | 8) {
             self.part_of(value, idx * 8, size)
         } else {
             let part = self.part_of(value, idx * 8, size);
@@ -1094,7 +1094,7 @@ impl MirGenerator {
 
         let part = self.part_of(value, idx * 8, size);
 
-        if matches!(size, 1 | 4 | 8) {
+        if matches!(size, 1 | 2 | 4 | 8) {
             let v0 = self.reg(reg, size);
             self.mov_scalar(reg.is_xmm(), v0, part);
         } else {

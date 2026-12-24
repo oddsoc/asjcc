@@ -38,6 +38,12 @@ impl Abi for SysvAbi {
     fn char_alignment(&self) -> usize {
         1
     }
+    fn short_size(&self) -> usize {
+        2
+    }
+    fn short_alignment(&self) -> usize {
+        2
+    }
     fn int_size(&self) -> usize {
         4
     }

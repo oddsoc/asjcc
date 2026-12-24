@@ -46,7 +46,7 @@ impl Display for SizeSuffix {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self.0 {
             1 => write!(f, "b"),
-            2 => write!(f, "s"),
+            2 => write!(f, "w"),
             4 => write!(f, "l"),
             8 => write!(f, "q"),
             _ => unreachable!(),

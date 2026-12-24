@@ -1071,6 +1071,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         let mut long_count = 0;
         let mut has_double = false;
         let mut has_char = false;
+        let mut has_short = false;
 
         for spec in type_specs {
             match spec.as_str() {
@@ -1099,15 +1100,23 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                     has_int = true;
                 }
                 "long" => {
-                    if long_count >= 2 || has_double || has_char {
+                    if long_count >= 2 || has_double || has_char || has_short {
                         return Err(error(Parsing(
                             ParsingError::InvalidTypeSpecifier,
                         )));
                     }
                     long_count += 1;
                 }
+                "short" => {
+                    if has_short || has_double || has_char || long_count > 0 {
+                        return Err(error(Parsing(
+                            ParsingError::InvalidTypeSpecifier,
+                        )));
+                    }
+                    has_short = true;
+                }
                 "double" => {
-                    if has_double {
+                    if has_double || has_short {
                         return Err(error(Parsing(
                             ParsingError::InvalidTypeSpecifier,
                         )));
@@ -1115,7 +1124,12 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                     has_double = true;
                 }
                 "char" => {
-                    if has_char || has_int || has_double || long_count > 0 {
+                    if has_char
+                        || has_int
+                        || has_double
+                        || has_short
+                        || long_count > 0
+                    {
                         return Err(error(Parsing(
                             ParsingError::InvalidTypeSpecifier,
                         )));
@@ -1172,6 +1186,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         }
 
         let ty = match long_count {
+            _ if has_short => short_type(is_signed),
             0 => int_type(is_signed),
             1 => long_type(is_signed),
             2 => long_long_type(is_signed),
@@ -2156,6 +2171,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             Tag::Unsigned
                 | Tag::Signed
                 | Tag::Char
+                | Tag::Short
                 | Tag::Int
                 | Tag::Long
                 | Tag::Double
@@ -2193,6 +2209,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     fn type_specifier(&mut self) -> Result<String, Error> {
         if accept!(self, Tag::Char) {
             Ok("char".to_string())
+        } else if accept!(self, Tag::Short) {
+            Ok("short".to_string())
         } else if accept!(self, Tag::Int) {
             Ok("int".to_string())
         } else if accept!(self, Tag::Long) {
