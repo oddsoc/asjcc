@@ -79,7 +79,7 @@ fn keyword_map(ident: &str) -> Tag {
         "int" => Int,
         "long" => Long,
         "register" => Register,
-        "restrict" => Restrict,
+        "restrict" | "__restrict" | "__restrict__" => Restrict,
         "return" => Return,
         "short" => Short,
         "signed" => Signed,
@@ -121,7 +121,7 @@ fn combine_char(value: u32, ch: u32, count: u32) -> u32 {
 #[inline(never)]
 fn keyword_map_ucn(source: &str) -> Tag {
     use TokenTag::*;
-    let mut buf = [0u8; 10];
+    let mut buf = [0u8; 12];
     let mut len = 0;
     let mut chars = source.bytes();
 
@@ -205,7 +205,7 @@ fn keyword_map_ucn(source: &str) -> Tag {
         b"int" => Int,
         b"long" => Long,
         b"register" => Register,
-        b"restrict" => Restrict,
+        b"restrict" | b"__restrict" | b"__restrict__" => Restrict,
         b"return" => Return,
         b"short" => Short,
         b"signed" => Signed,

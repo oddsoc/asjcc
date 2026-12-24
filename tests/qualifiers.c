@@ -51,6 +51,10 @@ int total(const node *n) {
     return result;
 }
 
+int read(int *__restrict a, const int *__restrict__ b) {
+    return *a + *b;
+}
+
 int main(void) {
     if (one + two != 3) return 1;
     if (length(names[0]) != 4 || names[2][1] != 'w') return 2;
@@ -109,6 +113,7 @@ int main(void) {
     if (list[0][0] != 'o') return 24;
     triple const grid[2] = {{1, 2, 3}, {4, 5, 6}};
     if (grid[1][2] != 6) return 25;
+    if (read(&w, &one) != 4) return 26;
     v;
     (void)v;
     return 0;
