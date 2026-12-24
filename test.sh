@@ -45,6 +45,10 @@ run_tests() {
     # Check the types given to integer constants.
     $cc -o target/int_literals tests/int_literals.c && target/int_literals \
         || echo "FAILED: tests/int_literals.c ($?)"
+
+    # A failed link must be reported.
+    $cc -o target/undefined_symbol tests/undefined_symbol.c 2>/dev/null \
+        && echo "FAILED: tests/undefined_symbol.c linked"
 }
 
 echo "=== Build + test without simd ==="

@@ -326,15 +326,22 @@ fn codegen(translations: &[Translation], config: &Config) {
         s_files.push(translation.s_file.to_str().unwrap().to_string());
     }
 
-    if let Some(ref output) = config.output_dir {
-        let link = !config.no_link;
-        assemble_cc(&s_files, output.to_str().unwrap(), link, config);
-    }
+    let assembled = match &config.output_dir {
+        Some(output) => {
+            let link = !config.no_link;
+            assemble_cc(&s_files, output.to_str().unwrap(), link, config)
+        }
+        None => true,
+    };
 
     if !emit_asm {
         for s_file in &s_files {
             let _ = fs::remove_file(s_file);
         }
+    }
+
+    if !assembled {
+        std::process::exit(1);
     }
 }
 
@@ -355,7 +362,12 @@ fn preprocess_cc(c_file: &PathBuf) -> Vec<u8> {
     output.stdout
 }
 
-fn assemble_cc(s_files: &[String], output: &str, link: bool, config: &Config) {
+fn assemble_cc(
+    s_files: &[String],
+    output: &str,
+    link: bool,
+    config: &Config,
+) -> bool {
     let mut cmd = Command::new("cc");
 
     if !link {
@@ -368,7 +380,13 @@ fn assemble_cc(s_files: &[String], output: &str, link: bool, config: &Config) {
         cmd.arg(format!("-l{}", lib));
     }
 
-    cmd.status().expect("failed to assemble");
+    match cmd.status() {
+        Ok(status) => status.success(),
+        Err(e) => {
+            eprintln!("failed to run cc: {}", e);
+            false
+        }
+    }
 }
 
 pub fn run(translations: &[Translation], config: &Config) {
