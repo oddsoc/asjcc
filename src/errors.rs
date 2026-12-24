@@ -29,72 +29,64 @@ pub struct SourceLoc {
     pub end: usize,
 }
 
-impl SourceLoc {
-    // The file named by the last line marker before this location.
-    fn included_from<'a>(&self, buf: &'a str) -> Option<&'a str> {
-        let marker = buf[..self.start]
-            .lines()
-            .rev()
-            .find(|line| line.starts_with("# "))?;
-        let path = marker.split('"').nth(1)?;
-        path.rsplit('/').next()
-    }
+pub const MAX_ERRORS: usize = 20;
 
-    pub fn line_and_col(&self, buf: &str) -> (usize, usize) {
-        let mut line = 1;
-        let mut col = 1;
-        let bytes = buf.as_bytes();
+struct Line<'buf> {
+    start: usize,
+    text: &'buf str,
+    // Where the line came from, going by the last line marker before it.
+    number: usize,
+    file: Option<&'buf str>,
+}
 
-        let mut chars = buf.char_indices();
+struct LineIndex<'buf> {
+    lines: Vec<Line<'buf>>,
+}
 
-        while let Some((i, c)) = chars.next() {
-            if i >= self.start {
-                break;
+impl<'buf> LineIndex<'buf> {
+    fn new(buf: &'buf str) -> Self {
+        let mut lines = Vec::new();
+        let mut start = 0;
+        let mut number = 1;
+        let mut file = None;
+
+        for line in buf.split('\n') {
+            lines.push(Line {
+                start,
+                text: line.strip_suffix('\r').unwrap_or(line),
+                number,
+                file,
+            });
+            start += line.len() + 1;
+
+            if line.starts_with("# ") {
+                file = marker_file(line);
             }
-
-            if c == '#' && (i == 0 || bytes[i - 1] == b'\n') {
-                let after_hash = &buf[i + c.len_utf8()..];
-                let trimmed = after_hash.trim_start();
-
-                let after_keyword =
-                    if let Some(rest) = trimmed.strip_prefix("line") {
-                        rest.trim_start()
-                    } else {
-                        trimmed
-                    };
-
-                let num_str = after_keyword;
-                let num_len = num_str
-                    .bytes()
-                    .position(|b| !b.is_ascii_digit())
-                    .unwrap_or(num_str.len());
-
-                if num_len > 0 {
-                    let num: usize = num_str[..num_len].parse().unwrap();
-                    for (j, ch) in chars.by_ref() {
-                        if j >= self.start {
-                            break;
-                        }
-                        if ch == '\n' {
-                            break;
-                        }
-                    }
-                    line = num;
-                    col = 1;
-                    continue;
-                }
-            }
-
-            if c == '\n' {
-                line += 1;
-                col = 1;
-            } else {
-                col += 1;
-            }
+            number = marker_line_number(line).unwrap_or(number + 1);
         }
 
-        (line, col)
+        LineIndex { lines }
     }
+
+    // The index of the line which holds an offset into the buffer.
+    fn find(&self, offset: usize) -> usize {
+        self.lines.partition_point(|line| line.start <= offset) - 1
+    }
+}
+
+fn marker_file(line: &str) -> Option<&str> {
+    line.split('"').nth(1)?.rsplit('/').next()
+}
+
+fn marker_line_number(line: &str) -> Option<usize> {
+    let rest = line.strip_prefix('#')?.trim_start();
+    let rest = rest.strip_prefix("line").map_or(rest, str::trim_start);
+    let len = rest
+        .bytes()
+        .position(|b| !b.is_ascii_digit())
+        .unwrap_or(rest.len());
+
+    rest[..len].parse().ok()
 }
 
 #[derive(Debug, Clone)]
@@ -573,20 +565,26 @@ pub fn report_error(error: &Error, buf: &str, filename: &str) {
 }
 
 pub fn report_errors(errors: &[Error], buf: &str, filename: &str) {
-    let line_width = errors
+    let shown = &errors[..errors.len().min(MAX_ERRORS)];
+    let index = LineIndex::new(buf);
+    let line_width = shown
         .iter()
-        .filter_map(|e| e.loc.as_ref().map(|l| l.line_and_col(buf).0))
+        .filter_map(|e| e.loc.as_ref())
+        .map(|loc| index.lines[index.find(loc.start)].number)
         .max()
-        .map_or(1, |n| ((n as f64).log10().floor() as usize) + 1);
+        .map_or(1, |n| n.to_string().len());
 
-    for error in errors {
+    for error in shown {
         if let Some(ref loc) = error.loc {
-            let (line, col) = loc.line_and_col(buf);
-            // Line markers left by the preprocessor mean that this isn't always
-            // the line'th line of the buffer.
-            let buf_line = buf[..loc.start].matches('\n').count();
-            let source_line = buf.lines().nth(buf_line).unwrap_or("");
-            let filename = loc.included_from(buf).unwrap_or(filename);
+            let buf_line = index.find(loc.start);
+            let Line {
+                start,
+                text,
+                number: line,
+                file,
+            } = index.lines[buf_line];
+            let col = buf[start..loc.start].chars().count() + 1;
+            let filename = file.unwrap_or(filename);
             let token_len = buf[loc.start..loc.end].chars().count().max(1);
 
             eprintln!(
@@ -598,9 +596,8 @@ pub fn report_errors(errors: &[Error], buf: &str, filename: &str) {
             );
             for ctx in (1..=2).rev() {
                 if let Some(ctx_line) = line.checked_sub(ctx + 1)
-                    && let Some(src) = buf_line
-                        .checked_sub(ctx)
-                        .and_then(|n| buf.lines().nth(n))
+                    && let Some(src) =
+                        buf_line.checked_sub(ctx).map(|n| index.lines[n].text)
                     && !src.starts_with('#')
                 {
                     eprintln!(
@@ -611,12 +608,7 @@ pub fn report_errors(errors: &[Error], buf: &str, filename: &str) {
                     );
                 }
             }
-            eprintln!(
-                " {:>width$} │  {}",
-                line,
-                source_line,
-                width = line_width
-            );
+            eprintln!(" {:>width$} │  {}", line, text, width = line_width);
             let prefix = "~".repeat(token_len - 1);
             eprintln!(
                 " {:>width$} │  {}{}{}^{}",
@@ -630,6 +622,10 @@ pub fn report_errors(errors: &[Error], buf: &str, filename: &str) {
         } else {
             eprintln!("{}: error: {}", filename, error.class.message());
         }
+    }
+
+    if errors.len() > MAX_ERRORS {
+        eprintln!("{}: too many errors, stopping now", filename);
     }
 }
 

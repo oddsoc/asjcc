@@ -52,6 +52,10 @@ run_tests() {
         tests/options.c && target/options \
         || echo "FAILED: tests/options.c ($?)"
 
+    # Only the first errors are shown.
+    [ "$($cc --parse tests/many_errors.c 2>&1 | grep -c ' error: ')" == 20 ] \
+        || echo "FAILED: tests/many_errors.c"
+
     # A failed link must be reported.
     $cc -o target/undefined_symbol tests/undefined_symbol.c 2>/dev/null \
         && echo "FAILED: tests/undefined_symbol.c linked"

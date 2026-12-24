@@ -27,7 +27,7 @@ use crate::ast::*;
 use crate::errors::{
     Error,
     ErrorClass::{Parsing, Tokenising},
-    ParsingError, error, error_at,
+    MAX_ERRORS, ParsingError, error, error_at,
 };
 use crate::expr::*;
 use crate::symtab::*;
@@ -296,6 +296,10 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                         return Err(e);
                     }
                     self.state.errors.push(e);
+                    // One more than is shown, so that the report can say so.
+                    if self.state.errors.len() > MAX_ERRORS {
+                        break;
+                    }
                     self.skip_to_semicolon();
                 }
             }
