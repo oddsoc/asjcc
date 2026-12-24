@@ -2736,7 +2736,9 @@ impl TacGenerator {
                 sym,
                 type_spec: _,
             } => self.variable(arena, node, *sym, &None),
-            AstKind::EmptyStmt | AstKind::Struct { .. } => {}
+            AstKind::EmptyStmt
+            | AstKind::Struct { .. }
+            | AstKind::Typedef { .. } => {}
             _ => {
                 unreachable!();
             }

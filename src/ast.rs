@@ -107,6 +107,11 @@ pub enum AstKind {
         sym: Option<SymId>,
         type_spec: AstId,
     },
+    Typedef {
+        name: Token,
+        type_spec: AstId,
+        previous: Option<AstId>,
+    },
     Array {
         type_spec: AstId,
         dimension: Option<AstId>,
@@ -378,6 +383,7 @@ impl<'src> AstArena<'src> {
             AstKind::Struct { tag, .. } => *tag,
             AstKind::Member { name, .. } => Some(*name),
             AstKind::Variable { name, .. } => Some(*name),
+            AstKind::Typedef { name, .. } => Some(*name),
             AstKind::Parameter { name, .. } => Some(*name),
             AstKind::Identifier { name, .. } => Some(*name),
             AstKind::GoTo { label } => Some(*label),

@@ -146,6 +146,7 @@ pub enum ParsingError {
     AbstractDeclaratorCannotHaveIdentifier,
     MalformedBinaryExpression,
     MalformedExpression,
+    MissingName,
 }
 
 #[derive(Debug, Clone)]
@@ -313,6 +314,9 @@ impl ParsingError {
             }
             ParsingError::InitialisingIncompleteType => {
                 "cannot initialise a variable of incomplete type".to_string()
+            }
+            ParsingError::MissingName => {
+                "expected a name to declare".to_string()
             }
             ParsingError::EmptyEnumeratorList => {
                 "an enum must have at least one enumerator".to_string()

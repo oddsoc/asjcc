@@ -70,6 +70,7 @@ impl AstArena<'_> {
             | AstKind::GoTo { .. }
             | AstKind::EmptyStmt
             | AstKind::Pointer { .. }
+            | AstKind::Typedef { .. }
             | AstKind::Parameter { .. }
             | AstKind::Array { .. } => None,
             AstKind::Function { params, block, .. } => {
@@ -274,6 +275,7 @@ pub trait AstVisitor {
             AstKind::Block { .. } => self.visit_block(stage, id),
             AstKind::Variable { .. } => self.visit_variable(stage, id),
             AstKind::Parameter { .. } => self.visit_parameter(stage, id),
+            AstKind::Typedef { .. } => self.visit_typedef(stage, id),
             AstKind::Array { .. } => self.visit_array(stage, id),
             AstKind::Identifier { .. } => self.visit_identifier(stage, id),
             AstKind::Return { .. } => self.visit_return(stage, id),
@@ -493,6 +495,14 @@ pub trait AstVisitor {
     }
 
     fn visit_parameter(
+        &mut self,
+        _stage: &mut AstStage<'_>,
+        _id: AstId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn visit_typedef(
         &mut self,
         _stage: &mut AstStage<'_>,
         _id: AstId,

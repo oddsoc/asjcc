@@ -772,6 +772,28 @@ impl TypeAnnotator {
                 }
             }
 
+            AstKind::Typedef {
+                type_spec,
+                previous,
+                ..
+            } => {
+                let (_, ty) = self.annotate(arena, symtab, *type_spec)?;
+
+                if let Some(previous) = previous {
+                    let (_, previous_ty) =
+                        self.annotate(arena, symtab, *previous)?;
+
+                    if !is_match(&ty, &previous_ty) {
+                        return Err(arena.node_error(
+                            id,
+                            TypeChecking(TypeCheckingError::TypeMismatch),
+                        ));
+                    }
+                }
+
+                node_ty = ty;
+            }
+
             AstKind::Parameter {
                 type_spec, name, ..
             } => {

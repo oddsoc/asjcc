@@ -417,9 +417,18 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 Ok(array)
             }
         } else if let Some(ident) = &name {
-            if let AstKind::Function { name, sym, .. } =
-                &mut self.arena[type_spec].kind
-            {
+            let is_function =
+                matches!(self.arena[type_spec].kind, AstKind::Function { .. });
+
+            if is_function && storage_class != Some(StorageClass::Typedef) {
+                // A typedef can be used to declare more than one function.
+                let type_spec = self.arena.alloc_clone(type_spec);
+                let AstKind::Function { name, sym, .. } =
+                    &mut self.arena[type_spec].kind
+                else {
+                    unreachable!()
+                };
+
                 if !self.state.backtracking {
                     let s = self.symtab.declare_sym(SymDecl {
                         id: self.state.scope,
@@ -764,11 +773,22 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     ) -> Result<AstId, Error> {
         let decl = self.declarator(type_spec, storage_class, true)?;
 
+        if !matches!(
+            self.arena[decl].kind,
+            AstKind::Variable { .. }
+                | AstKind::Typedef { .. }
+                | AstKind::Function { name: Some(_), .. }
+        ) {
+            return Err(self.error_at_next(ParsingError::MissingName));
+        }
+
         let kind = self.arena[decl].kind.clone();
+        let is_typedef_function =
+            matches!(self.arena[type_spec].kind, AstKind::Function { .. });
 
         match &kind {
             AstKind::Function { name, sym, .. }
-                if peek!(self, Tag::LeftBrace) =>
+                if peek!(self, Tag::LeftBrace) && !is_typedef_function =>
             {
                 // A name in parentheses is declared before the body is seen.
                 if let (Some(name), Some(sym)) = (name, sym)
@@ -890,14 +910,13 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     fn declaration(&mut self) -> Result<Vec<AstId>, Error> {
         let (type_spec, storage_class) = self.declaration_specifiers()?;
 
-        if self.is_struct(type_spec) && accept!(self, Tag::Semicolon) {
-            return Ok(vec![type_spec]);
-        }
-
-        if matches!(self.arena[type_spec].kind, AstKind::Enum)
-            && accept!(self, Tag::Semicolon)
-        {
-            return Ok(vec![]);
+        // Without a name this only declares something if it's a struct or enum.
+        if accept!(self, Tag::Semicolon) {
+            return Ok(if self.is_struct(type_spec) {
+                vec![type_spec]
+            } else {
+                vec![]
+            });
         }
 
         let decls = self.init_declarator_list(type_spec, storage_class)?;
@@ -910,12 +929,40 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             || peek!(self, Tag::Extern)
             || peek!(self, Tag::Auto)
             || peek!(self, Tag::Register)
+            || peek!(self, Tag::TypeDef)
     }
 
     fn is_declspec(&mut self) -> bool {
         self.is_type_spec()
             || self.is_type_qualifier()
             || self.is_storage_class()
+            || self.typedef_at(1).is_some()
+    }
+
+    // Whether a declaration is next in a block. A label can have the same name
+    // as a type.
+    fn is_declaration(&mut self) -> bool {
+        self.is_declspec()
+            && !(peek!(self, Tag::Identifier) && peek2!(self, Tag::Colon))
+    }
+
+    // The type which one of the next tokens stands for, if it names one.
+    fn typedef_at(&self, idx: usize) -> Option<AstId> {
+        let token = self.state.tokens[idx].as_ref()?;
+
+        if !matches!(token.tag, Tag::Identifier) {
+            return None;
+        }
+
+        let sym = self
+            .symtab
+            .get_sym(self.state.scope, token.as_str(self.buf))?;
+
+        if self.symtab[sym].kind == SymKind::Typedef {
+            self.symtab[sym].node
+        } else {
+            None
+        }
     }
 
     fn normalise_type_spec(
@@ -1046,8 +1093,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     ) -> Result<(AstId, Option<StorageClass>), Error> {
         let mut type_specs: Vec<String> = vec![];
         let mut storage_classes: Vec<StorageClass> = vec![];
-        // A struct, union or enum, which can't be combined with others.
-        let mut tagged_spec: Option<AstId> = None;
+        // A struct, union, enum or typedef, which can't be combined with others.
+        let mut complete_spec: Option<AstId> = None;
 
         loop {
             if self.is_type_spec() {
@@ -1056,7 +1103,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                     || peek!(self, Tag::Struct)
                     || peek!(self, Tag::Union);
 
-                if tagged_spec.is_some()
+                if complete_spec.is_some()
                     || (is_tagged && !type_specs.is_empty())
                 {
                     return Err(
@@ -1065,12 +1112,18 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 }
 
                 if is_enum {
-                    tagged_spec = Some(self.enum_specifier()?);
+                    complete_spec = Some(self.enum_specifier()?);
                 } else if is_tagged {
-                    tagged_spec = Some(self.struct_specifier()?);
+                    complete_spec = Some(self.struct_specifier()?);
                 } else {
                     type_specs.push(self.type_specifier()?);
                 }
+            } else if type_specs.is_empty()
+                && complete_spec.is_none()
+                && let Some(type_spec) = self.typedef_at(1)
+            {
+                expect!(self, Tag::Identifier);
+                complete_spec = Some(type_spec);
             } else if self.is_type_qualifier() {
                 todo!();
             } else if self.is_storage_class() {
@@ -1080,11 +1133,11 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             }
         }
 
-        if type_specs.is_empty() && tagged_spec.is_none() {
+        if type_specs.is_empty() && complete_spec.is_none() {
             return Err(self.error_at_next(ParsingError::InvalidTypeSpecifier));
         }
 
-        let type_spec = match tagged_spec {
+        let type_spec = match complete_spec {
             Some(type_spec) => type_spec,
             None => self.normalise_type_spec(&type_specs)?,
         };
@@ -1375,6 +1428,13 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             }
         }
 
+        // The void can also come from a typedef.
+        if let [param] = params[..]
+            && matches!(self.arena[param].kind, AstKind::Void)
+        {
+            params.clear();
+        }
+
         self.state.fn_param = fn_param;
 
         Ok(params)
@@ -1406,9 +1466,11 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         self.open_scope(ScopeKind::Function);
         let params = self.parameter_list()?;
         let mut sym: Option<SymId> = None;
+        let is_typedef = storage_class == Some(StorageClass::Typedef);
 
         if let Some(ident) = &name
             && !self.state.backtracking
+            && !is_typedef
         {
             sym = Some(self.symtab.declare_sym(SymDecl {
                 id: self.symtab.parent_of(self.state.scope),
@@ -1426,7 +1488,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         }
 
         let decl = self.alloc(AstKind::Function {
-            name,
+            name: name.filter(|_| !is_typedef),
             sym,
             params,
             block: None,
@@ -1434,6 +1496,10 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         });
 
         self.close_scope();
+
+        if is_typedef && let Some(name) = name {
+            return self.typedef(decl, name);
+        }
 
         if let Some(sym) = sym {
             self.symtab[sym].node = Some(decl);
@@ -1860,6 +1926,19 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         storage_class: Option<StorageClass>,
         name: Token,
     ) -> Result<AstId, Error> {
+        if storage_class == Some(StorageClass::Typedef) {
+            return self.typedef(type_spec, name);
+        }
+
+        // The length of an array can come from the initialiser, so it can't be
+        // shared with other variables which use the same typedef.
+        let type_spec = match &self.arena[type_spec].kind {
+            AstKind::Array {
+                dimension: None, ..
+            } => self.arena.alloc_clone(type_spec),
+            _ => type_spec,
+        };
+
         let sym = if !self.state.backtracking {
             Some(self.symtab.declare_sym(SymDecl {
                 id: self.state.scope,
@@ -1894,6 +1973,44 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         }
 
         Ok(var)
+    }
+
+    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
+    fn typedef(
+        &mut self,
+        type_spec: AstId,
+        name: Token,
+    ) -> Result<AstId, Error> {
+        let scope = self.state.scope;
+        let mut previous = None;
+
+        if !self.state.backtracking {
+            let existing = self
+                .symtab
+                .current_scope_decl(scope, name.as_str(self.buf))
+                .filter(|&sym| self.symtab[sym].kind == SymKind::Typedef);
+
+            // It can be repeated, as long as the type is the same.
+            if let Some(sym) = existing {
+                previous = self.symtab[sym].node;
+            } else {
+                self.symtab.declare_sym(SymDecl {
+                    id: scope,
+                    name: name.as_str(self.buf),
+                    kind: SymKind::Typedef,
+                    storage_class: Some(StorageClass::Typedef),
+                    definition: None,
+                    node: Some(type_spec),
+                    token: name,
+                })?;
+            }
+        }
+
+        Ok(self.alloc(AstKind::Typedef {
+            name,
+            type_spec,
+            previous,
+        }))
     }
 
     fn is_type_spec(&self) -> bool {
@@ -1964,6 +2081,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             Ok(StorageClass::Auto)
         } else if accept!(self, Tag::Register) {
             Ok(StorageClass::Register)
+        } else if accept!(self, Tag::TypeDef) {
+            Ok(StorageClass::Typedef)
         } else {
             Err(error(Parsing(ParsingError::UnknownStorageClassSpecifier)))
         }
@@ -2190,7 +2309,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         expect!(self, Tag::LeftBrace);
 
         while !accept!(self, Tag::RightBrace) {
-            if self.is_declspec() {
+            if self.is_declaration() {
                 body.extend(self.declaration()?);
             } else {
                 body.push(self.statement()?);
@@ -2209,7 +2328,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         expect!(self, Tag::LeftBrace);
 
         while !accept!(self, Tag::RightBrace) {
-            if self.is_declspec() {
+            if self.is_declaration() {
                 body.extend(self.declaration()?);
             } else {
                 body.push(self.statement()?);
@@ -2733,14 +2852,21 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 ));
             };
 
-            if self.symtab[sym].kind == SymKind::Enumerator {
-                let value = self.symtab[sym].node.unwrap();
-                self.arena.alloc_clone(value)
-            } else {
-                self.alloc(AstKind::Identifier {
+            match self.symtab[sym].kind {
+                SymKind::Enumerator => {
+                    let value = self.symtab[sym].node.unwrap();
+                    self.arena.alloc_clone(value)
+                }
+                SymKind::Typedef => {
+                    return Err(error_at(
+                        name.loc,
+                        Parsing(ParsingError::MalformedExpression),
+                    ));
+                }
+                _ => self.alloc(AstKind::Identifier {
                     name,
                     sym: Some(sym),
-                })
+                }),
             }
         } else if let Some(tok) = &self.state.tokens[1] {
             return Err(error_at(
@@ -2774,9 +2900,10 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
     fn size_of(&mut self) -> Result<AstId, Error> {
         let is_type_name = peek!(self, Tag::LeftParen)
-            && self.state.tokens[2]
-                .as_ref()
-                .is_some_and(|token| Self::is_type_spec_tag(&token.tag));
+            && (self.typedef_at(2).is_some()
+                || self.state.tokens[2]
+                    .as_ref()
+                    .is_some_and(|token| Self::is_type_spec_tag(&token.tag)));
 
         let operand = if is_type_name {
             expect!(self, Tag::LeftParen);

@@ -149,6 +149,7 @@ pub enum SymKind {
     Function,
     Variable,
     Enumerator,
+    Typedef,
 }
 
 #[derive(Debug, Clone)]
@@ -181,6 +182,7 @@ pub enum StorageClass {
     Extern,
     Auto,
     Register,
+    Typedef,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -405,7 +407,7 @@ impl SymTab {
         }
     }
 
-    fn current_scope_decl(&self, id: ScopeId, name: &str) -> Option<SymId> {
+    pub fn current_scope_decl(&self, id: ScopeId, name: &str) -> Option<SymId> {
         let sc = &self.scopes.arena[id.0];
         let unique = sc.name_map.get(name)?;
         self.decl(unique)
@@ -417,7 +419,7 @@ impl SymTab {
         kind: SymKind,
         storage_class: &Option<StorageClass>,
     ) -> Option<Linkage> {
-        if kind == SymKind::Enumerator {
+        if matches!(kind, SymKind::Enumerator | SymKind::Typedef) {
             return None;
         }
 
@@ -430,7 +432,11 @@ impl SymTab {
                 }
             }
             Some(StorageClass::Extern) => Some(Linkage::External),
-            Some(StorageClass::Auto) | Some(StorageClass::Register) => {
+            Some(
+                StorageClass::Auto
+                | StorageClass::Register
+                | StorageClass::Typedef,
+            ) => {
                 assert!(self.scopes.kind_of(id) != ScopeKind::File);
                 None
             }
