@@ -301,6 +301,9 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                     if self.state.errors.len() > MAX_ERRORS {
                         break;
                     }
+                    self.state.scope = ScopeId(0);
+                    self.state.fn_param = false;
+                    self.state.backtracking = false;
                     self.skip_to_semicolon();
                 }
             }
@@ -764,18 +767,31 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         let kind = self.arena[decl].kind.clone();
 
         match &kind {
-            AstKind::Function { .. } => {
-                let block = if peek!(self, Tag::LeftBrace) {
-                    Some(self.function_body()?)
-                } else {
-                    None
-                };
-                if let AstKind::Function { block: b, .. } =
+            AstKind::Function { name, sym, .. }
+                if peek!(self, Tag::LeftBrace) =>
+            {
+                // A name in parentheses is declared before the body is seen.
+                if let (Some(name), Some(sym)) = (name, sym)
+                    && self.symtab[*sym].definition.is_none()
+                {
+                    self.symtab.update_sym(
+                        self.state.scope,
+                        *sym,
+                        Some(Definition::Concrete),
+                        *name,
+                    )?;
+                }
+
+                let scope = self.state.scope;
+                self.state.scope = self.arena[decl].scope;
+                let body = self.function_body()?;
+                self.state.scope = scope;
+
+                if let AstKind::Function { block, .. } =
                     &mut self.arena[decl].kind
                 {
-                    *b = block;
+                    *block = Some(body);
                 }
-                self.close_scope();
             }
             AstKind::Variable {
                 type_spec: ts,
@@ -1339,6 +1355,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         let mut params: Vec<AstId> = vec![];
         expect!(self, Tag::LeftParen);
 
+        let fn_param = self.state.fn_param;
         self.state.fn_param = true;
 
         if !accept!(self, Tag::RightParen) {
@@ -1358,7 +1375,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             }
         }
 
-        self.state.fn_param = false;
+        self.state.fn_param = fn_param;
 
         Ok(params)
     }
@@ -1384,6 +1401,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         storage_class: Option<StorageClass>,
         name: Option<Token>,
     ) -> Result<AstId, Error> {
+        // The parameters are also in scope in the body, which goes back to this
+        // scope using that of the function's node.
         self.open_scope(ScopeKind::Function);
         let params = self.parameter_list()?;
         let mut sym: Option<SymId> = None;
@@ -1413,6 +1432,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             block: None,
             type_spec,
         });
+
+        self.close_scope();
 
         if let Some(sym) = sym {
             self.symtab[sym].node = Some(decl);
