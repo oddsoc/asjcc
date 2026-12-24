@@ -1862,19 +1862,23 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 )));
             }
 
-            let decl = self.init_declarator(type_spec, storage_class)?;
+            let decls = self.init_declarator_list(type_spec, storage_class)?;
 
-            match &self.arena[decl].kind {
-                AstKind::Variable { .. } => {}
-                _ => {
-                    return Err(error(Parsing(
-                        ParsingError::LoopInitialDeclarationIsInvalid,
-                    )));
-                }
+            let all_variables = decls.iter().all(|&decl| {
+                matches!(self.arena[decl].kind, AstKind::Variable { .. })
+            });
+
+            if !all_variables {
+                return Err(error(Parsing(
+                    ParsingError::LoopInitialDeclarationIsInvalid,
+                )));
             }
 
-            expect!(self, Tag::Semicolon);
-            Ok(decl)
+            if let [decl] = decls[..] {
+                Ok(decl)
+            } else {
+                Ok(self.alloc(AstKind::Block { body: decls }))
+            }
         } else {
             let init_expr = self.expr(0)?;
             let init = self.alloc(AstKind::ExprStmt { expr: init_expr });
