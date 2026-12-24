@@ -2581,10 +2581,38 @@ impl TacGenerator {
                 self.emit(op);
             }
 
-            AstKind::SizeOf { size, .. } => {
+            // Loading or storing a scalar is always atomic. It's done as a
+            // volatile access so that it isn't optimised away.
+            AstKind::AtomicLoad { pointer } => {
+                let src = self.expr_and_convert(arena, *pointer);
+                result = self.tmp_var(ty.clone());
+                let load = self.alloc(Tac::Op(Op::Load {
+                    ty: qualified_type(&ty, VOLATILE),
+                    src,
+                    dst: result,
+                }));
+                self.emit(load);
+            }
+
+            AstKind::AtomicStore { pointer, value } => {
+                let dst = self.expr_and_convert(arena, *pointer);
+                let src = self.expr_and_convert(arena, *value);
+                let store = self.alloc(Tac::Op(Op::Store {
+                    ty: qualified_type(&type_of(arena, *value), VOLATILE),
+                    src,
+                    dst,
+                }));
+                self.emit(store);
+                result = self.tmp_var(ty);
+            }
+
+            AstKind::SizeOf { size: value, .. }
+            | AstKind::AlignOf {
+                alignment: value, ..
+            } => {
                 result = self.alloc(Tac::Operand(Operand::Integer {
                     ty,
-                    value: *size as u64,
+                    value: *value as u64,
                 }));
             }
 

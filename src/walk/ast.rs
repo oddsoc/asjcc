@@ -102,7 +102,11 @@ impl AstArena<'_> {
                 }
             }
             AstKind::ExprStmt { expr }
-            | AstKind::SizeOf { operand: expr, .. } => {
+            | AstKind::SizeOf { operand: expr, .. }
+            | AstKind::AlignOf {
+                type_spec: expr, ..
+            }
+            | AstKind::AtomicLoad { pointer: expr } => {
                 if index == 0 {
                     Some(*expr)
                 } else {
@@ -236,6 +240,11 @@ impl AstArena<'_> {
                 1 => Some(*type_spec),
                 _ => None,
             },
+            AstKind::AtomicStore { pointer, value } => match index {
+                0 => Some(*pointer),
+                1 => Some(*value),
+                _ => None,
+            },
             AstKind::Cast { type_spec, expr } => match index {
                 0 => Some(*expr),
                 1 => *type_spec,
@@ -351,6 +360,9 @@ pub trait AstVisitor {
             AstKind::VaOp { .. } => self.visit_va_op(stage, id),
             AstKind::VaArg { .. } => self.visit_va_arg(stage, id),
             AstKind::SizeOf { .. } => self.visit_size_of(stage, id),
+            AstKind::AlignOf { .. } => self.visit_align_of(stage, id),
+            AstKind::AtomicLoad { .. } => self.visit_atomic_load(stage, id),
+            AstKind::AtomicStore { .. } => self.visit_atomic_store(stage, id),
             AstKind::AddrOf { .. } => self.visit_addr_of(stage, id),
             AstKind::Deref { .. } => self.visit_deref(stage, id),
         }
@@ -981,6 +993,30 @@ pub trait AstVisitor {
     }
 
     fn visit_size_of(
+        &mut self,
+        _stage: &mut AstStage<'_>,
+        _id: AstId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn visit_align_of(
+        &mut self,
+        _stage: &mut AstStage<'_>,
+        _id: AstId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn visit_atomic_load(
+        &mut self,
+        _stage: &mut AstStage<'_>,
+        _id: AstId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn visit_atomic_store(
         &mut self,
         _stage: &mut AstStage<'_>,
         _id: AstId,

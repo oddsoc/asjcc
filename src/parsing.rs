@@ -34,7 +34,7 @@ use crate::errors::{
 use crate::expr::*;
 use crate::long_double::LongDouble;
 use crate::symtab::*;
-use crate::tokenising::{Token, TokenTag as Tag, Tokeniser};
+use crate::tokenising::{BuiltinFn, Token, TokenTag as Tag, Tokeniser};
 use crate::types::*;
 
 macro_rules! accept {
@@ -228,6 +228,16 @@ const UNSUPPORTED_ATTRIBUTES: [&str; 17] = [
     "visibility",
     "weakref",
 ];
+
+// These have the values of the __ATOMIC macros.
+#[derive(Clone, Copy)]
+enum MemoryOrder {
+    Relaxed = 0,
+    Consume = 1,
+    Acquire = 2,
+    Release = 3,
+    SeqCst = 5,
+}
 
 // The most which the stack is aligned to.
 const MAX_ALIGNMENT: i64 = 16;
@@ -1754,10 +1764,9 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             return Ok(());
         }
 
-        let natural = self.alloc(AstKind::SizeOf {
-            operand: type_spec,
-            size: 0,
-            is_alignment: true,
+        let natural = self.alloc(AstKind::AlignOf {
+            type_spec,
+            alignment: 0,
         });
 
         if self.constant_value(natural, token)? < attributes.alignment as i64 {
@@ -3383,28 +3392,12 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             let inner_expr = self.expr(0)?;
             expect!(self, Tag::RightParen);
             inner_expr
+        } else if peek!(self, Tag::Builtin, _) {
+            self.builtin()?
+        } else if accept!(self, Tag::FunctionName) {
+            self.function_name()?
         } else if accept!(self, Tag::Identifier) {
             let name = *self.state.tokens[0].as_ref().unwrap();
-
-            if let Some(expr) = self.va_builtin(name.as_str(self.buf))? {
-                return self.postfix(expr);
-            }
-
-            if name.as_str(self.buf) == "__builtin_offsetof" {
-                return self.offset_of();
-            }
-
-            if let Some(expr) = self.atomic_builtin(&name)? {
-                return self.postfix(expr);
-            }
-
-            if let Some(function) = self.state.function
-                && matches!(name.as_str(self.buf), "__func__" | "__FUNCTION__")
-            {
-                let bytes = function.as_str(self.buf).as_bytes().to_vec();
-                let expr = self.string(bytes);
-                return self.postfix(expr);
-            }
 
             let Some(sym) =
                 self.symtab.get_sym(self.state.scope, name.as_str(self.buf))
@@ -3449,72 +3442,75 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         Ok(expr)
     }
 
-    // Loading or storing a scalar is always atomic. It's done as a volatile
-    // access so that it isn't optimised away.
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-    fn atomic_builtin(&mut self, name: &Token) -> Result<Option<AstId>, Error> {
-        let is_store = match name.as_str(self.buf) {
-            "__atomic_load_n" => false,
-            "__atomic_store_n" => true,
-            _ => return Ok(None),
-        };
+    fn builtin(&mut self) -> Result<AstId, Error> {
+        expect!(self, Tag::Builtin, _);
+        let builtin = yank!(self, Tag::Builtin);
+        let token = self.state.tokens[0].unwrap();
 
         expect!(self, Tag::LeftParen);
-        let pointer = self.assignment_expr()?;
-        expect!(self, Tag::Comma);
-        let object = self.alloc(AstKind::Deref { expr: pointer });
-        self.arena[object].qualifiers = VOLATILE;
-
-        let value = if is_store {
-            let value = self.assignment_expr()?;
-            expect!(self, Tag::Comma);
-            Some(value)
-        } else {
-            None
+        let kind = match builtin {
+            BuiltinFn::VaStart => self.va_start()?,
+            BuiltinFn::VaCopy => self.va_copy()?,
+            BuiltinFn::VaEnd => self.va_end()?,
+            BuiltinFn::VaArg => self.va_arg()?,
+            BuiltinFn::OffsetOf => self.offset_of()?,
+            BuiltinFn::AtomicLoad => self.atomic_load(&token)?,
+            BuiltinFn::AtomicStore => self.atomic_store(&token)?,
         };
-
-        let order = self.constant(name)?;
         expect!(self, Tag::RightParen);
 
-        // Relaxed or release for a store, as the strictest needs a fence. A load
-        // can't be a release.
-        let is_supported = if is_store {
-            matches!(order, 0 | 3)
+        Ok(self.alloc(kind))
+    }
+
+    fn atomic_load(&mut self, name: &Token) -> Result<AstKind, Error> {
+        let pointer = self.assignment_expr()?;
+        expect!(self, Tag::Comma);
+        self.memory_order(
+            name,
+            &[
+                MemoryOrder::Relaxed,
+                MemoryOrder::Consume,
+                MemoryOrder::Acquire,
+                MemoryOrder::SeqCst,
+            ],
+        )?;
+
+        Ok(AstKind::AtomicLoad { pointer })
+    }
+
+    fn atomic_store(&mut self, name: &Token) -> Result<AstKind, Error> {
+        let pointer = self.assignment_expr()?;
+        expect!(self, Tag::Comma);
+        let value = self.assignment_expr()?;
+        expect!(self, Tag::Comma);
+        // The strictest order would need a fence.
+        self.memory_order(name, &[MemoryOrder::Relaxed, MemoryOrder::Release])?;
+
+        Ok(AstKind::AtomicStore { pointer, value })
+    }
+
+    // Every order which is supported is what an ordinary access has, so there's
+    // no need to keep it.
+    fn memory_order(
+        &mut self,
+        name: &Token,
+        supported: &[MemoryOrder],
+    ) -> Result<(), Error> {
+        let order = self.constant(name)?;
+
+        if supported.iter().any(|o| *o as i64 == order) {
+            Ok(())
         } else {
-            matches!(order, 0 | 1 | 2 | 5)
-        };
-        if !is_supported {
-            return Err(error_at(
+            Err(error_at(
                 name.loc,
                 Parsing(ParsingError::UnsupportedMemoryOrder),
-            ));
+            ))
         }
-
-        Ok(Some(if let Some(right) = value {
-            let store = self.alloc(AstKind::Assign {
-                left: object,
-                right,
-            });
-            let void = self.alloc(AstKind::Void);
-            self.alloc(AstKind::Cast {
-                type_spec: Some(void),
-                expr: store,
-            })
-        } else {
-            // The value of a comma expression can't be assigned to.
-            let zero = self.alloc(AstKind::ConstInt(0));
-            self.arena[zero].ty = int_type(true);
-            self.alloc(AstKind::Comma {
-                left: zero,
-                right: object,
-            })
-        }))
     }
 
     // The offset of a member is its address in a struct which is at zero.
-    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-    fn offset_of(&mut self) -> Result<AstId, Error> {
-        expect!(self, Tag::LeftParen);
+    fn offset_of(&mut self) -> Result<AstKind, Error> {
         let base_type_spec = self.type_name()?;
         expect!(self, Tag::Comma);
 
@@ -3537,56 +3533,57 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 break;
             }
         }
-        expect!(self, Tag::RightParen);
 
         let address = self.alloc(AstKind::AddrOf { expr: member });
         let type_spec = self.alloc(AstKind::Int);
         self.arena[type_spec].ty = long_type(false);
 
-        Ok(self.alloc(AstKind::Cast {
+        Ok(AstKind::Cast {
             type_spec: Some(type_spec),
             expr: address,
-        }))
+        })
     }
 
-    // The functions behind the macros in stdarg.h, if this is one of them.
-    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-    fn va_builtin(&mut self, name: &str) -> Result<Option<AstId>, Error> {
-        let op = match name {
-            "__builtin_va_start" | "__builtin_c23_va_start" => {
-                Some(VaOp::Start)
-            }
-            "__builtin_va_copy" => Some(VaOp::Copy),
-            "__builtin_va_end" => Some(VaOp::End),
-            "__builtin_va_arg" => None,
-            _ => return Ok(None),
-        };
-
-        expect!(self, Tag::LeftParen);
+    fn va_start(&mut self) -> Result<AstKind, Error> {
         let list = self.assignment_expr()?;
+        // This names the last parameter, which isn't needed.
+        if accept!(self, Tag::Comma) {
+            self.assignment_expr()?;
+        }
 
-        let kind = match op {
-            Some(op) => {
-                let mut src = None;
-                if op == VaOp::Copy {
-                    expect!(self, Tag::Comma);
-                    src = Some(self.assignment_expr()?);
-                } else if op == VaOp::Start && accept!(self, Tag::Comma) {
-                    // This names the last parameter, which isn't needed.
-                    self.assignment_expr()?;
-                }
-                AstKind::VaOp { op, list, src }
-            }
-            None => {
-                expect!(self, Tag::Comma);
-                let type_spec = self.type_name()?;
-                AstKind::VaArg { list, type_spec }
-            }
-        };
+        Ok(AstKind::VaOp {
+            op: VaOp::Start,
+            list,
+            src: None,
+        })
+    }
 
-        expect!(self, Tag::RightParen);
+    fn va_copy(&mut self) -> Result<AstKind, Error> {
+        let list = self.assignment_expr()?;
+        expect!(self, Tag::Comma);
+        let src = self.assignment_expr()?;
 
-        Ok(Some(self.alloc(kind)))
+        Ok(AstKind::VaOp {
+            op: VaOp::Copy,
+            list,
+            src: Some(src),
+        })
+    }
+
+    fn va_end(&mut self) -> Result<AstKind, Error> {
+        Ok(AstKind::VaOp {
+            op: VaOp::End,
+            list: self.assignment_expr()?,
+            src: None,
+        })
+    }
+
+    fn va_arg(&mut self) -> Result<AstKind, Error> {
+        let list = self.assignment_expr()?;
+        expect!(self, Tag::Comma);
+        let type_spec = self.type_name()?;
+
+        Ok(AstKind::VaArg { list, type_spec })
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
@@ -3616,23 +3613,18 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             self.factor()?
         };
 
-        Ok(self.alloc(AstKind::SizeOf {
-            operand,
-            size: 0,
-            is_alignment: false,
-        }))
+        Ok(self.alloc(AstKind::SizeOf { operand, size: 0 }))
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
     fn align_of(&mut self) -> Result<AstId, Error> {
         expect!(self, Tag::LeftParen);
-        let operand = self.type_name()?;
+        let type_spec = self.type_name()?;
         expect!(self, Tag::RightParen);
 
-        Ok(self.alloc(AstKind::SizeOf {
-            operand,
-            size: 0,
-            is_alignment: true,
+        Ok(self.alloc(AstKind::AlignOf {
+            type_spec,
+            alignment: 0,
         }))
     }
 
@@ -3769,6 +3761,20 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         }
 
         Ok(self.string(bytes))
+    }
+
+    fn function_name(&mut self) -> Result<AstId, Error> {
+        let token = self.state.tokens[0].unwrap();
+        let Some(function) = self.state.function else {
+            return Err(error_at(
+                token.loc,
+                Parsing(ParsingError::UndeclaredIdentifier(
+                    token.to_string(self.buf),
+                )),
+            ));
+        };
+
+        Ok(self.string(function.as_str(self.buf).as_bytes().to_vec()))
     }
 
     fn string(&mut self, bytes: Vec<u8>) -> AstId {

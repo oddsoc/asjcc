@@ -29,6 +29,33 @@ pub struct Token {
     pub tag: TokenTag,
 }
 
+// Functions which the compiler provides itself.
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum BuiltinFn {
+    VaStart,
+    VaCopy,
+    VaEnd,
+    VaArg,
+    OffsetOf,
+    AtomicLoad,
+    AtomicStore,
+}
+
+impl std::fmt::Display for BuiltinFn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let name = match self {
+            BuiltinFn::VaStart => "__builtin_va_start",
+            BuiltinFn::VaCopy => "__builtin_va_copy",
+            BuiltinFn::VaEnd => "__builtin_va_end",
+            BuiltinFn::VaArg => "__builtin_va_arg",
+            BuiltinFn::OffsetOf => "__builtin_offsetof",
+            BuiltinFn::AtomicLoad => "__atomic_load_n",
+            BuiltinFn::AtomicStore => "__atomic_store_n",
+        };
+        write!(f, "{name}")
+    }
+}
+
 #[derive(Debug, PartialEq, Clone, Copy)]
 #[allow(unused)]
 pub enum TokenTag {
@@ -119,6 +146,9 @@ pub enum TokenTag {
     Extension,
     Attribute,
     AlignOf,
+    Builtin(BuiltinFn),
+    // The name of the function which it's used in.
+    FunctionName,
     Char,
     _Bool,
     _Complex,
@@ -230,6 +260,8 @@ impl std::fmt::Display for TokenTag {
             TokenTag::Extension => write!(f, "__extension__"),
             TokenTag::Attribute => write!(f, "__attribute__"),
             TokenTag::AlignOf => write!(f, "_Alignof"),
+            TokenTag::Builtin(builtin) => write!(f, "{builtin}"),
+            TokenTag::FunctionName => write!(f, "__func__"),
             TokenTag::Char => write!(f, "char"),
             TokenTag::_Bool => write!(f, "_Bool"),
             TokenTag::_Complex => write!(f, "_Complex"),

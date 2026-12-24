@@ -188,6 +188,7 @@ pub enum TypeCheckingError {
     AddressOfBitField,
     SizeOfBitField,
     InvalidVaArgType,
+    InvalidAtomic,
     NotVariadic,
     FunctionArray,
     IncompatibleElementInArrayInitialiser,
@@ -513,6 +514,10 @@ impl TypeCheckingError {
             }
             TypeCheckingError::InvalidVaArgType => {
                 "arguments can't have this type".to_string()
+            }
+            TypeCheckingError::InvalidAtomic => {
+                "expected a pointer to an integer or to another pointer"
+                    .to_string()
             }
             TypeCheckingError::NotVariadic => {
                 "va_start used in a function which isn't variadic".to_string()

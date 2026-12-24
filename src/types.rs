@@ -2247,11 +2247,22 @@ impl TypeAnnotator {
                 node_ty = unqualified_type(&ty);
             }
 
-            AstKind::SizeOf {
-                operand,
-                is_alignment,
-                ..
-            } => {
+            AstKind::AtomicLoad { pointer } => {
+                node_ty = self.annotate_atomic(arena, symtab, *pointer)?;
+            }
+
+            AstKind::AtomicStore { pointer, value } => {
+                let ty = self.annotate_atomic(arena, symtab, *pointer)?;
+                expect_modifiable(arena, id, &ty)?;
+
+                self.annotate_and_convert(arena, symtab, *value)?;
+                let new_value = convert_by_assignment(arena, *value, &ty)?;
+                arena[*value] = arena[new_value].clone();
+
+                node_ty = void_type();
+            }
+
+            AstKind::SizeOf { operand, .. } => {
                 let (_, ty) = self.annotate(arena, symtab, *operand)?;
 
                 if is_bit_field(arena, *operand) {
@@ -2272,12 +2283,24 @@ impl TypeAnnotator {
                 // be recorded now.
                 arena[id].kind = AstKind::SizeOf {
                     operand: *operand,
-                    size: if *is_alignment {
-                        alignment_of(&ty)
-                    } else {
-                        size_of(&ty)
-                    },
-                    is_alignment: *is_alignment,
+                    size: size_of(&ty),
+                };
+                node_ty = long_type(false);
+            }
+
+            AstKind::AlignOf { type_spec, .. } => {
+                let (_, ty) = self.annotate(arena, symtab, *type_spec)?;
+
+                if !is_complete_type(&ty) {
+                    return Err(arena.node_error(
+                        id,
+                        TypeChecking(TypeCheckingError::IncompleteType),
+                    ));
+                }
+
+                arena[id].kind = AstKind::AlignOf {
+                    type_spec: *type_spec,
+                    alignment: alignment_of(&ty),
                 };
                 node_ty = long_type(false);
             }
@@ -2669,6 +2692,28 @@ impl TypeAnnotator {
                 TypeChecking(TypeCheckingError::ExpectedVaList),
             ))
         }
+    }
+
+    // Returns the type of the object which is loaded or stored.
+    fn annotate_atomic(
+        &mut self,
+        arena: &mut AstArena,
+        symtab: &SymTab,
+        pointer: AstId,
+    ) -> Result<TypeRef, Error> {
+        let (_, ty) = self.annotate_and_convert(arena, symtab, pointer)?;
+
+        if is_pointer_type(&ty) {
+            let object_ty = as_base_type(&ty);
+            if is_int_type(&object_ty) || is_pointer_type(&object_ty) {
+                return Ok(object_ty);
+            }
+        }
+
+        Err(arena.node_error(
+            pointer,
+            TypeChecking(TypeCheckingError::InvalidAtomic),
+        ))
     }
 
     fn annotate_and_convert(

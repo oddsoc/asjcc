@@ -346,8 +346,17 @@ pub enum AstKind {
     SizeOf {
         operand: AstId,
         size: usize,
-        // Whether this is really the alignment of a type.
-        is_alignment: bool,
+    },
+    AlignOf {
+        type_spec: AstId,
+        alignment: usize,
+    },
+    AtomicLoad {
+        pointer: AstId,
+    },
+    AtomicStore {
+        pointer: AstId,
+        value: AstId,
     },
     AddrOf {
         expr: AstId,
@@ -478,6 +487,9 @@ impl<'src> AstArena<'src> {
             AstKind::Plus { expr } => self.key_token(*expr),
             AstKind::Not { expr } => self.key_token(*expr),
             AstKind::SizeOf { operand, .. } => self.key_token(*operand),
+            AstKind::AlignOf { type_spec, .. } => self.key_token(*type_spec),
+            AstKind::AtomicLoad { pointer }
+            | AstKind::AtomicStore { pointer, .. } => self.key_token(*pointer),
             AstKind::VaOp { list, .. } => self.key_token(*list),
             AstKind::VaArg { list, .. } => self.key_token(*list),
             AstKind::AddrOf { expr } => self.key_token(*expr),

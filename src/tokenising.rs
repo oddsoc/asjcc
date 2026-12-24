@@ -42,7 +42,7 @@ pub struct TokeniserIter<'a, 'buf> {
     tokeniser: &'a mut Tokeniser<'buf>,
 }
 
-pub use crate::token::{Token, TokenTag};
+pub use crate::token::{BuiltinFn, Token, TokenTag};
 
 type Tag = TokenTag;
 
@@ -100,6 +100,16 @@ fn keyword_map(ident: &str) -> Tag {
         "__extension__" => Extension,
         "__attribute" | "__attribute__" => Attribute,
         "_Alignof" | "__alignof" | "__alignof__" => AlignOf,
+        "__builtin_va_start" | "__builtin_c23_va_start" => {
+            Builtin(BuiltinFn::VaStart)
+        }
+        "__builtin_va_copy" => Builtin(BuiltinFn::VaCopy),
+        "__builtin_va_end" => Builtin(BuiltinFn::VaEnd),
+        "__builtin_va_arg" => Builtin(BuiltinFn::VaArg),
+        "__builtin_offsetof" => Builtin(BuiltinFn::OffsetOf),
+        "__atomic_load_n" => Builtin(BuiltinFn::AtomicLoad),
+        "__atomic_store_n" => Builtin(BuiltinFn::AtomicStore),
+        "__func__" | "__FUNCTION__" => FunctionName,
         _ => Identifier,
     }
 }
@@ -125,7 +135,7 @@ fn combine_char(value: u32, ch: u32, count: u32) -> u32 {
 #[inline(never)]
 fn keyword_map_ucn(source: &str) -> Tag {
     use TokenTag::*;
-    let mut buf = [0u8; 17];
+    let mut buf = [0u8; 22];
     let mut len = 0;
     let mut chars = source.bytes();
 
@@ -230,6 +240,16 @@ fn keyword_map_ucn(source: &str) -> Tag {
         b"__extension__" => Extension,
         b"__attribute" | b"__attribute__" => Attribute,
         b"_Alignof" | b"__alignof" | b"__alignof__" => AlignOf,
+        b"__builtin_va_start" | b"__builtin_c23_va_start" => {
+            Builtin(BuiltinFn::VaStart)
+        }
+        b"__builtin_va_copy" => Builtin(BuiltinFn::VaCopy),
+        b"__builtin_va_end" => Builtin(BuiltinFn::VaEnd),
+        b"__builtin_va_arg" => Builtin(BuiltinFn::VaArg),
+        b"__builtin_offsetof" => Builtin(BuiltinFn::OffsetOf),
+        b"__atomic_load_n" => Builtin(BuiltinFn::AtomicLoad),
+        b"__atomic_store_n" => Builtin(BuiltinFn::AtomicStore),
+        b"__func__" | b"__FUNCTION__" => FunctionName,
         _ => UcnIdentifier,
     }
 }

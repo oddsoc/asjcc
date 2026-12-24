@@ -326,6 +326,9 @@ fn fold_value(arena: &AstArena, id: AstId) -> Option<Value> {
             Value::of(arena, *expr)
         }
         AstKind::SizeOf { size, .. } => Some(Value::Unsigned(*size as u64)),
+        AstKind::AlignOf { alignment, .. } => {
+            Some(Value::Unsigned(*alignment as u64))
+        }
         _ => None,
     }
 }
@@ -915,6 +918,14 @@ impl AstVisitor for Folder {
     }
 
     fn visit_size_of(
+        &mut self,
+        s: &mut AstStage<'_>,
+        id: AstId,
+    ) -> Result<(), Error> {
+        self.fold(s, id)
+    }
+
+    fn visit_align_of(
         &mut self,
         s: &mut AstStage<'_>,
         id: AstId,
