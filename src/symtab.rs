@@ -380,6 +380,18 @@ impl SymTab {
         }
     }
 
+    // The type checker goes through the file again from the start, and has to
+    // notice when a struct is used before its definition.
+    pub fn reset_struct_tags(&self) {
+        for scope in &self.scopes.arena {
+            for tag in scope.tags.values() {
+                if let TagDef::Struct(def) = tag {
+                    def.set_complete(false);
+                }
+            }
+        }
+    }
+
     // Returns false if the tag has already been declared in this scope.
     pub fn declare_enum_tag(
         &mut self,

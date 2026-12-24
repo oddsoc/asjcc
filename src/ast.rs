@@ -41,6 +41,12 @@ pub struct Attributes {
     pub alignment: u8,
 }
 
+// A declaration in a struct or union.
+pub struct MemberDecl {
+    pub node: AstId,
+    pub attributes: Attributes,
+}
+
 #[derive(Clone)]
 pub struct Ast {
     pub ty: TypeRef,
@@ -48,8 +54,6 @@ pub struct Ast {
     pub scope: ScopeId,
     // Those of a type, such as const.
     pub qualifiers: u8,
-    // Those of a member.
-    pub attributes: Attributes,
 }
 
 impl fmt::Debug for Ast {
@@ -403,9 +407,18 @@ impl<'src> AstArena<'src> {
             kind,
             scope,
             qualifiers: 0,
-            attributes: Attributes::default(),
         });
         id
+    }
+
+    pub fn type_spec_of_member(&self, member: AstId) -> AstId {
+        match &self[member].kind {
+            AstKind::Variable { type_spec, .. }
+            | AstKind::BitField { type_spec, .. } => *type_spec,
+            // An anonymous struct or union.
+            AstKind::Struct { .. } => member,
+            _ => unreachable!(),
+        }
     }
 
     pub fn alloc_clone(&mut self, node: AstId) -> AstId {

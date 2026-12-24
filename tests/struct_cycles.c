@@ -9,11 +9,17 @@ struct table { value *last; value first[2]; struct hook (*find)(table *); };
 
 char value_size[sizeof(value)];
 char hook_size[sizeof(((value *)0)->db->hook->db) + 1];
+struct outer { struct inner { int count; struct outer *up; } *in; };
 struct holder { char space[sizeof(table)]; struct holder *next; };
 
 int main(void) {
     char local[sizeof(struct hook)];
     if (sizeof value_size != 16 || sizeof hook_size != 17) return 1;
     if (sizeof(struct holder) != 56 || sizeof local != 40) return 2;
+
+    struct inner in = {4, 0};
+    struct outer out = {&in};
+    out.in->up = &out;
+    if (out.in->up->in->count != 4) return 3;
     return 0;
 }

@@ -326,6 +326,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             }
             errors
         })?;
+        self.symtab.reset_struct_tags();
         let buf = self.buf;
         let arena = std::mem::replace(&mut self.arena, AstArena::new(buf));
         Ok((arena, top))
@@ -789,12 +790,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             AstKind::Array { type_spec, .. } => *type_spec,
             AstKind::Struct { def, .. } => {
                 let member = self.named_members(def).nth(idx).unwrap();
-                match &self.arena[member].kind {
-                    AstKind::Variable { type_spec, .. }
-                    | AstKind::BitField { type_spec, .. } => *type_spec,
-                    AstKind::Struct { .. } => member,
-                    _ => unreachable!(),
-                }
+                self.arena.type_spec_of_member(member)
             }
             _ => unreachable!(),
         }
@@ -897,8 +893,11 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         };
         let def = def.clone();
 
+        // It's going to be parsed again, so mustn't declare anything here.
         let start = self.snapshot();
+        self.open_scope(ScopeKind::Block);
         let expr = self.assignment_expr()?;
+        self.close_scope();
         self.restore_state(&start);
 
         Ok(self.expr_type_spec(expr).is_some_and(|type_spec| {
@@ -1498,12 +1497,24 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             let after = self.attributes()?;
             attributes.is_packed |= after.is_packed;
             attributes.alignment = attributes.alignment.max(after.alignment);
-            // This fails for a second definition, which the type checker
-            // reports.
-            if def.member_nodes.set(members.clone()).is_ok() {
-                def.attributes.set(attributes);
+
+            let nodes: Vec<AstId> = members.iter().map(|m| m.node).collect();
+            if def.member_nodes.set(nodes.clone()).is_err()
+                && let Some(tag) = &tag
+            {
+                return Err(error_at(
+                    tag.loc,
+                    TypeChecking(TypeCheckingError::TagRedefinition),
+                ));
             }
-            Some(members)
+            complete_struct(
+                &mut self.arena,
+                self.symtab,
+                &def,
+                &members,
+                attributes,
+            )?;
+            Some(nodes)
         } else {
             None
         };
@@ -1780,8 +1791,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-    fn member_list(&mut self) -> Result<Vec<AstId>, Error> {
-        let mut members: Vec<AstId> = Vec::new();
+    fn member_list(&mut self) -> Result<Vec<MemberDecl>, Error> {
+        let mut members: Vec<MemberDecl> = Vec::new();
 
         expect!(self, Tag::LeftBrace);
 
@@ -1800,7 +1811,10 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
             if self.is_anonymous_member(type_spec) {
                 expect!(self, Tag::Semicolon);
-                members.push(type_spec);
+                members.push(MemberDecl {
+                    node: type_spec,
+                    attributes: Attributes::default(),
+                });
                 continue;
             }
 
@@ -1811,13 +1825,13 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                     Some(self.member_declarator(type_spec)?)
                 };
 
-                let member = if accept!(self, Tag::Colon) {
+                let node = if accept!(self, Tag::Colon) {
                     self.bit_field(type_spec, member)?
                 } else {
                     member.unwrap()
                 };
-                self.arena[member].attributes = self.attributes()?;
-                members.push(member);
+                let attributes = self.attributes()?;
+                members.push(MemberDecl { node, attributes });
 
                 if !accept!(self, Tag::Comma) {
                     break;

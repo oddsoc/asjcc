@@ -129,10 +129,10 @@ pub struct StructType {
     pub tag: Option<String>,
     pub is_union: bool,
     pub member_nodes: OnceCell<Vec<AstId>>,
-    pub attributes: Cell<Attributes>,
     // The alignment given to a typedef of it, which doesn't change its size.
     pub name_alignment: Cell<u8>,
     layout: OnceCell<StructLayout>,
+    // Whether the definition comes before what's being parsed or type checked.
     is_complete: Cell<bool>,
 }
 
@@ -142,7 +142,6 @@ impl StructType {
             tag,
             is_union,
             member_nodes: OnceCell::new(),
-            attributes: Cell::default(),
             name_alignment: Cell::default(),
             layout: OnceCell::new(),
             is_complete: Cell::new(false),
@@ -153,7 +152,11 @@ impl StructType {
         self.is_complete.get()
     }
 
-    fn complete(&self, fields: Vec<Field>) -> bool {
+    pub fn set_complete(&self, is_complete: bool) {
+        self.is_complete.set(is_complete);
+    }
+
+    fn complete(&self, fields: Vec<Field>, struct_attributes: Attributes) {
         let mut members = Vec::new();
         let mut unnamed = Vec::new();
         let mut alignment = 1;
@@ -167,8 +170,7 @@ impl StructType {
             attributes,
         } in fields
         {
-            let is_packed =
-                attributes.is_packed || self.attributes.get().is_packed;
+            let is_packed = attributes.is_packed || struct_attributes.is_packed;
             let min_align = (attributes.alignment as usize).max(1);
             let natural_align = alignment_of(&ty);
             let member_align = if is_packed {
@@ -217,21 +219,21 @@ impl StructType {
             }
         }
 
-        alignment = alignment.max(self.attributes.get().alignment as usize);
+        alignment = alignment.max(struct_attributes.alignment as usize);
 
         let size = end.div_ceil(8).next_multiple_of(alignment);
 
         let layout = StructLayout {
             members,
             unnamed,
-            alignment: alignment.max(self.name_alignment.get() as usize),
+            alignment,
             size,
         };
 
-        // This may have been done already, while parsing.
-        let _ = self.layout.set(layout);
-
-        !self.is_complete.replace(true)
+        if self.layout.set(layout).is_err() {
+            unreachable!("struct completed twice");
+        }
+        self.set_complete(true);
     }
 
     pub fn members(&self) -> &[Member] {
@@ -430,7 +432,10 @@ pub fn size_of(ty: &TypeRef) -> usize {
 
 pub fn alignment_of(ty: &TypeRef) -> usize {
     match &ty.kind {
-        TypeKind::Struct(def) => def.layout.get().map_or(1, |l| l.alignment),
+        TypeKind::Struct(def) => {
+            let alignment = def.layout.get().map_or(1, |l| l.alignment);
+            alignment.max(def.name_alignment.get() as usize)
+        }
         _ => ty.alignment,
     }
 }
@@ -514,6 +519,7 @@ pub fn struct_type_with(tag: &str, members: Vec<(String, TypeRef)>) -> TypeRef {
                 attributes: Attributes::default(),
             })
             .collect(),
+        Attributes::default(),
     );
     struct_type(&Rc::new(def))
 }
@@ -1058,14 +1064,6 @@ pub struct TypeAnnotator {
     // parsed. Everything it does then has to be undone, as it's too early.
     is_parsing: bool,
     annotated: Vec<AstId>,
-    completed: Vec<StructRef>,
-    completing: Vec<StructRef>,
-    // How many structs are part way through being completed.
-    completing_depth: usize,
-    // Structs which one of those only has a pointer to. They wait for it, as
-    // they could contain it.
-    deferred: Vec<(AstId, StructRef)>,
-    is_pointee: bool,
 }
 
 impl TypeAnnotator {
@@ -1075,11 +1073,6 @@ impl TypeAnnotator {
             current_fn: None,
             is_parsing: false,
             annotated: Vec::new(),
-            completed: Vec::new(),
-            completing: Vec::new(),
-            completing_depth: 0,
-            deferred: Vec::new(),
-            is_pointee: false,
         }
     }
 
@@ -1093,9 +1086,6 @@ impl TypeAnnotator {
     pub fn undo(self, arena: &mut AstArena) {
         for id in self.annotated {
             arena[id].ty = undefined_type();
-        }
-        for def in self.completed {
-            def.is_complete.set(false);
         }
     }
 
@@ -1135,11 +1125,7 @@ impl TypeAnnotator {
         id: AstId,
     ) -> Result<(AstId, TypeRef), Error> {
         if has_type(arena, id) {
-            let ty = type_of(arena, id);
-            if !self.is_pointee {
-                self.complete_deferred(arena, symtab, &ty)?;
-            }
-            return Ok((id, ty));
+            return Ok((id, type_of(arena, id)));
         }
 
         let mut node_ty = type_of(arena, id);
@@ -1539,31 +1525,21 @@ impl TypeAnnotator {
                     ));
                 }
 
-                // While parsing, the definition itself might not have been
-                // annotated yet, or might be reached more than once.
-                let members = if !self.is_parsing {
-                    members.as_ref()
-                } else if def.is_complete() || self.completing.contains(def) {
-                    None
-                } else if self.is_pointee && self.completing_depth > 0 {
-                    self.deferred.push((id, def.clone()));
-                    None
-                } else {
-                    def.member_nodes.get()
-                };
-
                 if let Some(members) = members {
-                    self.complete_struct(arena, symtab, id, def, members)?;
+                    // These can define structs of their own.
+                    for &member in members {
+                        let type_spec = arena.type_spec_of_member(member);
+                        self.annotate(arena, symtab, type_spec)?;
+                    }
+                    def.set_complete(true);
                 }
 
                 node_ty = struct_type(def);
             }
 
             AstKind::Pointer { base_type_spec } => {
-                let is_pointee = std::mem::replace(&mut self.is_pointee, true);
                 let (new_base_type_spec, base_ty) =
                     self.annotate(arena, symtab, *base_type_spec)?;
-                self.is_pointee = is_pointee;
                 arena[*base_type_spec] = arena[new_base_type_spec].clone();
                 node_ty = pointer_type(&base_ty);
             }
@@ -2358,11 +2334,8 @@ impl TypeAnnotator {
                 dimension: _,
                 len,
             } => {
-                // An array needs the size of its elements.
-                let is_pointee = std::mem::replace(&mut self.is_pointee, false);
                 let (new_type_spec, base_ty) =
                     self.annotate(arena, symtab, *type_spec)?;
-                self.is_pointee = is_pointee;
 
                 if is_function_type(&base_ty) {
                     return Err(arena.node_error(
@@ -2502,80 +2475,24 @@ impl TypeAnnotator {
         Ok(declared_type(arena, symtab, sym).unwrap())
     }
 
-    fn complete_struct(
+    // The members of a struct, once they've been checked.
+    fn fields(
         &mut self,
         arena: &mut AstArena,
         symtab: &SymTab,
-        id: AstId,
         def: &StructRef,
-        members: &[AstId],
-    ) -> Result<(), Error> {
-        let is_pointee = std::mem::replace(&mut self.is_pointee, false);
-        self.completing_depth += 1;
-        self.complete_members(arena, symtab, id, def, members)?;
-
-        while self.completing_depth == 1
-            && let Some((id, def)) = self.deferred.pop()
-        {
-            if !def.is_complete()
-                && let Some(members) = def.member_nodes.get()
-            {
-                self.complete_members(arena, symtab, id, &def, members)?;
-            }
-        }
-
-        self.completing_depth -= 1;
-        self.is_pointee = is_pointee;
-        Ok(())
-    }
-
-    // Completes a struct which was only pointed to until now.
-    fn complete_deferred(
-        &mut self,
-        arena: &mut AstArena,
-        symtab: &SymTab,
-        ty: &TypeRef,
-    ) -> Result<(), Error> {
-        if let TypeKind::Struct(def) = &ty.kind
-            && let Some(idx) = self.deferred.iter().position(|(_, d)| d == def)
-        {
-            let (id, def) = self.deferred.swap_remove(idx);
-            if !def.is_complete()
-                && let Some(members) = def.member_nodes.get()
-            {
-                self.complete_struct(arena, symtab, id, &def, members)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn complete_members(
-        &mut self,
-        arena: &mut AstArena,
-        symtab: &SymTab,
-        id: AstId,
-        def: &StructRef,
-        members: &[AstId],
-    ) -> Result<(), Error> {
+        members: &[MemberDecl],
+    ) -> Result<Vec<Field>, Error> {
         let mut fields: Vec<Field> = Vec::new();
         let mut names: Vec<String> = Vec::new();
 
-        if self.is_parsing {
-            self.completing.push(def.clone());
-        }
-
-        for (idx, &member) in members.iter().enumerate() {
-            let (name, type_spec, width) = match &arena[member].kind {
-                AstKind::Variable {
-                    name, type_spec, ..
-                } => (Some(*name), *type_spec, None),
-                AstKind::BitField {
-                    name,
-                    type_spec,
-                    width,
-                } => (*name, *type_spec, Some(*width)),
-                AstKind::Struct { .. } => (None, member, None),
-                _ => unreachable!(),
+        for (idx, member) in members.iter().enumerate() {
+            let node = member.node;
+            let type_spec = arena.type_spec_of_member(node);
+            let (name, width) = match &arena[node].kind {
+                AstKind::Variable { name, .. } => (Some(*name), None),
+                AstKind::BitField { name, width, .. } => (*name, Some(*width)),
+                _ => (None, None),
             };
 
             let name = name.map(|name| arena.token_str(&name).to_string());
@@ -2611,25 +2528,15 @@ impl TypeAnnotator {
                     name,
                     ty,
                     width,
-                    attributes: arena[member].attributes,
+                    attributes: member.attributes,
                 });
                 continue;
             };
 
-            return Err(arena.node_error(member, TypeChecking(error)));
+            return Err(arena.node_error(node, TypeChecking(error)));
         }
 
-        if def.complete(fields) {
-            if self.is_parsing {
-                self.completed.push(def.clone());
-            }
-            Ok(())
-        } else {
-            Err(arena.node_error(
-                id,
-                TypeChecking(TypeCheckingError::TagRedefinition),
-            ))
-        }
+        Ok(fields)
     }
 
     fn annotate_string_initialiser(
@@ -2763,6 +2670,22 @@ impl TypeAnnotator {
 
         Ok(())
     }
+}
+
+// Gives a struct its layout, once all of its definition has been parsed.
+pub fn complete_struct(
+    arena: &mut AstArena,
+    symtab: &SymTab,
+    def: &StructRef,
+    members: &[MemberDecl],
+    attributes: Attributes,
+) -> Result<(), Error> {
+    let mut annotator = TypeAnnotator::while_parsing();
+    let fields = annotator.fields(arena, symtab, def, members);
+    annotator.undo(arena);
+
+    def.complete(fields?, attributes);
+    Ok(())
 }
 
 impl AstVisitor for TypeAnnotator {

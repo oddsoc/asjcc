@@ -82,6 +82,13 @@ int main(void) {
         colours[c] = c;
     if (colours[2] != BLUE) return 23;
 
+    /* one declared in an initialiser, which could be for all of the struct */
+    struct pair { int a, b; };
+    struct { struct pair pair; int c; } nested = {
+        { sizeof(enum { ONE = 1 }), ONE }, 3
+    }, flat = { sizeof(enum { TWO = 2 }), TWO, 3 };
+    if (nested.pair.b != 1 || flat.pair.b != 2 || flat.c != 3) return 24;
+
     goto RED;
 RED:
     return 0;
