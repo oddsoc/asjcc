@@ -62,5 +62,13 @@ int main(void) {
         default: return 40;
     }
 
+    /* suffix spellings */
+    if (-1 != 0xffffffffffffffffllu) return 41;
+    if (-1 != 18446744073709551615LLU) return 42;
+    if (-1 != 18446744073709551615llU) return 43;
+    if (-1 != 18446744073709551615ull) return 44;
+    if (-1 != 18446744073709551615lu) return 45;
+    if (-1 >= 1ll) return 46;
+
     return 0;
 }

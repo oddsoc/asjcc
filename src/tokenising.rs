@@ -329,12 +329,13 @@ impl<'buf> Tokeniser<'buf> {
             }
             b'l' | b'L' => {
                 let ch = self.peek_byte();
-                let ch2 = self.take_byte_and_peek_byte();
+                let mut next = self.take_byte_and_peek_byte();
                 nr_longs = 1;
-                if ch2 == ch {
-                    self.take_byte();
+                if next == ch {
+                    next = self.take_byte_and_peek_byte();
                     nr_longs = 2;
-                } else if ch2 == b'u' || ch2 == b'U' {
+                }
+                if next == b'u' || next == b'U' {
                     self.take_byte();
                     is_unsigned = true;
                 }
