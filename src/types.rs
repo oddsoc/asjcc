@@ -1060,6 +1060,12 @@ pub struct TypeAnnotator {
     annotated: Vec<AstId>,
     completed: Vec<StructRef>,
     completing: Vec<StructRef>,
+    // How many structs are part way through being completed.
+    completing_depth: usize,
+    // Structs which one of those only has a pointer to. They wait for it, as
+    // they could contain it.
+    deferred: Vec<(AstId, StructRef)>,
+    is_pointee: bool,
 }
 
 impl TypeAnnotator {
@@ -1071,6 +1077,9 @@ impl TypeAnnotator {
             annotated: Vec::new(),
             completed: Vec::new(),
             completing: Vec::new(),
+            completing_depth: 0,
+            deferred: Vec::new(),
+            is_pointee: false,
         }
     }
 
@@ -1126,7 +1135,11 @@ impl TypeAnnotator {
         id: AstId,
     ) -> Result<(AstId, TypeRef), Error> {
         if has_type(arena, id) {
-            return Ok((id, type_of(arena, id)));
+            let ty = type_of(arena, id);
+            if !self.is_pointee {
+                self.complete_deferred(arena, symtab, &ty)?;
+            }
+            return Ok((id, ty));
         }
 
         let mut node_ty = type_of(arena, id);
@@ -1532,6 +1545,9 @@ impl TypeAnnotator {
                     members.as_ref()
                 } else if def.is_complete() || self.completing.contains(def) {
                     None
+                } else if self.is_pointee && self.completing_depth > 0 {
+                    self.deferred.push((id, def.clone()));
+                    None
                 } else {
                     def.member_nodes.get()
                 };
@@ -1544,8 +1560,10 @@ impl TypeAnnotator {
             }
 
             AstKind::Pointer { base_type_spec } => {
+                let is_pointee = std::mem::replace(&mut self.is_pointee, true);
                 let (new_base_type_spec, base_ty) =
                     self.annotate(arena, symtab, *base_type_spec)?;
+                self.is_pointee = is_pointee;
                 arena[*base_type_spec] = arena[new_base_type_spec].clone();
                 node_ty = pointer_type(&base_ty);
             }
@@ -2317,8 +2335,11 @@ impl TypeAnnotator {
                 dimension: _,
                 len,
             } => {
+                // An array needs the size of its elements.
+                let is_pointee = std::mem::replace(&mut self.is_pointee, false);
                 let (new_type_spec, base_ty) =
                     self.annotate(arena, symtab, *type_spec)?;
+                self.is_pointee = is_pointee;
 
                 if is_function_type(&base_ty) {
                     return Err(arena.node_error(
@@ -2459,6 +2480,53 @@ impl TypeAnnotator {
     }
 
     fn complete_struct(
+        &mut self,
+        arena: &mut AstArena,
+        symtab: &SymTab,
+        id: AstId,
+        def: &StructRef,
+        members: &[AstId],
+    ) -> Result<(), Error> {
+        let is_pointee = std::mem::replace(&mut self.is_pointee, false);
+        self.completing_depth += 1;
+        self.complete_members(arena, symtab, id, def, members)?;
+
+        while self.completing_depth == 1
+            && let Some((id, def)) = self.deferred.pop()
+        {
+            if !def.is_complete()
+                && let Some(members) = def.member_nodes.get()
+            {
+                self.complete_members(arena, symtab, id, &def, members)?;
+            }
+        }
+
+        self.completing_depth -= 1;
+        self.is_pointee = is_pointee;
+        Ok(())
+    }
+
+    // Completes a struct which was only pointed to until now.
+    fn complete_deferred(
+        &mut self,
+        arena: &mut AstArena,
+        symtab: &SymTab,
+        ty: &TypeRef,
+    ) -> Result<(), Error> {
+        if let TypeKind::Struct(def) = &ty.kind
+            && let Some(idx) = self.deferred.iter().position(|(_, d)| d == def)
+        {
+            let (id, def) = self.deferred.swap_remove(idx);
+            if !def.is_complete()
+                && let Some(members) = def.member_nodes.get()
+            {
+                self.complete_struct(arena, symtab, id, &def, members)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn complete_members(
         &mut self,
         arena: &mut AstArena,
         symtab: &SymTab,
