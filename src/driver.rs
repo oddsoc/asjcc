@@ -23,6 +23,7 @@
 
 use std::env;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
@@ -77,7 +78,6 @@ fn usage(program: &str) {
 #[derive(Debug, PartialEq, Clone)]
 pub struct Translation {
     c_file: PathBuf,
-    s_file: PathBuf,
 }
 
 fn parse_option_arg<'a>(
@@ -175,31 +175,30 @@ pub fn parse_args(args: &[String]) -> (Vec<Translation>, Config) {
         config.output_dir = Some(default);
     }
 
-    let translations = build_translations(&files, &config);
+    let translations = files
+        .into_iter()
+        .map(|c_file| Translation { c_file })
+        .collect();
     (translations, config)
 }
 
-fn build_translations(files: &[PathBuf], config: &Config) -> Vec<Translation> {
-    let temp_dir = env::temp_dir();
+// Create a new directory so that concurrent compiles don't share files.
+fn create_temp_dir() -> PathBuf {
+    let base = env::temp_dir();
+    let pid = std::process::id();
+    let mut n = 0;
 
-    files
-        .iter()
-        .map(|c_file| {
-            let stem = c_file.file_stem().unwrap_or_else(|| {
-                eprintln!("invalid C file path: {}", c_file.display());
+    loop {
+        let dir = base.join(format!("asjcc-{}-{}", pid, n));
+        match fs::create_dir(&dir) {
+            Ok(()) => return dir,
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => n += 1,
+            Err(e) => {
+                eprintln!("failed to create {}: {}", dir.display(), e);
                 std::process::exit(1);
-            });
-            let s_file = if config.output_asm {
-                c_file.with_extension("s")
-            } else {
-                temp_dir.join(format!("{}.s", stem.to_string_lossy()))
-            };
-            Translation {
-                c_file: c_file.clone(),
-                s_file,
             }
-        })
-        .collect()
+        }
+    }
 }
 
 fn load_source(c_file: &PathBuf) -> String {
@@ -295,7 +294,7 @@ fn codegen(translations: &[Translation], config: &Config) {
     let debug = config.codegen;
     let emit_asm = config.output_asm;
     let emit = emit_asm || config.output_dir.is_some();
-    let mut s_files: Vec<String> = Vec::new();
+    let mut mirs = Vec::new();
 
     for translation in translations {
         let text = load_source(&translation.c_file);
@@ -320,10 +319,30 @@ fn codegen(translations: &[Translation], config: &Config) {
         }
 
         if emit {
-            asm::emit(translation.s_file.to_str().unwrap(), &mir);
+            mirs.push((&translation.c_file, mir));
         }
+    }
 
-        s_files.push(translation.s_file.to_str().unwrap().to_string());
+    if !emit {
+        return;
+    }
+
+    // Nothing is written until every file has compiled.
+    let temp_dir = (!emit_asm).then(create_temp_dir);
+    let mut s_files: Vec<String> = Vec::new();
+
+    for (i, (c_file, mir)) in mirs.iter().enumerate() {
+        let s_file = match &temp_dir {
+            Some(temp_dir) => {
+                let dir = temp_dir.join(i.to_string());
+                fs::create_dir(&dir).unwrap();
+                dir.join(c_file.file_name().unwrap()).with_extension("s")
+            }
+            None => c_file.with_extension("s"),
+        };
+        let s_file = s_file.to_str().unwrap().to_string();
+        asm::emit(&s_file, mir);
+        s_files.push(s_file);
     }
 
     let assembled = match &config.output_dir {
@@ -334,10 +353,8 @@ fn codegen(translations: &[Translation], config: &Config) {
         None => true,
     };
 
-    if !emit_asm {
-        for s_file in &s_files {
-            let _ = fs::remove_file(s_file);
-        }
+    if let Some(temp_dir) = temp_dir {
+        let _ = fs::remove_dir_all(temp_dir);
     }
 
     if !assembled {
