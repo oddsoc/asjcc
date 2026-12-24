@@ -41,6 +41,10 @@ run_tests() {
     # Writing a C Compiler does not cover all the ways arrays can be declared but we
     # do so make sure that the compiler can validate these sloppy array declarations.
     $cc --validate tests/array_decls.c
+
+    # Check the types given to integer constants.
+    $cc -o target/int_literals tests/int_literals.c && target/int_literals \
+        || echo "FAILED: tests/int_literals.c ($?)"
 }
 
 echo "=== Build + test without simd ==="

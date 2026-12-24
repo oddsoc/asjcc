@@ -473,6 +473,7 @@ impl<'buf> Tokeniser<'buf> {
         let first = self.peek_byte();
         let mut value: u64 = 0;
         let mut overflowed = false;
+        let mut is_decimal = false;
 
         if first == b'0' {
             self.take_byte();
@@ -504,11 +505,12 @@ impl<'buf> Tokeniser<'buf> {
             let (_, v, of) = self.digits(10);
             value = v;
             overflowed = of;
+            is_decimal = true;
         }
 
         match self.peek_byte() {
             b'.' | b'e' | b'E' => self.const_double(),
-            _ => self.const_integer(value, overflowed),
+            _ => self.const_integer(value, overflowed, is_decimal),
         }
     }
 
@@ -852,6 +854,7 @@ impl<'buf> Tokeniser<'buf> {
         &mut self,
         value: u64,
         overflowed: bool,
+        is_decimal: bool,
     ) -> Result<(), Error> {
         let suffix = match self.const_integer_suffix() {
             Ok(suffix) => suffix,
@@ -868,16 +871,20 @@ impl<'buf> Tokeniser<'buf> {
             )));
         }
 
+        // Unsuffixed hex and octal constants can be unsigned, decimal ones can't.
         self.tok.tag = match suffix {
             ConstTag::Int => match i64::try_from(value) {
-                Ok(v) if v >= i32::MIN as i64 && v <= i32::MAX as i64 => {
-                    Tag::ConstInt(v)
+                Ok(v) if v <= i32::MAX as i64 => Tag::ConstInt(v),
+                Ok(v) if !is_decimal && v <= u32::MAX as i64 => {
+                    Tag::ConstUnsignedInt(value)
                 }
                 Ok(v) => Tag::ConstLong(v),
+                Err(_) if !is_decimal => Tag::ConstUnsignedLong(value),
                 Err(_) => Tag::ConstUnsignedLongLong(value),
             },
             ConstTag::Long => match i64::try_from(value) {
                 Ok(v) => Tag::ConstLong(v),
+                Err(_) if !is_decimal => Tag::ConstUnsignedLong(value),
                 Err(_) => Tag::ConstUnsignedLongLong(value),
             },
             ConstTag::LongLong => match i64::try_from(value) {
