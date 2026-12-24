@@ -140,6 +140,7 @@ pub enum ParsingError {
     InvalidBitFieldWidth,
     UnsupportedAttribute(String),
     UnsupportedAlignment,
+    UnsupportedMemoryOrder,
     InvalidTypeQualifier,
     UnknownStorageClassSpecifier,
     LoopInitialDeclarationIsInvalid,
@@ -351,6 +352,9 @@ impl ParsingError {
             }
             ParsingError::UnsupportedAttribute(name) => {
                 format!("unsupported attribute '{}'", name)
+            }
+            ParsingError::UnsupportedMemoryOrder => {
+                "unsupported memory order".to_string()
             }
             ParsingError::UnsupportedAlignment => {
                 "unsupported alignment".to_string()

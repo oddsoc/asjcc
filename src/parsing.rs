@@ -3385,6 +3385,10 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 return self.offset_of();
             }
 
+            if let Some(expr) = self.atomic_builtin(&name)? {
+                return self.postfix(expr);
+            }
+
             if let Some(function) = self.state.function
                 && matches!(name.as_str(self.buf), "__func__" | "__FUNCTION__")
             {
@@ -3434,6 +3438,68 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         }
 
         Ok(expr)
+    }
+
+    // Loading or storing a scalar is always atomic. It's done as a volatile
+    // access so that it isn't optimised away.
+    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
+    fn atomic_builtin(&mut self, name: &Token) -> Result<Option<AstId>, Error> {
+        let is_store = match name.as_str(self.buf) {
+            "__atomic_load_n" => false,
+            "__atomic_store_n" => true,
+            _ => return Ok(None),
+        };
+
+        expect!(self, Tag::LeftParen);
+        let pointer = self.assignment_expr()?;
+        expect!(self, Tag::Comma);
+        let object = self.alloc(AstKind::Deref { expr: pointer });
+        self.arena[object].qualifiers = VOLATILE;
+
+        let value = if is_store {
+            let value = self.assignment_expr()?;
+            expect!(self, Tag::Comma);
+            Some(value)
+        } else {
+            None
+        };
+
+        let order = self.constant(name)?;
+        expect!(self, Tag::RightParen);
+
+        // Relaxed or release for a store, as the strictest needs a fence. A load
+        // can't be a release.
+        let is_supported = if is_store {
+            matches!(order, 0 | 3)
+        } else {
+            matches!(order, 0 | 1 | 2 | 5)
+        };
+        if !is_supported {
+            return Err(error_at(
+                name.loc,
+                Parsing(ParsingError::UnsupportedMemoryOrder),
+            ));
+        }
+
+        Ok(Some(if let Some(right) = value {
+            let store = self.alloc(AstKind::Assign {
+                left: object,
+                right,
+            });
+            let void = self.alloc(AstKind::Void);
+            self.alloc(AstKind::Cast {
+                type_spec: Some(void),
+                expr: store,
+            })
+        } else {
+            // The value of a comma expression can't be assigned to.
+            let zero = self.alloc(AstKind::ConstInt(0));
+            self.arena[zero].ty = int_type(true);
+            self.alloc(AstKind::Comma {
+                left: zero,
+                right: object,
+            })
+        }))
     }
 
     // The offset of a member is its address in a struct which is at zero.
