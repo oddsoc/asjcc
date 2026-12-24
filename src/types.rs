@@ -722,7 +722,7 @@ pub fn is_smaller_than_int(ty: &TypeRef) -> bool {
 }
 
 pub fn is_fp_type(ty: &TypeRef) -> bool {
-    is_float_type(ty) || is_double_type(ty)
+    is_float_type(ty) || is_double_type(ty) || is_long_double_type(ty)
 }
 
 pub fn is_float_type(ty: &TypeRef) -> bool {

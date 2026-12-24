@@ -25,6 +25,7 @@ use std::cell::Cell;
 use std::fmt;
 
 use crate::errors::{Error, ErrorClass, error, error_at};
+use crate::long_double::LongDouble;
 use crate::symtab::*;
 use crate::tokenising::Token;
 use crate::types::*;
@@ -91,6 +92,7 @@ pub enum AstKind {
     ConstUnsignedLong(u64),
     ConstFloat(f32),
     ConstDouble(f64),
+    ConstLongDouble(LongDouble),
     ConstString(Vec<u8>),
     Void,
     Char,

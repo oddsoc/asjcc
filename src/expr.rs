@@ -23,6 +23,7 @@
 
 use crate::ast::*;
 use crate::errors::Error;
+use crate::long_double::LongDouble;
 use crate::symtab::*;
 use crate::types::*;
 use crate::walk::ast::AstVisitor;
@@ -35,6 +36,7 @@ enum Value {
     Signed(i64),
     Unsigned(u64),
     Double(f64),
+    LongDouble(LongDouble),
 }
 
 impl Value {
@@ -52,6 +54,7 @@ impl Value {
             AstKind::ConstUnsignedLong(n) => Some(Value::Unsigned(n)),
             AstKind::ConstFloat(n) => Some(Value::Double(n as f64)),
             AstKind::ConstDouble(n) => Some(Value::Double(n)),
+            AstKind::ConstLongDouble(n) => Some(Value::LongDouble(n)),
             _ => None,
         }
     }
@@ -61,6 +64,7 @@ impl Value {
             Value::Signed(n) => n != 0,
             Value::Unsigned(n) => n != 0,
             Value::Double(n) => n != 0.0,
+            Value::LongDouble(n) => !n.is_zero(),
         }
     }
 
@@ -68,7 +72,7 @@ impl Value {
         match self {
             Value::Signed(n) => Some(n as u64),
             Value::Unsigned(n) => Some(n),
-            Value::Double(_) => None,
+            Value::Double(_) | Value::LongDouble(_) => None,
         }
     }
 
@@ -79,6 +83,7 @@ impl Value {
                 Value::Signed(n) => n as f32,
                 Value::Unsigned(n) => n as f32,
                 Value::Double(n) => n as f32,
+                Value::LongDouble(n) => n.to_f32(),
             }));
         }
 
@@ -87,6 +92,16 @@ impl Value {
                 Value::Signed(n) => n as f64,
                 Value::Unsigned(n) => n as f64,
                 Value::Double(n) => n,
+                Value::LongDouble(n) => n.to_f64(),
+            }));
+        }
+
+        if is_long_double_type(ty) {
+            return Some(AstKind::ConstLongDouble(match self {
+                Value::Signed(n) => LongDouble::from_integer(n as i128),
+                Value::Unsigned(n) => LongDouble::from_integer(n as i128),
+                Value::Double(n) => LongDouble::from_f64(n),
+                Value::LongDouble(n) => n,
             }));
         }
 
@@ -104,6 +119,17 @@ impl Value {
                 (4, false) => n as u32 as u64,
                 _ => n as i32 as u64,
             },
+            Value::LongDouble(n) => {
+                let n = n.to_integer();
+                match (size_of(ty), is_signed(ty)) {
+                    (8, true) => {
+                        n.clamp(i64::MIN as i128, i64::MAX as i128) as u64
+                    }
+                    (8, false) => n.clamp(0, u64::MAX as i128) as u64,
+                    (4, false) => n.clamp(0, u32::MAX as i128) as u64,
+                    _ => n.clamp(i32::MIN as i128, i32::MAX as i128) as u64,
+                }
+            }
         };
 
         match (&ty.kind, is_signed(ty)) {
@@ -176,6 +202,16 @@ fn fold_arithmetic(kind: &AstKind, lhs: Value, rhs: Value) -> Option<Value> {
             };
             Some(Value::Double(value))
         }
+        (Value::LongDouble(l), Value::LongDouble(r)) => {
+            let value = match kind {
+                AstKind::Add { .. } => l + r,
+                AstKind::Subtract { .. } => l - r,
+                AstKind::Multiply { .. } => l * r,
+                AstKind::Divide { .. } => l / r,
+                _ => return None,
+            };
+            Some(Value::LongDouble(value))
+        }
         _ => None,
     }
 }
@@ -211,6 +247,7 @@ fn fold_comparison(kind: &AstKind, lhs: Value, rhs: Value) -> Option<Value> {
         (Value::Unsigned(l), Value::Unsigned(r)) => Some(l.cmp(&r)),
         // There is no order when either is a NaN.
         (Value::Double(l), Value::Double(r)) => l.partial_cmp(&r),
+        (Value::LongDouble(l), Value::LongDouble(r)) => l.partial_cmp(&r),
         _ => return None,
     };
     let result = match kind {
@@ -278,11 +315,12 @@ fn fold_value(arena: &AstArena, id: AstId) -> Option<Value> {
             Value::Signed(n) => Value::Signed(n.wrapping_neg()),
             Value::Unsigned(n) => Value::Unsigned(n.wrapping_neg()),
             Value::Double(n) => Value::Double(-n),
+            Value::LongDouble(n) => Value::LongDouble(-n),
         }),
         AstKind::Complement { expr } => match Value::of(arena, *expr)? {
             Value::Signed(n) => Some(Value::Signed(!n)),
             Value::Unsigned(n) => Some(Value::Unsigned(!n)),
-            Value::Double(_) => None,
+            Value::Double(_) | Value::LongDouble(_) => None,
         },
         AstKind::Plus { expr } | AstKind::Cast { expr, .. } => {
             Value::of(arena, *expr)
@@ -431,7 +469,9 @@ pub fn is_const_fp_expr(arena: &AstArena, id: AstId) -> bool {
         AstKind::Cast { expr: subexpr, .. } => {
             is_const_fp_expr(arena, *subexpr)
         }
-        AstKind::ConstFloat(_) | AstKind::ConstDouble(_) => true,
+        AstKind::ConstFloat(_)
+        | AstKind::ConstDouble(_)
+        | AstKind::ConstLongDouble(_) => true,
         _ => false,
     }
 }

@@ -28,7 +28,7 @@ use std::path::Path;
 
 use crate::asm::syntax::pad_inst;
 use crate::mir::x86_64::sysv::mir::{
-    Meta, Mir, MirArena, MirId, MirStage, Object, Op, Operand,
+    FpuOp, Meta, Mir, MirArena, MirId, MirStage, Object, Op, Operand,
 };
 
 fn fmt_inst(
@@ -79,6 +79,9 @@ fn is_init_zero(arena: &MirArena, init: MirId) -> bool {
         Mir::Object(Object::InitInteger { value, .. }) => *value == 0,
         Mir::Object(Object::InitFloat(v)) => v.to_bits() == 0,
         Mir::Object(Object::InitDouble(v)) => v.to_bits() == 0,
+        Mir::Object(Object::InitLongDouble(v)) => {
+            v.sign_exponent == 0 && v.mantissa == 0
+        }
         Mir::Object(Object::InitString { value, .. }) => {
             value.iter().all(|b| *b == 0)
         }
@@ -321,6 +324,44 @@ impl<'a> AsmMir<'a> {
                 }
             }
 
+            // x87
+            Op::Fld(src, size) => {
+                let suffix = fpu_suffix(*size);
+                fmt_unary(f, arena, &format!("fld{suffix}"), *src)
+            }
+            Op::Fstp(dst, size) => {
+                let suffix = fpu_suffix(*size);
+                fmt_unary(f, arena, &format!("fstp{suffix}"), *dst)
+            }
+            Op::Fild(src, size) => {
+                let suffix = if *size == 8 { "ll" } else { "l" };
+                fmt_unary(f, arena, &format!("fild{suffix}"), *src)
+            }
+            Op::Fistp(dst, size) => {
+                let suffix = if *size == 8 { "ll" } else { "l" };
+                fmt_unary(f, arena, &format!("fistp{suffix}"), *dst)
+            }
+            Op::Fldcw(src) => fmt_unary(f, arena, "fldcw", *src),
+            Op::Fnstcw(dst) => fmt_unary(f, arena, "fnstcw", *dst),
+            Op::Fpu(op) => {
+                // The names of the reversed forms are swapped in this syntax.
+                let inst = match op {
+                    FpuOp::Add => "\tfaddp",
+                    FpuOp::Sub => "\tfsubrp\t%st, %st(1)",
+                    FpuOp::Mul => "\tfmulp",
+                    FpuOp::Div => "\tfdivrp\t%st, %st(1)",
+                    FpuOp::Neg => "\tfchs",
+                    FpuOp::Zero => "\tfldz",
+                    FpuOp::Cmp => "\tfucomip\t%st(1), %st",
+                };
+                fmt_inst(f, format_args!("{inst}"))?;
+                if *op == FpuOp::Cmp {
+                    f.write_char('\n')?;
+                    fmt_inst(f, format_args!("\tfstp\t%st(0)"))?;
+                }
+                Ok(())
+            }
+
             // Stack
             Op::Push(val, size) => {
                 fmt_unary_size(f, arena, "push", *size, *val)
@@ -392,6 +433,27 @@ fn fmt_binary(
             AsmMir { arena, id: src },
             AsmMir { arena, id: dst }
         ),
+    )
+}
+
+fn fpu_suffix(size: usize) -> &'static str {
+    match size {
+        4 => "s",
+        8 => "l",
+        16 => "t",
+        _ => unreachable!(),
+    }
+}
+
+fn fmt_unary(
+    f: &mut std::fmt::Formatter<'_>,
+    arena: &MirArena,
+    mnemonic: &str,
+    op: MirId,
+) -> std::fmt::Result {
+    fmt_inst(
+        f,
+        format_args!("\t{}\t{}", mnemonic, AsmMir { arena, id: op }),
     )
 }
 
@@ -469,6 +531,12 @@ fn fmt_init_value(
         Mir::Object(Object::InitDouble(value)) => {
             writeln!(f, "\t.quad 0x{:016x}", value.to_bits()).unwrap();
             8
+        }
+        Mir::Object(Object::InitLongDouble(value)) => {
+            writeln!(f, "\t.quad 0x{:016x}", value.mantissa).unwrap();
+            writeln!(f, "\t.value 0x{:04x}", value.sign_exponent).unwrap();
+            writeln!(f, "\t.zero 6").unwrap();
+            16
         }
         Mir::Object(Object::InitInteger { size, value }) => {
             match size {

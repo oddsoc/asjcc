@@ -209,6 +209,12 @@ fn fp_to_int(value: f64, size: usize) -> Option<Const> {
 fn fold_unary(tac: &TacArena, op: &Op, src: TacId) -> Option<Const> {
     let value = constant(tac, src)?;
 
+    // Conversions to a long double are left until run time.
+    let dst = op.target()?;
+    if is_long_double_type(&operand_type(tac, dst)) {
+        return None;
+    }
+
     if let Op::Not { .. } = op {
         return Some(Const::bool(value.is_zero()));
     }

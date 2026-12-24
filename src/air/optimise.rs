@@ -139,6 +139,7 @@ fn operand_type(tac: &TacArena, id: TacId) -> TypeRef {
         ) => ty.clone(),
         Tac::Operand(Operand::Float(_)) => float_type(),
         Tac::Operand(Operand::Double(_)) => double_type(),
+        Tac::Operand(Operand::LongDouble(_)) => long_double_type(),
         _ => unreachable!(),
     }
 }

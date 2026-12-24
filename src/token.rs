@@ -133,6 +133,8 @@ pub enum TokenTag {
     ConstUnsignedLongLong(u64),
     ConstFloat(f32),
     ConstDouble(f64),
+    // This isn't given its value until it's parsed, to keep tokens small.
+    ConstLongDouble,
     ConstString(bool),
     ConstChar(i32),
     End,
@@ -242,6 +244,7 @@ impl std::fmt::Display for TokenTag {
             TokenTag::ConstUnsignedLongLong(val) => write!(f, "{}ULL", val),
             TokenTag::ConstFloat(val) => write!(f, "{}f", val),
             TokenTag::ConstDouble(val) => write!(f, "{}", val),
+            TokenTag::ConstLongDouble => write!(f, "long double constant"),
             TokenTag::ConstString(escaped) => {
                 if *escaped {
                     write!(f, "string literal")

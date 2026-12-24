@@ -30,10 +30,12 @@ use crate::air::tac::{self, AirStage, Tac, TacArena, TacId};
 use crate::mir::MirGenerator as AbstractMirGenerator;
 use crate::mir::abi::Abi;
 
+use crate::long_double::LongDouble;
 use crate::types::{
     TypeKind, TypeRef, alignment_of, as_base_type, double_type, float_type,
-    is_array_type, is_fp_type, is_function_type, is_scalar_type, is_signed,
-    is_struct_type, is_volatile, long_type, size_of,
+    is_array_type, is_fp_type, is_function_type, is_long_double_type,
+    is_scalar_type, is_signed, is_struct_type, is_volatile, long_double_type,
+    long_type, size_of,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -257,6 +259,21 @@ pub enum Operand {
     Sym(String, i32),
 }
 
+// Operations on the values at the top of the x87 stack. Those with two operands
+// remove both, and the first was the first to be loaded.
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum FpuOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Neg,
+    // Loads zero.
+    Zero,
+    // The second to be loaded is the one compared with the other.
+    Cmp,
+}
+
 #[derive(Debug, PartialEq, Clone)]
 pub enum Op {
     // The registers which hold the result.
@@ -299,6 +316,16 @@ pub enum Op {
     SubFp(MirId, MirId, usize),
     MulFp(MirId, MirId, usize),
     DivFp(MirId, MirId, usize),
+    // These move values between memory and the x87 stack, which isn't used for
+    // anything else. The integer ones convert them too.
+    Fld(MirId, usize),
+    Fild(MirId, usize),
+    Fstp(MirId, usize),
+    Fistp(MirId, usize),
+    // The x87 control word.
+    Fldcw(MirId),
+    Fnstcw(MirId),
+    Fpu(FpuOp),
 }
 
 #[derive(Debug, PartialEq, Clone)]
@@ -324,6 +351,7 @@ pub enum Object {
     },
     InitFloat(f32),
     InitDouble(f64),
+    InitLongDouble(LongDouble),
     InitString {
         size: usize,
         value: Vec<u8>,
@@ -382,6 +410,9 @@ const FP_ARG_REGS: [Register; 8] = [
 enum Class {
     Integer,
     Sse,
+    // Part of a long double. It's returned in an x87 register, but is only ever
+    // passed in memory.
+    X87,
     // Nothing in it is part of the value.
     Padding,
 }
@@ -431,8 +462,8 @@ pub struct MirGenerator {
     aliased: HashSet<String>,
     var_args: Option<VarArgs>,
     pseudos: Vec<Pseudo>,
-    // The bits of each floating point constant, and its size.
-    fp_consts: Vec<(u64, usize)>,
+    // The initialiser of each floating point constant, and its size.
+    fp_consts: Vec<(Object, usize)>,
     stack_top: i32,
     tac_arena: TacArena,
     abi: SysvAbi,
@@ -578,6 +609,7 @@ impl MirGenerator {
 
         let size = size_of(ty);
         let is_in_reg = is_scalar_type(ty)
+            && !is_long_double_type(ty)
             && !is_volatile(ty)
             && !self.aliased.contains(name);
         let var = if is_in_reg {
@@ -596,14 +628,13 @@ impl MirGenerator {
         var
     }
 
-    fn fp_const(&mut self, bits: u64, size: usize) -> MirId {
-        let value = (bits, size);
+    fn fp_const(&mut self, value: Object, size: usize) -> MirId {
         let idx = self
             .fp_consts
             .iter()
-            .position(|c| *c == value)
+            .position(|(c, _)| is_same_const(c, &value))
             .unwrap_or_else(|| {
-                self.fp_consts.push(value);
+                self.fp_consts.push((value, size));
                 self.fp_consts.len() - 1
             });
 
@@ -611,14 +642,9 @@ impl MirGenerator {
     }
 
     fn emit_fp_consts(&mut self) {
-        for (idx, (bits, size)) in
+        for (idx, (init, size)) in
             std::mem::take(&mut self.fp_consts).into_iter().enumerate()
         {
-            let init = if size == 4 {
-                Object::InitFloat(f32::from_bits(bits as u32))
-            } else {
-                Object::InitDouble(f64::from_bits(bits))
-            };
             let init = self.alloc(Mir::Object(init));
             let data = self.alloc(Mir::Object(Object::Data {
                 name: format!(".LC{idx}"),
@@ -638,10 +664,13 @@ impl MirGenerator {
                 self.imm(value, size_of(&ty))
             }
             Tac::Operand(tac::Operand::Float(value)) => {
-                self.fp_const(value.to_bits() as u64, 4)
+                self.fp_const(Object::InitFloat(value), 4)
             }
             Tac::Operand(tac::Operand::Double(value)) => {
-                self.fp_const(value.to_bits(), 8)
+                self.fp_const(Object::InitDouble(value), 8)
+            }
+            Tac::Operand(tac::Operand::LongDouble(value)) => {
+                self.fp_const(Object::InitLongDouble(value), 16)
             }
             Tac::Operand(tac::Operand::Pseudo(ty, name)) => {
                 self.variable(&ty, &name)
@@ -663,12 +692,139 @@ impl MirGenerator {
             ) => ty.clone(),
             Tac::Operand(tac::Operand::Float(_)) => float_type(),
             Tac::Operand(tac::Operand::Double(_)) => double_type(),
+            Tac::Operand(tac::Operand::LongDouble(_)) => long_double_type(),
             _ => unreachable!(),
         }
     }
 
     fn is_fp(&self, id: TacId) -> bool {
         is_fp_type(&self.operand_type(id))
+    }
+
+    fn is_long_double(&self, id: TacId) -> bool {
+        is_long_double_type(&self.operand_type(id))
+    }
+
+    // A place in memory for passing values to and from the x87 stack.
+    fn fpu_slot(&mut self, off: usize, size: usize) -> MirId {
+        let slot = if let Some(slot) = self.var_map.get(".fpu") {
+            *slot
+        } else {
+            let slot = self.stack_slot(16, 8);
+            self.var_map.insert(".fpu".to_string(), slot);
+            slot
+        };
+        self.part_of(slot, off, size)
+    }
+
+    fn fpu(&mut self, op: FpuOp) {
+        self.emit_op(Op::Fpu(op));
+    }
+
+    fn fpu_binary(&mut self, lhs: TacId, rhs: TacId, dst: TacId, op: FpuOp) {
+        let v0 = self.operand(lhs);
+        let v1 = self.operand(rhs);
+        let v2 = self.operand(dst);
+        self.emit_op(Op::Fld(v0, 16));
+        self.emit_op(Op::Fld(v1, 16));
+        self.fpu(op);
+        self.emit_op(Op::Fstp(v2, 16));
+    }
+
+    fn fpu_negate(&mut self, src: TacId, dst: TacId) {
+        let v0 = self.operand(src);
+        let v1 = self.operand(dst);
+        self.emit_op(Op::Fld(v0, 16));
+        self.fpu(FpuOp::Neg);
+        self.emit_op(Op::Fstp(v1, 16));
+    }
+
+    fn fp_to_fp(&mut self, src: TacId, dst: TacId) {
+        let v0 = self.operand(src);
+        let v1 = self.operand(dst);
+        if !self.is_long_double(src) && !self.is_long_double(dst) {
+            self.emit_op(Op::CvtFpToFp(v0, v1));
+            return;
+        }
+
+        let src_size = self.operand_size(v0);
+        let v0 = self.in_memory(v0, true);
+        self.emit_op(Op::Fld(v0, src_size));
+
+        let dst_size = self.operand_size(v1);
+        if is_memory(&self.arena[v1.0]) {
+            self.emit_op(Op::Fstp(v1, dst_size));
+        } else {
+            let slot = self.fpu_slot(0, dst_size);
+            self.emit_op(Op::Fstp(slot, dst_size));
+            self.mov_scalar(true, slot, v1);
+        }
+    }
+
+    fn in_memory(&mut self, value: MirId, is_fp: bool) -> MirId {
+        if is_memory(&self.arena[value.0]) {
+            return value;
+        }
+
+        let slot = self.fpu_slot(0, self.operand_size(value));
+        self.mov_scalar(is_fp, value, slot);
+        slot
+    }
+
+    // Values are rounded to the nearest integer when storing them, unless the
+    // control word says otherwise.
+    fn long_double_to_int(&mut self, src: MirId, dst: MirId, size: usize) {
+        let slot = self.fpu_slot(0, size);
+        let old_control = self.fpu_slot(8, 2);
+        let new_control = self.fpu_slot(10, 2);
+        let control = self.pseudo(2, false);
+
+        self.emit_op(Op::Fnstcw(old_control));
+        self.mov(old_control, control);
+        let truncate = self.imm(0xc00, 2);
+        self.emit_op(Op::Or(truncate, control, 2));
+        self.mov(control, new_control);
+
+        self.emit_op(Op::Fld(src, 16));
+        self.emit_op(Op::Fldcw(new_control));
+        self.emit_op(Op::Fistp(slot, size));
+        self.emit_op(Op::Fldcw(old_control));
+        self.mov(slot, dst);
+    }
+
+    fn int_to_long_double(&mut self, src: MirId, dst: MirId, signed: bool) {
+        let size = self.operand_size(src);
+        let slot = self.in_memory(src, false);
+        self.emit_op(Op::Fild(slot, size));
+
+        // It was read as a signed integer.
+        if !signed && size == 8 {
+            let end = self.new_label();
+            self.cmp_zero(src, false);
+            self.emit_op(Op::Jcc {
+                cond: CondCode::GreaterOrEq,
+                label: end,
+            });
+            let bias = Object::InitFloat(2f32.powi(64));
+            let bias = self.fp_const(bias, 4);
+            self.emit_op(Op::Fld(bias, 4));
+            self.fpu(FpuOp::Add);
+            self.emit(end);
+        }
+
+        self.emit_op(Op::Fstp(dst, 16));
+    }
+
+    // Sets the flags by comparing the left operand with the right one.
+    fn cmp_fp(&mut self, lhs: MirId, rhs: MirId) {
+        let size = self.operand_size(lhs);
+        if size == 16 {
+            self.emit_op(Op::Fld(rhs, 16));
+            self.emit_op(Op::Fld(lhs, 16));
+            self.fpu(FpuOp::Cmp);
+        } else {
+            self.emit_op(Op::CmpFp(rhs, lhs, size));
+        }
     }
 
     fn unary(&mut self, src: TacId, dst: TacId, op: fn(MirId, usize) -> Op) {
@@ -720,8 +876,11 @@ impl MirGenerator {
         dst: TacId,
         op: fn(MirId, MirId, usize) -> Op,
         fp_op: fn(MirId, MirId, usize) -> Op,
+        fpu_op: FpuOp,
     ) {
-        if self.is_fp(dst) {
+        if self.is_long_double(dst) {
+            self.fpu_binary(lhs, rhs, dst, fpu_op);
+        } else if self.is_fp(dst) {
             self.fp_binary(lhs, rhs, dst, fp_op);
         } else {
             self.binary(lhs, rhs, dst, op);
@@ -864,6 +1023,12 @@ impl MirGenerator {
     fn cmp_zero(&mut self, operand: MirId, is_fp: bool) {
         if is_fp {
             let size = self.operand_size(operand);
+            if size == 16 {
+                self.emit_op(Op::Fld(operand, 16));
+                self.fpu(FpuOp::Zero);
+                self.fpu(FpuOp::Cmp);
+                return;
+            }
             let zero = self.pseudo(size, true);
             self.emit_op(Op::XorFp(zero, zero, size));
             self.emit_op(Op::CmpFp(operand, zero, size));
@@ -892,7 +1057,7 @@ impl MirGenerator {
         let v2 = self.operand(dst);
 
         if self.is_fp(lhs) {
-            self.emit_op(Op::CmpFp(v1, v0, self.operand_size(v0)));
+            self.cmp_fp(v0, v1);
             self.store_fp_equality(equal, v2);
         } else {
             self.cmp(v1, v0);
@@ -923,7 +1088,7 @@ impl MirGenerator {
                 CondCode::GreaterOrEq => (v0, v1, CondCode::AboveOrEq),
                 _ => unreachable!(),
             };
-            self.emit_op(Op::CmpFp(v1, v0, self.operand_size(v0)));
+            self.cmp_fp(v0, v1);
             cond
         } else {
             self.cmp(v1, v0);
@@ -1014,7 +1179,7 @@ impl MirGenerator {
     }
 
     fn copy(&mut self, ty: &TypeRef, src: MirId, dst: MirId) {
-        if is_scalar_type(ty) {
+        if is_scalar_type(ty) && !is_long_double_type(ty) {
             self.mov_scalar(is_fp_type(ty), src, dst);
         } else {
             self.copy_bytes(src, dst, size_of(ty));
@@ -1032,7 +1197,11 @@ impl MirGenerator {
             v0 = wide;
         }
 
-        self.emit_op(Op::CvtIntToFp(v0, v1, self.operand_size(v0)));
+        if self.is_long_double(dst) {
+            self.int_to_long_double(v0, v1, signed);
+        } else {
+            self.emit_op(Op::CvtIntToFp(v0, v1, self.operand_size(v0)));
+        }
     }
 
     fn assign_args(&self, args: &[TacId], first_gp_reg: usize) -> ArgLocs {
@@ -1045,7 +1214,7 @@ impl MirGenerator {
 
         for &arg in args {
             let ty = self.operand_type(arg);
-            let classes = classify(&ty);
+            let classes = classify_arg(&ty);
             let nr_fp = classes.iter().filter(|c| **c == Class::Sse).count();
             let nr_gp =
                 classes.iter().filter(|c| **c == Class::Integer).count();
@@ -1063,7 +1232,7 @@ impl MirGenerator {
                 let reg = match class {
                     Class::Integer => *gp_regs.next().unwrap(),
                     Class::Sse => *fp_regs.next().unwrap(),
-                    Class::Padding => continue,
+                    Class::X87 | Class::Padding => continue,
                 };
                 locs.regs.push((reg, arg, idx));
             }
@@ -1083,7 +1252,7 @@ impl MirGenerator {
             .filter_map(|(idx, class)| match class {
                 Class::Integer => Some((idx, gp_regs.next().unwrap())),
                 Class::Sse => Some((idx, fp_regs.next().unwrap())),
-                Class::Padding => None,
+                Class::X87 | Class::Padding => None,
             })
             .collect()
     }
@@ -1247,7 +1416,14 @@ impl MirGenerator {
             self.emit_op(Op::PopBytes(stack_end));
         }
 
-        if let Some(dst) = dst
+        if returns_long_double(ty) {
+            // This has to be removed even if it isn't wanted.
+            let v0 = match dst {
+                Some(dst) => self.operand(dst),
+                None => self.fpu_slot(0, 16),
+            };
+            self.emit_op(Op::Fstp(v0, 16));
+        } else if let Some(dst) = dst
             && !returns_in_memory
         {
             let v0 = self.operand(dst);
@@ -1265,6 +1441,12 @@ impl MirGenerator {
         };
 
         let v0 = self.operand(value);
+        if returns_long_double(ty) {
+            self.emit_op(Op::Fld(v0, 16));
+            self.emit_op(Op::Ret(Vec::new()));
+            return;
+        }
+
         let locs = Self::return_regs(&classify(ty));
         let mut regs: Vec<Register> = locs.iter().map(|loc| loc.1).collect();
 
@@ -1288,26 +1470,50 @@ impl MirGenerator {
     fn op(&mut self, op: &tac::Op) {
         match op {
             tac::Op::Inv { src, dst } => self.unary(*src, *dst, Op::Not),
+            tac::Op::Neg { src, dst, .. } if self.is_long_double(*dst) => {
+                self.fpu_negate(*src, *dst)
+            }
             tac::Op::Neg { src, dst, .. } => self.unary(*src, *dst, Op::Neg),
             tac::Op::Not { src, dst, .. } => self.not(*src, *dst),
-            tac::Op::Add { lhs, rhs, dst, .. } => {
-                self.arithmetic(*lhs, *rhs, *dst, Op::Add, Op::AddFp)
-            }
-            tac::Op::Sub { lhs, rhs, dst, .. } => {
-                self.arithmetic(*lhs, *rhs, *dst, Op::Sub, Op::SubFp)
-            }
+            tac::Op::Add { lhs, rhs, dst, .. } => self.arithmetic(
+                *lhs,
+                *rhs,
+                *dst,
+                Op::Add,
+                Op::AddFp,
+                FpuOp::Add,
+            ),
+            tac::Op::Sub { lhs, rhs, dst, .. } => self.arithmetic(
+                *lhs,
+                *rhs,
+                *dst,
+                Op::Sub,
+                Op::SubFp,
+                FpuOp::Sub,
+            ),
             // The low half of a product doesn't depend on the signs.
-            tac::Op::Mul { lhs, rhs, dst, .. } => {
-                self.arithmetic(*lhs, *rhs, *dst, Op::Imul, Op::MulFp)
+            tac::Op::Mul { lhs, rhs, dst, .. } => self.arithmetic(
+                *lhs,
+                *rhs,
+                *dst,
+                Op::Imul,
+                Op::MulFp,
+                FpuOp::Mul,
+            ),
+            tac::Op::Xor { lhs, rhs, dst, .. } if self.is_fp(*dst) => {
+                self.fp_binary(*lhs, *rhs, *dst, Op::XorFp)
             }
             tac::Op::Xor { lhs, rhs, dst, .. } => {
-                self.arithmetic(*lhs, *rhs, *dst, Op::Xor, Op::XorFp)
+                self.binary(*lhs, *rhs, *dst, Op::Xor)
             }
             tac::Op::And { lhs, rhs, dst, .. } => {
                 self.binary(*lhs, *rhs, *dst, Op::And)
             }
             tac::Op::Or { lhs, rhs, dst, .. } => {
                 self.binary(*lhs, *rhs, *dst, Op::Or)
+            }
+            tac::Op::Div { lhs, rhs, dst, .. } if self.is_long_double(*dst) => {
+                self.fpu_binary(*lhs, *rhs, *dst, FpuOp::Div)
             }
             tac::Op::Div { lhs, rhs, dst, .. } if self.is_fp(*dst) => {
                 self.fp_binary(*lhs, *rhs, *dst, Op::DivFp)
@@ -1400,13 +1606,13 @@ impl MirGenerator {
             | tac::Op::FpToUlong { ty, src, dst } => {
                 let v0 = self.operand(*src);
                 let v1 = self.operand(*dst);
-                self.emit_op(Op::CvtFpToInt(v0, v1, size_of(ty)));
+                if self.is_long_double(*src) {
+                    self.long_double_to_int(v0, v1, size_of(ty));
+                } else {
+                    self.emit_op(Op::CvtFpToInt(v0, v1, size_of(ty)));
+                }
             }
-            tac::Op::FpToFp { src, dst } => {
-                let v0 = self.operand(*src);
-                let v1 = self.operand(*dst);
-                self.emit_op(Op::CvtFpToFp(v0, v1));
-            }
+            tac::Op::FpToFp { src, dst } => self.fp_to_fp(*src, *dst),
             tac::Op::IntToFp { src, dst } => self.int_to_fp(*src, *dst),
             tac::Op::Jump(label) => {
                 let label = self.operand(*label);
@@ -1499,7 +1705,7 @@ impl MirGenerator {
         let list = self.operand(list);
         let list = self.address_in_reg(list);
         let dst = self.operand(dst);
-        let classes = classify(ty);
+        let classes = classify_arg(ty);
         let on_stack = self.new_label();
         let end = self.new_label();
 
@@ -1533,7 +1739,7 @@ impl MirGenerator {
             self.mov(area, base);
 
             for (idx, class) in classes.iter().enumerate() {
-                if *class == Class::Padding {
+                if !matches!(class, Class::Integer | Class::Sse) {
                     continue;
                 }
                 let kind = (*class == Class::Sse) as usize;
@@ -1707,6 +1913,10 @@ impl MirGenerator {
                 Tac::Operand(tac::Operand::Double(value)) => {
                     Some(self.alloc(Mir::Object(Object::InitDouble(*value))))
                 }
+                Tac::Operand(tac::Operand::LongDouble(value)) => {
+                    let init = Object::InitLongDouble(*value);
+                    Some(self.alloc(Mir::Object(init)))
+                }
                 Tac::Operand(tac::Operand::Str(value)) => {
                     Some(self.alloc(Mir::Object(Object::InitString {
                         size: size_of(ty),
@@ -1860,10 +2070,39 @@ fn classify(ty: &TypeRef) -> Vec<Class> {
     }
 
     let mut classes = vec![Class::Padding; size.div_ceil(8)];
-    if classify_fields(ty, 0, &mut classes) {
-        classes
-    } else {
+    if !classify_fields(ty, 0, &mut classes) {
+        return Vec::new();
+    }
+
+    // One of these can't be part of anything else.
+    let nr_x87 = classes.iter().filter(|c| **c == Class::X87).count();
+    if nr_x87 == 1 { Vec::new() } else { classes }
+}
+
+fn classify_arg(ty: &TypeRef) -> Vec<Class> {
+    let classes = classify(ty);
+    if classes.contains(&Class::X87) {
         Vec::new()
+    } else {
+        classes
+    }
+}
+
+fn returns_long_double(ty: &TypeRef) -> bool {
+    size_of(ty) == 16 && classify(ty).contains(&Class::X87)
+}
+
+// Unlike comparing them, this tells zeros with different signs apart.
+fn is_same_const(a: &Object, b: &Object) -> bool {
+    match (a, b) {
+        (Object::InitFloat(a), Object::InitFloat(b)) => {
+            a.to_bits() == b.to_bits()
+        }
+        (Object::InitDouble(a), Object::InitDouble(b)) => {
+            a.to_bits() == b.to_bits()
+        }
+        (Object::InitLongDouble(a), Object::InitLongDouble(b)) => a == b,
+        _ => false,
     }
 }
 
@@ -1908,8 +2147,14 @@ fn classify_fields(ty: &TypeRef, off: usize, classes: &mut [Class]) -> bool {
             if classes[off / 8] == Class::Padding {
                 classes[off / 8] = Class::Sse;
             }
-            true
+            classes[off / 8] != Class::X87
         }
+        TypeKind::LongDouble => classes.iter_mut().all(|class| {
+            if *class == Class::Padding {
+                *class = Class::X87;
+            }
+            *class != Class::Sse
+        }),
         _ => {
             classes[off / 8] = Class::Integer;
             true

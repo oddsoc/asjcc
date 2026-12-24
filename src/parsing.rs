@@ -32,6 +32,7 @@ use crate::errors::{
     error_at,
 };
 use crate::expr::*;
+use crate::long_double::LongDouble;
 use crate::symtab::*;
 use crate::tokenising::{Token, TokenTag as Tag, Tokeniser};
 use crate::types::*;
@@ -3340,6 +3341,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             self.const_float()?
         } else if peek!(self, Tag::ConstDouble, _) {
             self.const_double()?
+        } else if peek!(self, Tag::ConstLongDouble) {
+            self.const_long_double()?
         } else if peek!(self, Tag::ConstChar, _) {
             self.const_char()?
         } else if peek!(self, Tag::ConstString, _) {
@@ -3709,6 +3712,18 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         let value = yank!(self, Tag::ConstDouble);
         let node = self.alloc(AstKind::ConstDouble(value));
         self.arena[node].ty = double_type();
+
+        Ok(node)
+    }
+
+    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
+    fn const_long_double(&mut self) -> Result<AstId, Error> {
+        expect!(self, Tag::ConstLongDouble);
+        let token = self.state.tokens[0].unwrap();
+        let text = token.as_str(self.buf).trim_end_matches(['l', 'L']);
+        let value = LongDouble::parse(text);
+        let node = self.alloc(AstKind::ConstLongDouble(value));
+        self.arena[node].ty = long_double_type();
 
         Ok(node)
     }

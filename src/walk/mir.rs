@@ -40,7 +40,8 @@ impl Tree for MirStage {
                 | Op::PopBytes(_)
                 | Op::Jmp(_)
                 | Op::Jcc { .. }
-                | Op::Cqo(_) => None,
+                | Op::Cqo(_)
+                | Op::Fpu(_) => None,
                 Op::Lea(a, b, ..)
                 | Op::Mov(a, b, ..)
                 | Op::Movsx(a, b, ..)
@@ -62,7 +63,14 @@ impl Tree for MirStage {
                     1 => Some(*b),
                     _ => None,
                 },
-                Op::Push(a, ..) | Op::Pop(a, ..) => {
+                Op::Push(a, ..)
+                | Op::Pop(a, ..)
+                | Op::Fld(a, _)
+                | Op::Fild(a, _)
+                | Op::Fstp(a, _)
+                | Op::Fistp(a, _)
+                | Op::Fldcw(a)
+                | Op::Fnstcw(a) => {
                     if index == 0 {
                         Some(*a)
                     } else {
@@ -125,6 +133,7 @@ impl Tree for MirStage {
                 Object::InitInteger { .. }
                 | Object::InitFloat(_)
                 | Object::InitDouble(_)
+                | Object::InitLongDouble(_)
                 | Object::InitString { .. }
                 | Object::InitSym(..) => None,
             },
@@ -184,6 +193,13 @@ pub trait MirVisitor {
             Mir::Op(Op::SubFp(..)) => self.visit_sub_fp(stage, id),
             Mir::Op(Op::MulFp(..)) => self.visit_mul_fp(stage, id),
             Mir::Op(Op::DivFp(..)) => self.visit_div_fp(stage, id),
+            Mir::Op(Op::Fld(..)) => self.visit_fld(stage, id),
+            Mir::Op(Op::Fild(..)) => self.visit_fild(stage, id),
+            Mir::Op(Op::Fstp(..)) => self.visit_fstp(stage, id),
+            Mir::Op(Op::Fistp(..)) => self.visit_fistp(stage, id),
+            Mir::Op(Op::Fldcw(..)) => self.visit_fldcw(stage, id),
+            Mir::Op(Op::Fnstcw(..)) => self.visit_fnstcw(stage, id),
+            Mir::Op(Op::Fpu(..)) => self.visit_fpu(stage, id),
             Mir::Operand(Operand::Imm(_), _) => self.visit_imm(stage, id),
             Mir::Operand(Operand::Pseudo(_), _) => self.visit_pseudo(stage, id),
             Mir::Operand(Operand::Mem(..), _) => self.visit_mem(stage, id),
@@ -202,6 +218,9 @@ pub trait MirVisitor {
             }
             Mir::Object(Object::InitDouble(_)) => {
                 self.visit_init_double(stage, id)
+            }
+            Mir::Object(Object::InitLongDouble(_)) => {
+                self.visit_init_long_double(stage, id)
             }
             Mir::Object(Object::InitString { .. }) => {
                 self.visit_init_string(stage, id)
@@ -608,6 +627,70 @@ pub trait MirVisitor {
     }
 
     fn visit_init_float(
+        &mut self,
+        _s: &mut MirStage,
+        _id: MirId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn visit_fld(
+        &mut self,
+        _s: &mut MirStage,
+        _id: MirId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn visit_fild(
+        &mut self,
+        _s: &mut MirStage,
+        _id: MirId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn visit_fstp(
+        &mut self,
+        _s: &mut MirStage,
+        _id: MirId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn visit_fistp(
+        &mut self,
+        _s: &mut MirStage,
+        _id: MirId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn visit_fldcw(
+        &mut self,
+        _s: &mut MirStage,
+        _id: MirId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn visit_fnstcw(
+        &mut self,
+        _s: &mut MirStage,
+        _id: MirId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn visit_fpu(
+        &mut self,
+        _s: &mut MirStage,
+        _id: MirId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn visit_init_long_double(
         &mut self,
         _s: &mut MirStage,
         _id: MirId,

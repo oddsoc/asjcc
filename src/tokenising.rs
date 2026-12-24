@@ -389,8 +389,8 @@ impl<'buf> Tokeniser<'buf> {
         }
 
         let number = self.tok.loc.end;
-        let is_float = matches!(self.peek_byte(), b'f' | b'F');
-        if is_float {
+        let suffix = self.peek_byte().to_ascii_lowercase();
+        if matches!(suffix, b'f' | b'l') {
             self.take_byte();
         }
 
@@ -403,10 +403,10 @@ impl<'buf> Tokeniser<'buf> {
         }
 
         let text = &self.buf[self.tok.loc.start..number];
-        let tag = if is_float {
-            text.parse().map(Tag::ConstFloat)
-        } else {
-            text.parse().map(Tag::ConstDouble)
+        let tag = match suffix {
+            b'f' => text.parse().map(Tag::ConstFloat),
+            b'l' => Ok(Tag::ConstLongDouble),
+            _ => text.parse().map(Tag::ConstDouble),
         };
         self.tok.tag = tag.map_err(|_| {
             error(Tokenising(TokenisingError::InvalidDoubleLiteral))

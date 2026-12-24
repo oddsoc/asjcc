@@ -246,8 +246,14 @@ impl<'a> Function<'a> {
                 info.reads.extend(regs(&[Register::Rax]));
                 info.writes.extend(regs(&[Register::Rdx]));
             }
-            Op::Push(src, _) => self.read(*src, &mut info),
-            Op::Pop(dst, _) => self.write(*dst, &mut info),
+            Op::Push(src, _)
+            | Op::Fld(src, _)
+            | Op::Fild(src, _)
+            | Op::Fldcw(src) => self.read(*src, &mut info),
+            Op::Pop(dst, _)
+            | Op::Fstp(dst, _)
+            | Op::Fistp(dst, _)
+            | Op::Fnstcw(dst) => self.write(*dst, &mut info),
             Op::Call(func, args) => {
                 info.reads = regs(args);
                 self.read(*func, &mut info);
@@ -261,7 +267,8 @@ impl<'a> Function<'a> {
             Op::PushBytes(_)
             | Op::PopBytes(_)
             | Op::Jmp(_)
-            | Op::Jcc { .. } => {}
+            | Op::Jcc { .. }
+            | Op::Fpu(_) => {}
         }
 
         info

@@ -298,6 +298,17 @@ impl Fixup {
         self.emit(stage, op(src, size));
     }
 
+    fn fpu_move(
+        &mut self,
+        stage: &mut MirStage,
+        operand: MirId,
+        size: usize,
+        op: fn(MirId, usize) -> Op,
+    ) {
+        let operand = self.address(stage, operand, Register::R10);
+        self.emit(stage, op(operand, size));
+    }
+
     fn op(&mut self, stage: &mut MirStage, id: MirId) {
         let Mir::Op(op) = stage.mir[id].clone() else {
             unreachable!()
@@ -386,6 +397,10 @@ impl Fixup {
                 }
                 self.body.push(id);
             }
+            Op::Fld(src, size) => self.fpu_move(stage, src, size, Op::Fld),
+            Op::Fild(src, size) => self.fpu_move(stage, src, size, Op::Fild),
+            Op::Fstp(dst, size) => self.fpu_move(stage, dst, size, Op::Fstp),
+            Op::Fistp(dst, size) => self.fpu_move(stage, dst, size, Op::Fistp),
             Op::Not(..)
             | Op::Neg(..)
             | Op::Shl(..)
@@ -398,7 +413,10 @@ impl Fixup {
             | Op::Jmp(_)
             | Op::Jcc { .. }
             | Op::Setcc { .. }
-            | Op::Cqo(_) => self.body.push(id),
+            | Op::Cqo(_)
+            | Op::Fldcw(_)
+            | Op::Fnstcw(_)
+            | Op::Fpu(_) => self.body.push(id),
         }
     }
 }

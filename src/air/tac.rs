@@ -28,6 +28,7 @@ use crate::abi::abi;
 use crate::air::AirGenerator;
 use crate::ast::*;
 use crate::expr::{AddressBase, const_address, convert_const};
+use crate::long_double::LongDouble;
 use crate::symtab::*;
 use crate::tokenising::Token;
 use crate::types::*;
@@ -356,6 +357,7 @@ pub enum Operand {
     Integer { ty: TypeRef, value: u64 },
     Float(f32),
     Double(f64),
+    LongDouble(LongDouble),
     Str(Vec<u8>),
     Pseudo(TypeRef, String),
     PlainOperand(TacId),
@@ -481,6 +483,8 @@ impl TacGenerator {
     fn const_fp(&mut self, ty: &TypeRef, value: f64) -> TacId {
         self.alloc(Tac::Operand(if is_float_type(ty) {
             Operand::Float(value as f32)
+        } else if is_long_double_type(ty) {
+            Operand::LongDouble(LongDouble::from_f64(value))
         } else {
             Operand::Double(value)
         }))
@@ -2025,7 +2029,8 @@ impl TacGenerator {
             let op = self.alloc(Tac::Op(Op::FpToFp { src, dst }));
             self.emit(op);
         } else if src_is_int && dst_is_fp {
-            if is_signed(from_ty) {
+            // A long double can hold any integer.
+            if is_signed(from_ty) || is_long_double_type(to_ty) {
                 let op = self.alloc(Tac::Op(Op::IntToFp { src, dst }));
                 self.emit(op);
             } else {
@@ -2092,7 +2097,7 @@ impl TacGenerator {
     }
 
     fn negate(&mut self, arena: &AstArena, node: &Ast, lhs: AstId) -> TacId {
-        if is_fp_type(&node.ty) {
+        if is_fp_type(&node.ty) && !is_long_double_type(&node.ty) {
             let (src, dst) = self.unop(arena, &node.ty, lhs);
             let minus_zero = self.const_fp(&node.ty, -0.0);
             let op = self.alloc(Tac::Op(Op::Xor {
@@ -2347,6 +2352,9 @@ impl TacGenerator {
             }
             AstKind::ConstDouble(val) => {
                 result = self.alloc(Tac::Operand(Operand::Double(*val)));
+            }
+            AstKind::ConstLongDouble(val) => {
+                result = self.alloc(Tac::Operand(Operand::LongDouble(*val)));
             }
             AstKind::Complement { expr: lhs } => {
                 result = self.complement(arena, node, *lhs);
@@ -3439,6 +3447,7 @@ impl TacGenerator {
                     AstKind::ConstUnsignedLong(v) => integer(v),
                     AstKind::ConstFloat(v) => Operand::Float(v),
                     AstKind::ConstDouble(v) => Operand::Double(v),
+                    AstKind::ConstLongDouble(v) => Operand::LongDouble(v),
                     _ => unreachable!(),
                 };
             }

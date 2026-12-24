@@ -58,6 +58,7 @@ impl AstArena<'_> {
             | AstKind::ConstUnsignedLong(_)
             | AstKind::ConstFloat(_)
             | AstKind::ConstDouble(_)
+            | AstKind::ConstLongDouble(_)
             | AstKind::ConstString(_)
             | AstKind::Void
             | AstKind::Char
@@ -277,6 +278,9 @@ pub trait AstVisitor {
             }
             AstKind::ConstFloat(_) => self.visit_const_float(stage, id),
             AstKind::ConstDouble(_) => self.visit_const_double(stage, id),
+            AstKind::ConstLongDouble(_) => {
+                self.visit_const_long_double(stage, id)
+            }
             AstKind::ConstString(_) => self.visit_const_string(stage, id),
             AstKind::Void => self.visit_void(stage, id),
             AstKind::Char => self.visit_char(stage, id),
@@ -425,6 +429,14 @@ pub trait AstVisitor {
     }
 
     fn visit_const_double(
+        &mut self,
+        _stage: &mut AstStage<'_>,
+        _id: AstId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn visit_const_long_double(
         &mut self,
         _stage: &mut AstStage<'_>,
         _id: AstId,

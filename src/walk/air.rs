@@ -115,6 +115,7 @@ impl Tree for AirStage {
                 Operand::Integer { .. }
                 | Operand::Float(_)
                 | Operand::Double(_)
+                | Operand::LongDouble(_)
                 | Operand::Str(_)
                 | Operand::Pseudo(..)
                 | Operand::Sym(..) => None,
@@ -226,6 +227,9 @@ pub trait AirVisitor {
             }
             Tac::Operand(Operand::Float(_)) => self.visit_float(stage, id),
             Tac::Operand(Operand::Double(_)) => self.visit_double(stage, id),
+            Tac::Operand(Operand::LongDouble(_)) => {
+                self.visit_long_double(stage, id)
+            }
             Tac::Operand(Operand::Str(_)) => self.visit_str(stage, id),
             Tac::Operand(Operand::Pseudo(..)) => self.visit_pseudo(stage, id),
             Tac::Operand(Operand::PlainOperand(_)) => {
@@ -604,6 +608,14 @@ pub trait AirVisitor {
     }
 
     fn visit_double(
+        &mut self,
+        _s: &mut AirStage,
+        _id: TacId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn visit_long_double(
         &mut self,
         _s: &mut AirStage,
         _id: TacId,
