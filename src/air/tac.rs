@@ -951,102 +951,90 @@ impl TacGenerator {
         old_val
     }
 
-    fn logical_and(
+    // Jumps to a label if a condition is true, or if it's false. Otherwise
+    // carries on with what comes next.
+    fn jump_if(
+        &mut self,
+        arena: &AstArena,
+        cond: AstId,
+        when: bool,
+        label: TacId,
+    ) {
+        match &arena[cond].kind {
+            AstKind::Not { expr } => self.jump_if(arena, *expr, !when, label),
+            AstKind::LogicAnd { left, right } => {
+                self.jump_if_either(arena, *left, *right, false, when, label)
+            }
+            AstKind::LogicOr { left, right } => {
+                self.jump_if_either(arena, *left, *right, true, when, label)
+            }
+            _ => {
+                let expr = self.expr_and_convert(arena, cond);
+                let jump = self.alloc(Tac::Op(if when {
+                    Op::JumpOnNotZero { expr, label }
+                } else {
+                    Op::JumpOnZero { expr, label }
+                }));
+                self.emit(jump);
+            }
+        }
+    }
+
+    // As above for two conditions, where one being the deciding value settles
+    // it. The second is only evaluated if the first didn't.
+    fn jump_if_either(
+        &mut self,
+        arena: &AstArena,
+        lhs: AstId,
+        rhs: AstId,
+        deciding: bool,
+        when: bool,
+        label: TacId,
+    ) {
+        if deciding == when {
+            self.jump_if(arena, lhs, when, label);
+            self.jump_if(arena, rhs, when, label);
+        } else {
+            let end_label = self.label();
+            self.jump_if(arena, lhs, deciding, end_label);
+            self.jump_if(arena, rhs, when, label);
+            self.emit(end_label);
+        }
+    }
+
+    fn logical(
         &mut self,
         arena: &AstArena,
         ty: &TypeRef,
         lhs: AstId,
         rhs: AstId,
+        deciding: bool,
     ) -> TacId {
-        let false_label = self.label();
+        let decided_label = self.label();
         let end_label = self.label();
-        let lhs_val = self.expr_and_convert(arena, lhs);
-        let jump_lhs = self.alloc(Tac::Op(Op::JumpOnZero {
-            expr: lhs_val,
-            label: false_label,
-        }));
-        self.emit(jump_lhs);
-        let rhs_val = self.expr_and_convert(arena, rhs);
-        let jump_rhs = self.alloc(Tac::Op(Op::JumpOnZero {
-            expr: rhs_val,
-            label: false_label,
-        }));
-        self.emit(jump_rhs);
         let result = self.tmp_var(ty.clone());
-        let one = self.alloc(Tac::Operand(Operand::Integer {
-            ty: ty.clone(),
-            value: 1,
-        }));
-        let copy_one = self.alloc(Tac::Op(Op::Copy {
-            ty: ty.clone(),
-            src: one,
-            dst: result,
-        }));
-        self.emit(copy_one);
+        self.jump_if(arena, lhs, deciding, decided_label);
+        self.jump_if(arena, rhs, deciding, decided_label);
+        self.copy_bool(ty, !deciding, result);
         let jump_end = self.alloc(Tac::Op(Op::Jump(end_label)));
         self.emit(jump_end);
-        self.emit(false_label);
-        let zero = self.alloc(Tac::Operand(Operand::Integer {
-            ty: ty.clone(),
-            value: 0,
-        }));
-        let copy_zero = self.alloc(Tac::Op(Op::Copy {
-            ty: ty.clone(),
-            src: zero,
-            dst: result,
-        }));
-        self.emit(copy_zero);
+        self.emit(decided_label);
+        self.copy_bool(ty, deciding, result);
         self.emit(end_label);
         result
     }
 
-    fn logical_or(
-        &mut self,
-        arena: &AstArena,
-        ty: &TypeRef,
-        lhs: AstId,
-        rhs: AstId,
-    ) -> TacId {
-        let true_label = self.label();
-        let end_label = self.label();
-        let lhs_val = self.expr_and_convert(arena, lhs);
-        let jump_lhs = self.alloc(Tac::Op(Op::JumpOnNotZero {
-            expr: lhs_val,
-            label: true_label,
-        }));
-        self.emit(jump_lhs);
-        let rhs_val = self.expr_and_convert(arena, rhs);
-        let jump_rhs = self.alloc(Tac::Op(Op::JumpOnNotZero {
-            expr: rhs_val,
-            label: true_label,
-        }));
-        self.emit(jump_rhs);
-        let result = self.tmp_var(ty.clone());
-        let zero = self.alloc(Tac::Operand(Operand::Integer {
+    fn copy_bool(&mut self, ty: &TypeRef, value: bool, dst: TacId) {
+        let src = self.alloc(Tac::Operand(Operand::Integer {
             ty: ty.clone(),
-            value: 0,
+            value: value as u64,
         }));
-        let copy_zero = self.alloc(Tac::Op(Op::Copy {
+        let copy = self.alloc(Tac::Op(Op::Copy {
             ty: ty.clone(),
-            src: zero,
-            dst: result,
+            src,
+            dst,
         }));
-        self.emit(copy_zero);
-        let jump_end = self.alloc(Tac::Op(Op::Jump(end_label)));
-        self.emit(jump_end);
-        self.emit(true_label);
-        let one = self.alloc(Tac::Operand(Operand::Integer {
-            ty: ty.clone(),
-            value: 1,
-        }));
-        let copy_one = self.alloc(Tac::Op(Op::Copy {
-            ty: ty.clone(),
-            src: one,
-            dst: result,
-        }));
-        self.emit(copy_one);
-        self.emit(end_label);
-        result
+        self.emit(copy);
     }
 
     fn assign(&mut self, arena: &AstArena, lhs: AstId, rhs: AstId) -> TacId {
@@ -1152,12 +1140,7 @@ impl TacGenerator {
         rhs: AstId,
     ) -> TacId {
         let else_label = self.label();
-        let cond_val = self.expr_and_convert(arena, lhs);
-        let jump_else = self.alloc(Tac::Op(Op::JumpOnZero {
-            expr: cond_val,
-            label: else_label,
-        }));
-        self.emit(jump_else);
+        self.jump_if(arena, lhs, false, else_label);
         let then_val = self.expr_and_convert(arena, middle);
         let result = self.tmp_var(ty.clone());
         if !is_void_type(ty) {
@@ -2498,13 +2481,13 @@ impl TacGenerator {
                 left: lhs,
                 right: rhs,
             } => {
-                result = self.logical_and(arena, &node.ty, *lhs, *rhs);
+                result = self.logical(arena, &node.ty, *lhs, *rhs, false);
             }
             AstKind::LogicOr {
                 left: lhs,
                 right: rhs,
             } => {
-                result = self.logical_or(arena, &node.ty, *lhs, *rhs);
+                result = self.logical(arena, &node.ty, *lhs, *rhs, true);
             }
             AstKind::Assign {
                 left: lhs,
@@ -2761,16 +2744,7 @@ impl TacGenerator {
             None
         };
         let end_label = self.label();
-        let cond_val = self.expr_and_convert(arena, cond);
-        let jump_else = self.alloc(Tac::Op(Op::JumpOnZero {
-            expr: cond_val,
-            label: if let Some(l) = else_label {
-                l
-            } else {
-                end_label
-            },
-        }));
-        self.emit(jump_else);
+        self.jump_if(arena, cond, false, else_label.unwrap_or(end_label));
         self.stmt_or_decl(arena, then);
         if otherwise.is_some() {
             let jump_end = self.alloc(Tac::Op(Op::Jump(end_label)));
@@ -2832,12 +2806,7 @@ impl TacGenerator {
         self.stmt_or_decl(arena, body);
         let continue_label = self.continue_label(arena[body].scope);
         self.emit(continue_label);
-        let cond_val = self.expr_and_convert(arena, cond);
-        let jump_back = self.alloc(Tac::Op(Op::JumpOnNotZero {
-            expr: cond_val,
-            label: start_label,
-        }));
-        self.emit(jump_back);
+        self.jump_if(arena, cond, true, start_label);
         let break_label = self.break_label(arena[body].scope);
         self.emit(break_label);
     }
@@ -2845,13 +2814,8 @@ impl TacGenerator {
     fn while_stmt(&mut self, arena: &AstArena, cond: AstId, body: AstId) {
         let continue_label = self.continue_label(arena[body].scope);
         self.emit(continue_label);
-        let cond_val = self.expr_and_convert(arena, cond);
         let break_label = self.break_label(arena[body].scope);
-        let jump_break = self.alloc(Tac::Op(Op::JumpOnZero {
-            expr: cond_val,
-            label: break_label,
-        }));
-        self.emit(jump_break);
+        self.jump_if(arena, cond, false, break_label);
         self.stmt_or_decl(arena, body);
         let jump_back = self.alloc(Tac::Op(Op::Jump(continue_label)));
         self.emit(jump_back);
@@ -2873,12 +2837,7 @@ impl TacGenerator {
         self.emit(start_label);
         let break_label = self.break_label(arena[body].scope);
         if let Some(cond_id) = cond {
-            let cond_val = self.expr_and_convert(arena, *cond_id);
-            let jump_break = self.alloc(Tac::Op(Op::JumpOnZero {
-                expr: cond_val,
-                label: break_label,
-            }));
-            self.emit(jump_break);
+            self.jump_if(arena, *cond_id, false, break_label);
         }
         self.stmt_or_decl(arena, body);
         let continue_label = self.continue_label(arena[body].scope);

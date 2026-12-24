@@ -57,6 +57,43 @@ pub enum CondCode {
     NoParity,
 }
 
+impl CondCode {
+    fn negated(self) -> Self {
+        match self {
+            Self::Eq => Self::NotEq,
+            Self::NotEq => Self::Eq,
+            Self::Less => Self::GreaterOrEq,
+            Self::LessOrEq => Self::Greater,
+            Self::Greater => Self::LessOrEq,
+            Self::GreaterOrEq => Self::Less,
+            Self::Above => Self::BelowOrEq,
+            Self::AboveOrEq => Self::Below,
+            Self::Below => Self::AboveOrEq,
+            Self::BelowOrEq => Self::Above,
+            Self::Parity => Self::NoParity,
+            Self::NoParity => Self::Parity,
+        }
+    }
+}
+
+// What the flags have to be for a comparison to be true.
+enum Cond {
+    Code(CondCode),
+    // Floating point equality also depends on whether either is a NaN.
+    FpEqual,
+    FpNotEqual,
+}
+
+impl Cond {
+    fn negated(self) -> Self {
+        match self {
+            Self::Code(code) => Self::Code(code.negated()),
+            Self::FpEqual => Self::FpNotEqual,
+            Self::FpNotEqual => Self::FpEqual,
+        }
+    }
+}
+
 impl std::fmt::Display for CondCode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -474,6 +511,8 @@ pub struct MirGenerator {
     label_map: LabelMap,
     next_label: usize,
     aliased: HashSet<String>,
+    // How many times each variable is read.
+    nr_uses: HashMap<String, usize>,
     var_args: Option<VarArgs>,
     pseudos: Vec<Pseudo>,
     // The initialiser of each floating point constant, and its size.
@@ -1007,25 +1046,49 @@ impl MirGenerator {
     }
 
     // Stores whether a condition holds, without changing the flags.
-    fn store_cond(&mut self, cond: CondCode, dst: MirId) {
+    fn store_code(&mut self, code: CondCode, dst: MirId) {
         let zero = self.imm(0, self.operand_size(dst));
         self.mov(zero, dst);
-        self.setcc(cond, dst);
+        self.setcc(code, dst);
     }
 
-    // Floating point equality also depends on whether either is a NaN.
-    fn store_fp_equality(&mut self, equal: bool, dst: MirId) {
-        let parity = self.pseudo(1, false);
-        let low = self.low_bytes(dst, 1);
+    fn store_cond(&mut self, cond: Cond, dst: MirId) {
+        match cond {
+            Cond::Code(code) => self.store_code(code, dst),
+            Cond::FpEqual => {
+                let parity = self.pseudo(1, false);
+                let low = self.low_bytes(dst, 1);
+                self.store_code(CondCode::Eq, dst);
+                self.setcc(CondCode::NoParity, parity);
+                self.emit_op(Op::And(parity, low, 1));
+            }
+            Cond::FpNotEqual => {
+                let parity = self.pseudo(1, false);
+                let low = self.low_bytes(dst, 1);
+                self.store_code(CondCode::NotEq, dst);
+                self.setcc(CondCode::Parity, parity);
+                self.emit_op(Op::Or(parity, low, 1));
+            }
+        }
+    }
 
-        if equal {
-            self.store_cond(CondCode::Eq, dst);
-            self.setcc(CondCode::NoParity, parity);
-            self.emit_op(Op::And(parity, low, 1));
-        } else {
-            self.store_cond(CondCode::NotEq, dst);
-            self.setcc(CondCode::Parity, parity);
-            self.emit_op(Op::Or(parity, low, 1));
+    fn jcc(&mut self, cond: CondCode, label: MirId) {
+        self.emit_op(Op::Jcc { cond, label });
+    }
+
+    fn jump_on_cond(&mut self, cond: Cond, label: MirId) {
+        match cond {
+            Cond::Code(code) => self.jcc(code, label),
+            Cond::FpEqual => {
+                let is_nan = self.new_label();
+                self.jcc(CondCode::Parity, is_nan);
+                self.jcc(CondCode::Eq, label);
+                self.emit(is_nan);
+            }
+            Cond::FpNotEqual => {
+                self.jcc(CondCode::NotEq, label);
+                self.jcc(CondCode::Parity, label);
+            }
         }
     }
 
@@ -1040,65 +1103,55 @@ impl MirGenerator {
         self.cmp(value, operand);
     }
 
-    fn cmp_zero(&mut self, ty: &TypeRef, operand: MirId) {
-        if is_long_double_type(ty) {
+    // Compares something with zero, returning when it's equal.
+    fn is_zero(&mut self, src: TacId) -> Cond {
+        let ty = self.operand_type(src);
+        let operand = self.operand(src);
+
+        if is_long_double_type(&ty) {
             self.emit_op(Op::Fld(operand, 16));
             self.fpu(FpuOp::Zero);
             self.fpu(FpuOp::Cmp);
-        } else if is_fp_type(ty) {
-            let size = size_of(ty);
+        } else if is_fp_type(&ty) {
+            let size = size_of(&ty);
             let zero = self.pseudo(size, true);
             self.emit_op(Op::XorFp(zero, zero, size));
             self.emit_op(Op::CmpFp(operand, zero, size));
         } else {
             self.cmp_imm(0, operand);
+            return Cond::Code(CondCode::Eq);
         }
+
+        Cond::FpEqual
     }
 
-    fn not(&mut self, src: TacId, dst: TacId) {
-        let is_fp = self.is_fp(src);
-        let v0 = self.operand(src);
-        let v1 = self.operand(dst);
-
-        self.cmp_zero(&self.operand_type(src), v0);
-        if is_fp {
-            self.store_fp_equality(true, v1);
-        } else {
-            self.store_cond(CondCode::Eq, v1);
-        }
-    }
-
-    fn equality(&mut self, equal: bool, lhs: TacId, rhs: TacId, dst: TacId) {
+    fn is_equal(&mut self, lhs: TacId, rhs: TacId) -> Cond {
         let v0 = self.operand(lhs);
         let v1 = self.operand(rhs);
-        let v2 = self.operand(dst);
 
         if self.is_fp(lhs) {
             self.cmp_fp(&self.operand_type(lhs), v0, v1);
-            self.store_fp_equality(equal, v2);
+            Cond::FpEqual
         } else {
             self.cmp(v1, v0);
-            let cond = if equal { CondCode::Eq } else { CondCode::NotEq };
-            self.store_cond(cond, v2);
+            Cond::Code(CondCode::Eq)
         }
     }
 
     fn compare(
         &mut self,
         ty: &TypeRef,
-        cond: CondCode,
+        code: CondCode,
         lhs: TacId,
         rhs: TacId,
-        dst: TacId,
-    ) {
+    ) -> Cond {
         let v0 = self.operand(lhs);
         let v1 = self.operand(rhs);
-        let v2 = self.operand(dst);
 
         // With a NaN the flags are the same as for less than, so these are
         // only ever tested for being greater.
-        let cond = if self.is_fp(lhs) {
-            let (v0, v1, cond) = match cond {
+        Cond::Code(if self.is_fp(lhs) {
+            let (v0, v1, code) = match code {
                 CondCode::Less => (v1, v0, CondCode::Above),
                 CondCode::LessOrEq => (v1, v0, CondCode::AboveOrEq),
                 CondCode::Greater => (v0, v1, CondCode::Above),
@@ -1106,20 +1159,42 @@ impl MirGenerator {
                 _ => unreachable!(),
             };
             self.cmp_fp(&self.operand_type(lhs), v0, v1);
-            cond
+            code
         } else {
             self.cmp(v1, v0);
-            match cond {
-                _ if is_signed(ty) => cond,
+            match code {
+                _ if is_signed(ty) => code,
                 CondCode::Less => CondCode::Below,
                 CondCode::LessOrEq => CondCode::BelowOrEq,
                 CondCode::Greater => CondCode::Above,
                 CondCode::GreaterOrEq => CondCode::AboveOrEq,
                 _ => unreachable!(),
             }
-        };
+        })
+    }
 
-        self.store_cond(cond, v2);
+    // Does a comparison, returning when it's true.
+    fn comparison(&mut self, op: &tac::Op) -> Cond {
+        match op {
+            tac::Op::Not { src, .. } => self.is_zero(*src),
+            tac::Op::Equal { lhs, rhs, .. } => self.is_equal(*lhs, *rhs),
+            tac::Op::NotEq { lhs, rhs, .. } => {
+                self.is_equal(*lhs, *rhs).negated()
+            }
+            tac::Op::Less { ty, lhs, rhs, .. } => {
+                self.compare(ty, CondCode::Less, *lhs, *rhs)
+            }
+            tac::Op::LessOrEq { ty, lhs, rhs, .. } => {
+                self.compare(ty, CondCode::LessOrEq, *lhs, *rhs)
+            }
+            tac::Op::Greater { ty, lhs, rhs, .. } => {
+                self.compare(ty, CondCode::Greater, *lhs, *rhs)
+            }
+            tac::Op::GreaterOrEq { ty, lhs, rhs, .. } => {
+                self.compare(ty, CondCode::GreaterOrEq, *lhs, *rhs)
+            }
+            _ => unreachable!(),
+        }
     }
 
     fn switch(
@@ -1250,45 +1325,35 @@ impl MirGenerator {
         self.emit_op(Op::JmpIndirect(target, labels));
     }
 
-    fn conditional_jump(&mut self, on_zero: bool, expr: TacId, label: TacId) {
-        let is_fp = self.is_fp(expr);
-        let v0 = self.operand(expr);
-        let label = self.operand(label);
-
-        self.cmp_zero(&self.operand_type(expr), v0);
-
-        match (on_zero, is_fp) {
-            (true, false) => {
-                self.emit_op(Op::Jcc {
-                    cond: CondCode::Eq,
-                    label,
-                });
-            }
-            (true, true) => {
-                let is_nan = self.new_label();
-                self.emit_op(Op::Jcc {
-                    cond: CondCode::Parity,
-                    label: is_nan,
-                });
-                self.emit_op(Op::Jcc {
-                    cond: CondCode::Eq,
-                    label,
-                });
-                self.emit(is_nan);
-            }
-            (false, _) => {
-                self.emit_op(Op::Jcc {
-                    cond: CondCode::NotEq,
-                    label,
-                });
-                if is_fp {
-                    self.emit_op(Op::Jcc {
-                        cond: CondCode::Parity,
-                        label,
-                    });
-                }
-            }
+    // A comparison only needs its result to be stored if it's used by anything
+    // other than a jump which comes straight after.
+    fn compare_and_jump(&mut self, id: TacId, next: Option<TacId>) -> bool {
+        let (Tac::Op(op), Some(Tac::Op(jump))) =
+            (&self.tac_arena[id], next.map(|next| &self.tac_arena[next]))
+        else {
+            return false;
+        };
+        let (expr, label, when) = match jump {
+            tac::Op::JumpOnZero { expr, label } => (*expr, *label, false),
+            tac::Op::JumpOnNotZero { expr, label } => (*expr, *label, true),
+            _ => return false,
+        };
+        let is_only_use = is_comparison(op)
+            && op.target().is_some_and(|dst| {
+                self.pseudo_name(dst).is_some_and(|name| {
+                    self.pseudo_name(expr) == Some(name)
+                        && self.nr_uses.get(name) == Some(&1)
+                })
+            });
+        if !is_only_use {
+            return false;
         }
+
+        let op = op.clone();
+        let cond = self.comparison(&op);
+        let label = self.operand(label);
+        self.jump_on_cond(if when { cond } else { cond.negated() }, label);
+        true
     }
 
     // Refers to part of an object in memory.
@@ -1619,7 +1684,6 @@ impl MirGenerator {
                 self.fpu_negate(*src, *dst)
             }
             tac::Op::Neg { src, dst, .. } => self.unary(*src, *dst, Op::Neg),
-            tac::Op::Not { src, dst, .. } => self.not(*src, *dst),
             tac::Op::Add { lhs, rhs, dst, .. } => self.arithmetic(
                 *lhs,
                 *rhs,
@@ -1682,23 +1746,16 @@ impl MirGenerator {
                 scale,
                 dst,
             } => self.add_ptr(*lhs, *rhs, *scale, *dst),
-            tac::Op::Equal { lhs, rhs, dst, .. } => {
-                self.equality(true, *lhs, *rhs, *dst)
-            }
-            tac::Op::NotEq { lhs, rhs, dst, .. } => {
-                self.equality(false, *lhs, *rhs, *dst)
-            }
-            tac::Op::Less { ty, lhs, rhs, dst } => {
-                self.compare(ty, CondCode::Less, *lhs, *rhs, *dst)
-            }
-            tac::Op::LessOrEq { ty, lhs, rhs, dst } => {
-                self.compare(ty, CondCode::LessOrEq, *lhs, *rhs, *dst)
-            }
-            tac::Op::Greater { ty, lhs, rhs, dst } => {
-                self.compare(ty, CondCode::Greater, *lhs, *rhs, *dst)
-            }
-            tac::Op::GreaterOrEq { ty, lhs, rhs, dst } => {
-                self.compare(ty, CondCode::GreaterOrEq, *lhs, *rhs, *dst)
+            tac::Op::Not { dst, .. }
+            | tac::Op::Equal { dst, .. }
+            | tac::Op::NotEq { dst, .. }
+            | tac::Op::Less { dst, .. }
+            | tac::Op::LessOrEq { dst, .. }
+            | tac::Op::Greater { dst, .. }
+            | tac::Op::GreaterOrEq { dst, .. } => {
+                let cond = self.comparison(op);
+                let v0 = self.operand(*dst);
+                self.store_cond(cond, v0);
             }
             // The type of the operation isn't always that of the operands.
             tac::Op::Copy { src, dst, .. } => {
@@ -1764,10 +1821,14 @@ impl MirGenerator {
                 self.emit_op(Op::Jmp(label));
             }
             tac::Op::JumpOnZero { expr, label } => {
-                self.conditional_jump(true, *expr, *label)
+                let cond = self.is_zero(*expr);
+                let label = self.operand(*label);
+                self.jump_on_cond(cond, label);
             }
             tac::Op::JumpOnNotZero { expr, label } => {
-                self.conditional_jump(false, *expr, *label)
+                let cond = self.is_zero(*expr).negated();
+                let label = self.operand(*label);
+                self.jump_on_cond(cond, label);
             }
             tac::Op::Switch {
                 ty,
@@ -1965,6 +2026,28 @@ impl MirGenerator {
     }
 
     // Variables which have to stay in memory as they're used by address.
+    fn pseudo_name(&self, id: TacId) -> Option<&str> {
+        match &self.tac_arena[id] {
+            Tac::Operand(tac::Operand::Pseudo(_, name)) => Some(name),
+            _ => None,
+        }
+    }
+
+    fn count_uses(&self, body: &[TacId]) -> HashMap<String, usize> {
+        let mut nr_uses = HashMap::new();
+        for id in body {
+            let Tac::Op(op) = &self.tac_arena[*id] else {
+                continue;
+            };
+            for src in op.clone().sources_mut() {
+                if let Some(name) = self.pseudo_name(*src) {
+                    *nr_uses.entry(name.to_string()).or_insert(0) += 1;
+                }
+            }
+        }
+        nr_uses
+    }
+
     fn aliased_variables(&self, body: &[TacId]) -> HashSet<String> {
         body.iter()
             .filter_map(|id| match &self.tac_arena[*id] {
@@ -1991,6 +2074,7 @@ impl MirGenerator {
         self.var_map.clear();
         self.label_map.clear();
         self.aliased = self.aliased_variables(body);
+        self.nr_uses = self.count_uses(body);
         self.stack_top = 0;
         let saved_mir_len = self.mir_ids.len();
 
@@ -2039,8 +2123,13 @@ impl MirGenerator {
             var_args.stack_offset = 16 + stack_size as i32;
         }
 
-        for id in body {
-            self.lower_node(*id);
+        let mut ops = body.iter().copied().peekable();
+        while let Some(id) = ops.next() {
+            if self.compare_and_jump(id, ops.peek().copied()) {
+                ops.next();
+            } else {
+                self.lower_node(id);
+            }
         }
 
         let body_mir: Vec<MirId> =
@@ -2178,6 +2267,7 @@ impl AbstractMirGenerator for MirGenerator {
             label_map: LabelMap::new(),
             next_label: 0,
             aliased: HashSet::new(),
+            nr_uses: HashMap::new(),
             pseudos: Vec::new(),
             var_args: None,
             fp_consts: Vec::new(),
@@ -2222,6 +2312,19 @@ impl AbstractMirGenerator for MirGenerator {
 
         stage
     }
+}
+
+fn is_comparison(op: &tac::Op) -> bool {
+    matches!(
+        op,
+        tac::Op::Not { .. }
+            | tac::Op::Equal { .. }
+            | tac::Op::NotEq { .. }
+            | tac::Op::Less { .. }
+            | tac::Op::LessOrEq { .. }
+            | tac::Op::Greater { .. }
+            | tac::Op::GreaterOrEq { .. }
+    )
 }
 
 // Splits sorted cases into those which get a jump table, and single ones.
