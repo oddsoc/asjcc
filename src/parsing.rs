@@ -379,6 +379,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         let mut elem_type_spec = type_spec;
         for dim in dimensions.into_iter().rev() {
             let len = if let Some(d) = dim {
+                eval_while_parsing(&mut self.arena, self.symtab, d)?;
                 Self::array_dimension(&self.arena, d)?
             } else {
                 0
@@ -556,6 +557,12 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     }
 
     fn array_dimension(arena: &AstArena, expr: AstId) -> Result<usize, Error> {
+        if !is_int_type(&arena[expr].ty) {
+            return Err(error(Parsing(
+                ParsingError::ArrayDimensionMustBeConstantIntegerExpression,
+            )));
+        }
+
         if is_const_unsigned_int_expr(arena, expr) {
             return Ok(const_unsigned_int_value(arena, expr) as usize);
         }

@@ -27,618 +27,294 @@ use crate::symtab::*;
 use crate::types::*;
 use crate::walk::ast::AstVisitor;
 
-fn as_const_int(arena: &mut AstArena, n: i32, scope: ScopeId) -> AstId {
-    arena.alloc(AstKind::ConstInt(n), Some(int_type(true)), scope)
+// The value of a constant. Integers are extended to 64 bits.
+#[derive(Clone, Copy)]
+enum Value {
+    Signed(i64),
+    Unsigned(u64),
+    Double(f64),
 }
 
-fn as_const_unsigned_int(
-    arena: &mut AstArena,
-    n: u32,
-    scope: ScopeId,
-) -> AstId {
-    arena.alloc(AstKind::ConstUnsignedInt(n), Some(int_type(false)), scope)
-}
-
-fn as_const_long(arena: &mut AstArena, n: i64, scope: ScopeId) -> AstId {
-    arena.alloc(AstKind::ConstLong(n), Some(long_type(true)), scope)
-}
-
-fn as_const_unsigned_long(
-    arena: &mut AstArena,
-    n: u64,
-    scope: ScopeId,
-) -> AstId {
-    arena.alloc(AstKind::ConstUnsignedLong(n), Some(long_type(false)), scope)
-}
-
-fn const_bits(kind: &AstKind) -> Option<u64> {
-    match kind {
-        AstKind::ConstChar(n) => Some(*n as u64),
-        AstKind::ConstUnsignedChar(n) => Some(*n as u64),
-        AstKind::ConstInt(n) => Some(*n as u64),
-        AstKind::ConstUnsignedInt(n) => Some(*n as u64),
-        AstKind::ConstLong(n) => Some(*n as u64),
-        AstKind::ConstUnsignedLong(n) => Some(*n),
-        _ => None,
-    }
-}
-
-fn const_double_as(value: f64, ty: &TypeRef) -> Option<AstKind> {
-    let bits = match (&ty.kind, is_signed(ty)) {
-        (TypeKind::Long, true) => value as i64 as u64,
-        (TypeKind::Long, false) => value as u64,
-        (TypeKind::Int, false) => value as u32 as u64,
-        _ => value as i32 as u64,
-    };
-
-    const_bits_as(bits, ty)
-}
-
-fn const_as_double(kind: &AstKind) -> Option<AstKind> {
-    let value = match kind {
-        AstKind::ConstUnsignedLong(n) => *n as f64,
-        _ => const_bits(kind)? as i64 as f64,
-    };
-
-    Some(AstKind::ConstDouble(value))
-}
-
-fn is_non_zero_const(arena: &AstArena, id: AstId) -> Option<bool> {
-    const_bits(&arena[id].kind).map(|n| n != 0)
-}
-
-fn const_bits_as(bits: u64, ty: &TypeRef) -> Option<AstKind> {
-    match (&ty.kind, is_signed(ty)) {
-        (TypeKind::Char | TypeKind::SignedChar, _) => {
-            Some(AstKind::ConstChar(bits as i8))
+impl Value {
+    fn of(arena: &AstArena, id: AstId) -> Option<Value> {
+        match arena[id].kind {
+            AstKind::ConstChar(n) => Some(Value::Signed(n as i64)),
+            AstKind::ConstUnsignedChar(n) => Some(Value::Unsigned(n as u64)),
+            AstKind::ConstInt(n) => Some(Value::Signed(n as i64)),
+            AstKind::ConstUnsignedInt(n) => Some(Value::Unsigned(n as u64)),
+            AstKind::ConstLong(n) => Some(Value::Signed(n)),
+            AstKind::ConstUnsignedLong(n) => Some(Value::Unsigned(n)),
+            AstKind::ConstDouble(n) => Some(Value::Double(n)),
+            _ => None,
         }
-        (TypeKind::UnsignedChar, _) => {
-            Some(AstKind::ConstUnsignedChar(bits as u8))
-        }
-        (TypeKind::Int, true) => Some(AstKind::ConstInt(bits as i32)),
-        (TypeKind::Int, false) => Some(AstKind::ConstUnsignedInt(bits as u32)),
-        (TypeKind::Long, true) => Some(AstKind::ConstLong(bits as i64)),
-        (TypeKind::Long, false) => Some(AstKind::ConstUnsignedLong(bits)),
-        _ => None,
     }
-}
 
-fn fold_node(arena: &mut AstArena, id: AstId) -> AstId {
-    let scope = arena[id].scope;
-    let kind = arena[id].kind.clone();
+    fn is_non_zero(self) -> bool {
+        match self {
+            Value::Signed(n) => n != 0,
+            Value::Unsigned(n) => n != 0,
+            Value::Double(n) => n != 0.0,
+        }
+    }
 
-    match &kind {
-        AstKind::LogicAnd { left, right } => {
-            match (
-                is_non_zero_const(arena, *left),
-                is_non_zero_const(arena, *right),
-            ) {
-                (Some(lhs), Some(rhs)) => {
-                    as_const_int(arena, (lhs && rhs) as i32, scope)
-                }
-                _ => id,
+    fn bits(self) -> Option<u64> {
+        match self {
+            Value::Signed(n) => Some(n as u64),
+            Value::Unsigned(n) => Some(n),
+            Value::Double(_) => None,
+        }
+    }
+
+    // The constant of a type which has this value, if there can be one.
+    fn convert_to(self, ty: &TypeRef) -> Option<AstKind> {
+        if is_double_type(ty) {
+            return Some(AstKind::ConstDouble(match self {
+                Value::Signed(n) => n as f64,
+                Value::Unsigned(n) => n as f64,
+                Value::Double(n) => n,
+            }));
+        }
+
+        let bits = match self {
+            Value::Signed(n) => n as u64,
+            Value::Unsigned(n) => n,
+            Value::Double(n) => match (size_of(ty), is_signed(ty)) {
+                (8, true) => n as i64 as u64,
+                (8, false) => n as u64,
+                (4, false) => n as u32 as u64,
+                _ => n as i32 as u64,
+            },
+        };
+
+        match (&ty.kind, is_signed(ty)) {
+            (TypeKind::Char | TypeKind::SignedChar, _) => {
+                Some(AstKind::ConstChar(bits as i8))
             }
+            (TypeKind::UnsignedChar, _) => {
+                Some(AstKind::ConstUnsignedChar(bits as u8))
+            }
+            (TypeKind::Int, true) => Some(AstKind::ConstInt(bits as i32)),
+            (TypeKind::Int, false) => {
+                Some(AstKind::ConstUnsignedInt(bits as u32))
+            }
+            (TypeKind::Long | TypeKind::LongLong, true) => {
+                Some(AstKind::ConstLong(bits as i64))
+            }
+            (TypeKind::Long | TypeKind::LongLong, false) => {
+                Some(AstKind::ConstUnsignedLong(bits))
+            }
+            _ => None,
+        }
+    }
+}
+
+fn fold_arithmetic(kind: &AstKind, lhs: Value, rhs: Value) -> Option<Value> {
+    match (lhs, rhs) {
+        (Value::Signed(l), Value::Signed(r)) => {
+            let value = match kind {
+                AstKind::Add { .. } => l.wrapping_add(r),
+                AstKind::Subtract { .. } => l.wrapping_sub(r),
+                AstKind::Multiply { .. } => l.wrapping_mul(r),
+                AstKind::Divide { .. } if r != 0 => l.wrapping_div(r),
+                AstKind::Modulo { .. } if r != 0 => l.wrapping_rem(r),
+                AstKind::And { .. } => l & r,
+                AstKind::Or { .. } => l | r,
+                AstKind::Xor { .. } => l ^ r,
+                _ => return None,
+            };
+            Some(Value::Signed(value))
+        }
+        (Value::Unsigned(l), Value::Unsigned(r)) => {
+            let value = match kind {
+                AstKind::Add { .. } => l.wrapping_add(r),
+                AstKind::Subtract { .. } => l.wrapping_sub(r),
+                AstKind::Multiply { .. } => l.wrapping_mul(r),
+                AstKind::Divide { .. } if r != 0 => l / r,
+                AstKind::Modulo { .. } if r != 0 => l % r,
+                AstKind::And { .. } => l & r,
+                AstKind::Or { .. } => l | r,
+                AstKind::Xor { .. } => l ^ r,
+                _ => return None,
+            };
+            Some(Value::Unsigned(value))
+        }
+        (Value::Double(l), Value::Double(r)) => {
+            let value = match kind {
+                AstKind::Add { .. } => l + r,
+                AstKind::Subtract { .. } => l - r,
+                AstKind::Multiply { .. } => l * r,
+                AstKind::Divide { .. } => l / r,
+                _ => return None,
+            };
+            Some(Value::Double(value))
+        }
+        _ => None,
+    }
+}
+
+fn fold_shift(
+    kind: &AstKind,
+    ty: &TypeRef,
+    lhs: Value,
+    rhs: Value,
+) -> Option<Value> {
+    let count = rhs.bits()? as u32 % (size_of(ty) as u32 * 8);
+
+    match (kind, lhs) {
+        (AstKind::LeftShift { .. }, Value::Signed(n)) => {
+            Some(Value::Signed(n << count))
+        }
+        (AstKind::LeftShift { .. }, Value::Unsigned(n)) => {
+            Some(Value::Unsigned(n << count))
+        }
+        (AstKind::RightShift { .. }, Value::Signed(n)) => {
+            Some(Value::Signed(n >> count))
+        }
+        (AstKind::RightShift { .. }, Value::Unsigned(n)) => {
+            Some(Value::Unsigned(n >> count))
+        }
+        _ => None,
+    }
+}
+
+fn fold_comparison(kind: &AstKind, lhs: Value, rhs: Value) -> Option<Value> {
+    let order = match (lhs, rhs) {
+        (Value::Signed(l), Value::Signed(r)) => Some(l.cmp(&r)),
+        (Value::Unsigned(l), Value::Unsigned(r)) => Some(l.cmp(&r)),
+        // There is no order when either is a NaN.
+        (Value::Double(l), Value::Double(r)) => l.partial_cmp(&r),
+        _ => return None,
+    };
+    let result = match kind {
+        AstKind::Equal { .. } => order.is_some_and(|o| o.is_eq()),
+        AstKind::NotEq { .. } => order.is_none_or(|o| o.is_ne()),
+        AstKind::Less { .. } => order.is_some_and(|o| o.is_lt()),
+        AstKind::LessOrEq { .. } => order.is_some_and(|o| o.is_le()),
+        AstKind::Greater { .. } => order.is_some_and(|o| o.is_gt()),
+        AstKind::GreaterOrEq { .. } => order.is_some_and(|o| o.is_ge()),
+        _ => return None,
+    };
+
+    Some(Value::Signed(result as i64))
+}
+
+// The value of an expression whose operands have already been folded.
+fn fold_value(arena: &AstArena, id: AstId) -> Option<Value> {
+    let kind = &arena[id].kind;
+
+    match kind {
+        AstKind::LogicAnd { left, right } => {
+            let value = Value::of(arena, *left)?.is_non_zero()
+                && Value::of(arena, *right)?.is_non_zero();
+            Some(Value::Signed(value as i64))
         }
         AstKind::LogicOr { left, right } => {
-            match (
-                is_non_zero_const(arena, *left),
-                is_non_zero_const(arena, *right),
-            ) {
-                (Some(lhs), Some(rhs)) => {
-                    as_const_int(arena, (lhs || rhs) as i32, scope)
-                }
-                _ => id,
-            }
+            let value = Value::of(arena, *left)?.is_non_zero()
+                || Value::of(arena, *right)?.is_non_zero();
+            Some(Value::Signed(value as i64))
         }
-        AstKind::Add { left, right } => {
-            match (&arena[*left].kind, &arena[*right].kind) {
-                (AstKind::ConstInt(lhs), AstKind::ConstInt(rhs)) => {
-                    let res = (*lhs).wrapping_add(*rhs);
-                    as_const_int(arena, res, scope)
-                }
-                (AstKind::ConstLong(lhs), AstKind::ConstLong(rhs)) => {
-                    let res = (*lhs).wrapping_add(*rhs);
-                    as_const_long(arena, res, scope)
-                }
-                (
-                    AstKind::ConstUnsignedInt(lhs),
-                    AstKind::ConstUnsignedInt(rhs),
-                ) => {
-                    let res = (*lhs).wrapping_add(*rhs);
-                    as_const_unsigned_int(arena, res, scope)
-                }
-                (
-                    AstKind::ConstUnsignedLong(lhs),
-                    AstKind::ConstUnsignedLong(rhs),
-                ) => {
-                    let res = (*lhs).wrapping_add(*rhs);
-                    as_const_unsigned_long(arena, res, scope)
-                }
-                _ => id,
-            }
+        AstKind::Add { left, right }
+        | AstKind::Subtract { left, right }
+        | AstKind::Multiply { left, right }
+        | AstKind::Divide { left, right }
+        | AstKind::Modulo { left, right }
+        | AstKind::And { left, right }
+        | AstKind::Or { left, right }
+        | AstKind::Xor { left, right } => fold_arithmetic(
+            kind,
+            Value::of(arena, *left)?,
+            Value::of(arena, *right)?,
+        ),
+        AstKind::LeftShift { left, right }
+        | AstKind::RightShift { left, right } => fold_shift(
+            kind,
+            &arena[id].ty,
+            Value::of(arena, *left)?,
+            Value::of(arena, *right)?,
+        ),
+        AstKind::Equal { left, right }
+        | AstKind::NotEq { left, right }
+        | AstKind::Less { left, right }
+        | AstKind::LessOrEq { left, right }
+        | AstKind::Greater { left, right }
+        | AstKind::GreaterOrEq { left, right } => fold_comparison(
+            kind,
+            Value::of(arena, *left)?,
+            Value::of(arena, *right)?,
+        ),
+        AstKind::Not { expr } => {
+            let value = !Value::of(arena, *expr)?.is_non_zero();
+            Some(Value::Signed(value as i64))
         }
-        AstKind::Subtract { left, right } => {
-            match (&arena[*left].kind, &arena[*right].kind) {
-                (AstKind::ConstInt(lhs), AstKind::ConstInt(rhs)) => {
-                    let res = (*lhs).wrapping_sub(*rhs);
-                    as_const_int(arena, res, scope)
-                }
-                (AstKind::ConstLong(lhs), AstKind::ConstLong(rhs)) => {
-                    let res = (*lhs).wrapping_sub(*rhs);
-                    as_const_long(arena, res, scope)
-                }
-                (
-                    AstKind::ConstUnsignedInt(lhs),
-                    AstKind::ConstUnsignedInt(rhs),
-                ) => {
-                    let res = (*lhs).wrapping_sub(*rhs);
-                    as_const_unsigned_int(arena, res, scope)
-                }
-                (
-                    AstKind::ConstUnsignedLong(lhs),
-                    AstKind::ConstUnsignedLong(rhs),
-                ) => {
-                    let res = (*lhs).wrapping_sub(*rhs);
-                    as_const_unsigned_long(arena, res, scope)
-                }
-                _ => id,
-            }
-        }
-        AstKind::Multiply { left, right } => {
-            match (&arena[*left].kind, &arena[*right].kind) {
-                (AstKind::ConstInt(lhs), AstKind::ConstInt(rhs)) => {
-                    let res = (*lhs).wrapping_mul(*rhs);
-                    as_const_int(arena, res, scope)
-                }
-                (AstKind::ConstLong(lhs), AstKind::ConstLong(rhs)) => {
-                    let res = (*lhs).wrapping_mul(*rhs);
-                    as_const_long(arena, res, scope)
-                }
-                (
-                    AstKind::ConstUnsignedInt(lhs),
-                    AstKind::ConstUnsignedInt(rhs),
-                ) => {
-                    let res = (*lhs).wrapping_mul(*rhs);
-                    as_const_unsigned_int(arena, res, scope)
-                }
-                (
-                    AstKind::ConstUnsignedLong(lhs),
-                    AstKind::ConstUnsignedLong(rhs),
-                ) => {
-                    let res = (*lhs).wrapping_mul(*rhs);
-                    as_const_unsigned_long(arena, res, scope)
-                }
-                _ => id,
-            }
-        }
-        AstKind::Divide { left, right } => {
-            match (&arena[*left].kind, &arena[*right].kind) {
-                (AstKind::ConstInt(lhs), AstKind::ConstInt(rhs)) => {
-                    let res = if *rhs == 0 { 0 } else { *lhs / *rhs };
-                    as_const_int(arena, res, scope)
-                }
-                (AstKind::ConstLong(lhs), AstKind::ConstLong(rhs)) => {
-                    let res = if *rhs == 0 { 0 } else { *lhs / *rhs };
-                    as_const_long(arena, res, scope)
-                }
-                (
-                    AstKind::ConstUnsignedInt(lhs),
-                    AstKind::ConstUnsignedInt(rhs),
-                ) => {
-                    let res = lhs.checked_div(*rhs).unwrap_or(0);
-                    as_const_unsigned_int(arena, res, scope)
-                }
-                (
-                    AstKind::ConstUnsignedLong(lhs),
-                    AstKind::ConstUnsignedLong(rhs),
-                ) => {
-                    let res = lhs.checked_div(*rhs).unwrap_or(0);
-                    as_const_unsigned_long(arena, res, scope)
-                }
-                _ => id,
-            }
-        }
-        AstKind::Modulo { left, right } => {
-            match (&arena[*left].kind, &arena[*right].kind) {
-                (AstKind::ConstInt(lhs), AstKind::ConstInt(rhs)) => {
-                    let res = if *rhs == 0 { 0 } else { *lhs % *rhs };
-                    as_const_int(arena, res, scope)
-                }
-                (AstKind::ConstLong(lhs), AstKind::ConstLong(rhs)) => {
-                    let res = if *rhs == 0 { 0 } else { *lhs % *rhs };
-                    as_const_long(arena, res, scope)
-                }
-                (
-                    AstKind::ConstUnsignedInt(lhs),
-                    AstKind::ConstUnsignedInt(rhs),
-                ) => {
-                    let res = if *rhs == 0 { 0 } else { *lhs % *rhs };
-                    as_const_unsigned_int(arena, res, scope)
-                }
-                (
-                    AstKind::ConstUnsignedLong(lhs),
-                    AstKind::ConstUnsignedLong(rhs),
-                ) => {
-                    let res = if *rhs == 0 { 0 } else { *lhs % *rhs };
-                    as_const_unsigned_long(arena, res, scope)
-                }
-                _ => id,
-            }
-        }
-        AstKind::And { left, right } => {
-            match (&arena[*left].kind, &arena[*right].kind) {
-                (AstKind::ConstInt(lhs), AstKind::ConstInt(rhs)) => {
-                    let res = *lhs & *rhs;
-                    as_const_int(arena, res, scope)
-                }
-                (AstKind::ConstLong(lhs), AstKind::ConstLong(rhs)) => {
-                    let res = *lhs & *rhs;
-                    as_const_long(arena, res, scope)
-                }
-                (
-                    AstKind::ConstUnsignedInt(lhs),
-                    AstKind::ConstUnsignedInt(rhs),
-                ) => {
-                    let res = *lhs & *rhs;
-                    as_const_unsigned_int(arena, res, scope)
-                }
-                (
-                    AstKind::ConstUnsignedLong(lhs),
-                    AstKind::ConstUnsignedLong(rhs),
-                ) => {
-                    let res = *lhs & *rhs;
-                    as_const_unsigned_long(arena, res, scope)
-                }
-                _ => id,
-            }
-        }
-        AstKind::Or { left, right } => {
-            match (&arena[*left].kind, &arena[*right].kind) {
-                (AstKind::ConstInt(lhs), AstKind::ConstInt(rhs)) => {
-                    let res = *lhs | *rhs;
-                    as_const_int(arena, res, scope)
-                }
-                (AstKind::ConstLong(lhs), AstKind::ConstLong(rhs)) => {
-                    let res = *lhs | *rhs;
-                    as_const_long(arena, res, scope)
-                }
-                (
-                    AstKind::ConstUnsignedInt(lhs),
-                    AstKind::ConstUnsignedInt(rhs),
-                ) => {
-                    let res = *lhs | *rhs;
-                    as_const_unsigned_int(arena, res, scope)
-                }
-                (
-                    AstKind::ConstUnsignedLong(lhs),
-                    AstKind::ConstUnsignedLong(rhs),
-                ) => {
-                    let res = *lhs | *rhs;
-                    as_const_unsigned_long(arena, res, scope)
-                }
-                _ => id,
-            }
-        }
-        AstKind::LeftShift { left, right } => {
-            match (&arena[*left].kind, &arena[*right].kind) {
-                (AstKind::ConstInt(lhs), AstKind::ConstInt(rhs)) => {
-                    let res = (*lhs).wrapping_shl(*rhs as u32);
-                    as_const_int(arena, res, scope)
-                }
-                (AstKind::ConstLong(lhs), AstKind::ConstLong(rhs)) => {
-                    let res = (*lhs).wrapping_shl(*rhs as u32);
-                    as_const_long(arena, res, scope)
-                }
-                (
-                    AstKind::ConstUnsignedInt(lhs),
-                    AstKind::ConstUnsignedInt(rhs),
-                ) => {
-                    let res = (*lhs).wrapping_shl(*rhs);
-                    as_const_unsigned_int(arena, res, scope)
-                }
-                (
-                    AstKind::ConstUnsignedLong(lhs),
-                    AstKind::ConstUnsignedLong(rhs),
-                ) => {
-                    let res = (*lhs).wrapping_shl(*rhs as u32);
-                    as_const_unsigned_long(arena, res, scope)
-                }
-                _ => id,
-            }
-        }
-        AstKind::RightShift { left, right } => {
-            match (&arena[*left].kind, &arena[*right].kind) {
-                (AstKind::ConstInt(lhs), AstKind::ConstInt(rhs)) => {
-                    let res = if *rhs >= 0 { *lhs >> *rhs } else { 0 };
-                    as_const_int(arena, res, scope)
-                }
-                (AstKind::ConstLong(lhs), AstKind::ConstLong(rhs)) => {
-                    let res = if *rhs >= 0 { *lhs >> *rhs } else { 0 };
-                    as_const_long(arena, res, scope)
-                }
-                (
-                    AstKind::ConstUnsignedInt(lhs),
-                    AstKind::ConstUnsignedInt(rhs),
-                ) => {
-                    let res = *lhs >> *rhs;
-                    as_const_unsigned_int(arena, res, scope)
-                }
-                (
-                    AstKind::ConstUnsignedLong(lhs),
-                    AstKind::ConstUnsignedLong(rhs),
-                ) => {
-                    let res = *lhs >> (*rhs as u32);
-                    as_const_unsigned_long(arena, res, scope)
-                }
-                _ => id,
-            }
-        }
-        AstKind::Xor { left, right } => {
-            match (&arena[*left].kind, &arena[*right].kind) {
-                (AstKind::ConstInt(lhs), AstKind::ConstInt(rhs)) => {
-                    let res = *lhs ^ *rhs;
-                    as_const_int(arena, res, scope)
-                }
-                (AstKind::ConstLong(lhs), AstKind::ConstLong(rhs)) => {
-                    let res = *lhs ^ *rhs;
-                    as_const_long(arena, res, scope)
-                }
-                (
-                    AstKind::ConstUnsignedInt(lhs),
-                    AstKind::ConstUnsignedInt(rhs),
-                ) => {
-                    let res = *lhs ^ *rhs;
-                    as_const_unsigned_int(arena, res, scope)
-                }
-                (
-                    AstKind::ConstUnsignedLong(lhs),
-                    AstKind::ConstUnsignedLong(rhs),
-                ) => {
-                    let res = *lhs ^ *rhs;
-                    as_const_unsigned_long(arena, res, scope)
-                }
-                _ => id,
-            }
-        }
-        AstKind::Equal { left, right } => {
-            match (&arena[*left].kind, &arena[*right].kind) {
-                (AstKind::ConstInt(lhs), AstKind::ConstInt(rhs)) => {
-                    let res = if *lhs == *rhs { 1 } else { 0 };
-                    as_const_int(arena, res, scope)
-                }
-                (AstKind::ConstLong(lhs), AstKind::ConstLong(rhs)) => {
-                    let res = if *lhs == *rhs { 1 } else { 0 };
-                    as_const_int(arena, res, scope)
-                }
-                (
-                    AstKind::ConstUnsignedInt(lhs),
-                    AstKind::ConstUnsignedInt(rhs),
-                ) => {
-                    let res = if *lhs == *rhs { 1 } else { 0 };
-                    as_const_int(arena, res, scope)
-                }
-                (
-                    AstKind::ConstUnsignedLong(lhs),
-                    AstKind::ConstUnsignedLong(rhs),
-                ) => {
-                    let res = if *lhs == *rhs { 1 } else { 0 };
-                    as_const_int(arena, res, scope)
-                }
-                _ => id,
-            }
-        }
-        AstKind::NotEq { left, right } => {
-            match (&arena[*left].kind, &arena[*right].kind) {
-                (AstKind::ConstInt(lhs), AstKind::ConstInt(rhs)) => {
-                    let res = if *lhs != *rhs { 1 } else { 0 };
-                    as_const_int(arena, res, scope)
-                }
-                (AstKind::ConstLong(lhs), AstKind::ConstLong(rhs)) => {
-                    let res = if *lhs != *rhs { 1 } else { 0 };
-                    as_const_int(arena, res, scope)
-                }
-                (
-                    AstKind::ConstUnsignedInt(lhs),
-                    AstKind::ConstUnsignedInt(rhs),
-                ) => {
-                    let res = if *lhs != *rhs { 1 } else { 0 };
-                    as_const_int(arena, res, scope)
-                }
-                (
-                    AstKind::ConstUnsignedLong(lhs),
-                    AstKind::ConstUnsignedLong(rhs),
-                ) => {
-                    let res = if *lhs != *rhs { 1 } else { 0 };
-                    as_const_int(arena, res, scope)
-                }
-                _ => id,
-            }
-        }
-        AstKind::Less { left, right } => {
-            match (&arena[*left].kind, &arena[*right].kind) {
-                (AstKind::ConstInt(lhs), AstKind::ConstInt(rhs)) => {
-                    let res = if *lhs < *rhs { 1 } else { 0 };
-                    as_const_int(arena, res, scope)
-                }
-                (AstKind::ConstLong(lhs), AstKind::ConstLong(rhs)) => {
-                    let res = if *lhs < *rhs { 1 } else { 0 };
-                    as_const_int(arena, res, scope)
-                }
-                (
-                    AstKind::ConstUnsignedInt(lhs),
-                    AstKind::ConstUnsignedInt(rhs),
-                ) => {
-                    let res = if *lhs < *rhs { 1 } else { 0 };
-                    as_const_int(arena, res, scope)
-                }
-                (
-                    AstKind::ConstUnsignedLong(lhs),
-                    AstKind::ConstUnsignedLong(rhs),
-                ) => {
-                    let res = if *lhs < *rhs { 1 } else { 0 };
-                    as_const_int(arena, res, scope)
-                }
-                _ => id,
-            }
-        }
-        AstKind::LessOrEq { left, right } => {
-            match (&arena[*left].kind, &arena[*right].kind) {
-                (AstKind::ConstInt(lhs), AstKind::ConstInt(rhs)) => {
-                    let res = if *lhs <= *rhs { 1 } else { 0 };
-                    as_const_int(arena, res, scope)
-                }
-                (AstKind::ConstLong(lhs), AstKind::ConstLong(rhs)) => {
-                    let res = if *lhs <= *rhs { 1 } else { 0 };
-                    as_const_int(arena, res, scope)
-                }
-                (
-                    AstKind::ConstUnsignedInt(lhs),
-                    AstKind::ConstUnsignedInt(rhs),
-                ) => {
-                    let res = if *lhs <= *rhs { 1 } else { 0 };
-                    as_const_int(arena, res, scope)
-                }
-                (
-                    AstKind::ConstUnsignedLong(lhs),
-                    AstKind::ConstUnsignedLong(rhs),
-                ) => {
-                    let res = if *lhs <= *rhs { 1 } else { 0 };
-                    as_const_int(arena, res, scope)
-                }
-                _ => id,
-            }
-        }
-        AstKind::Greater { left, right } => {
-            match (&arena[*left].kind, &arena[*right].kind) {
-                (AstKind::ConstInt(lhs), AstKind::ConstInt(rhs)) => {
-                    let res = if *lhs > *rhs { 1 } else { 0 };
-                    as_const_int(arena, res, scope)
-                }
-                (AstKind::ConstLong(lhs), AstKind::ConstLong(rhs)) => {
-                    let res = if *lhs > *rhs { 1 } else { 0 };
-                    as_const_int(arena, res, scope)
-                }
-                (
-                    AstKind::ConstUnsignedInt(lhs),
-                    AstKind::ConstUnsignedInt(rhs),
-                ) => {
-                    let res = if *lhs > *rhs { 1 } else { 0 };
-                    as_const_int(arena, res, scope)
-                }
-                (
-                    AstKind::ConstUnsignedLong(lhs),
-                    AstKind::ConstUnsignedLong(rhs),
-                ) => {
-                    let res = if *lhs > *rhs { 1 } else { 0 };
-                    as_const_int(arena, res, scope)
-                }
-                _ => id,
-            }
-        }
-        AstKind::GreaterOrEq { left, right } => {
-            match (&arena[*left].kind, &arena[*right].kind) {
-                (AstKind::ConstInt(lhs), AstKind::ConstInt(rhs)) => {
-                    let res = if *lhs >= *rhs { 1 } else { 0 };
-                    as_const_int(arena, res, scope)
-                }
-                (AstKind::ConstLong(lhs), AstKind::ConstLong(rhs)) => {
-                    let res = if *lhs >= *rhs { 1 } else { 0 };
-                    as_const_int(arena, res, scope)
-                }
-                (
-                    AstKind::ConstUnsignedInt(lhs),
-                    AstKind::ConstUnsignedInt(rhs),
-                ) => {
-                    let res = if *lhs >= *rhs { 1 } else { 0 };
-                    as_const_int(arena, res, scope)
-                }
-                (
-                    AstKind::ConstUnsignedLong(lhs),
-                    AstKind::ConstUnsignedLong(rhs),
-                ) => {
-                    let res = if *lhs >= *rhs { 1 } else { 0 };
-                    as_const_int(arena, res, scope)
-                }
-                _ => id,
-            }
-        }
-
-        AstKind::Ternary {
-            left,
-            middle,
-            right,
-        } => match is_non_zero_const(arena, *left) {
-            Some(true) => *middle,
-            Some(false) => *right,
-            None => id,
+        AstKind::Negate { expr } => Some(match Value::of(arena, *expr)? {
+            Value::Signed(n) => Value::Signed(n.wrapping_neg()),
+            Value::Unsigned(n) => Value::Unsigned(n.wrapping_neg()),
+            Value::Double(n) => Value::Double(-n),
+        }),
+        AstKind::Complement { expr } => match Value::of(arena, *expr)? {
+            Value::Signed(n) => Some(Value::Signed(!n)),
+            Value::Unsigned(n) => Some(Value::Unsigned(!n)),
+            Value::Double(_) => None,
         },
-
-        AstKind::Not { expr: inner } => {
-            match is_non_zero_const(arena, *inner) {
-                Some(value) => as_const_int(arena, !value as i32, scope),
-                None => id,
-            }
+        AstKind::Plus { expr } | AstKind::Cast { expr, .. } => {
+            Value::of(arena, *expr)
         }
-        AstKind::Negate { expr: inner } => match &arena[*inner].kind {
-            AstKind::ConstInt(n) => {
-                as_const_int(arena, n.wrapping_neg(), scope)
-            }
-            AstKind::ConstLong(n) => {
-                as_const_long(arena, n.wrapping_neg(), scope)
-            }
-            AstKind::ConstUnsignedInt(n) => {
-                as_const_unsigned_int(arena, n.wrapping_neg(), scope)
-            }
-            AstKind::ConstUnsignedLong(n) => {
-                as_const_unsigned_long(arena, n.wrapping_neg(), scope)
-            }
-            AstKind::ConstDouble(n) => arena.alloc(
-                AstKind::ConstDouble(-(*n)),
-                Some(double_type()),
-                scope,
-            ),
-            _ => id,
-        },
-        AstKind::Plus { expr: inner } => match &arena[*inner].kind {
-            AstKind::ConstInt(_)
-            | AstKind::ConstLong(_)
-            | AstKind::ConstUnsignedInt(_)
-            | AstKind::ConstUnsignedLong(_)
-            | AstKind::ConstDouble(_) => *inner,
-            _ => id,
-        },
-        AstKind::Complement { expr: inner } => match &arena[*inner].kind {
-            AstKind::ConstInt(n) => as_const_int(arena, !(*n), scope),
-            AstKind::ConstLong(n) => as_const_long(arena, !(*n), scope),
-            AstKind::ConstUnsignedInt(n) => {
-                as_const_unsigned_int(arena, !(*n), scope)
-            }
-            AstKind::ConstUnsignedLong(n) => {
-                as_const_unsigned_long(arena, !(*n), scope)
-            }
-            _ => id,
-        },
-        AstKind::SizeOf { size, .. } => {
-            as_const_unsigned_long(arena, *size as u64, scope)
-        }
-        AstKind::Cast { expr: inner, .. } => {
-            let ty = arena[id].ty.clone();
-
-            let folded = match &arena[*inner].kind {
-                AstKind::ConstDouble(n) => const_double_as(*n, &ty),
-                kind if is_double_type(&ty) => const_as_double(kind),
-                kind => const_bits(kind).and_then(|n| const_bits_as(n, &ty)),
-            };
-
-            match folded {
-                Some(kind) => arena.alloc(kind, Some(ty), scope),
-                None => id,
-            }
-        }
-        _ => {
-            unreachable!();
-        }
+        AstKind::SizeOf { size, .. } => Some(Value::Unsigned(*size as u64)),
+        _ => None,
     }
+}
+
+fn fold_node(arena: &mut AstArena, id: AstId) {
+    if let AstKind::Ternary {
+        left,
+        middle,
+        right,
+    } = arena[id].kind
+    {
+        if let Some(cond) = Value::of(arena, left) {
+            let taken = if cond.is_non_zero() { middle } else { right };
+            arena[id] = arena[taken].clone();
+        }
+    } else if let Some(value) = fold_value(arena, id)
+        && let Some(kind) = value.convert_to(&arena[id].ty)
+    {
+        arena[id].kind = kind;
+    }
+}
+
+fn fold_tree(arena: &mut AstArena, id: AstId) {
+    let mut index = 0;
+    while let Some(child) = arena.child(id, index) {
+        fold_tree(arena, child);
+        index += 1;
+    }
+
+    fold_node(arena, id);
+}
+
+// Replaces an expression with its value while its file is still being parsed.
+// It's left as an expression if it isn't constant.
+pub fn eval_while_parsing(
+    arena: &mut AstArena,
+    symtab: &SymTab,
+    id: AstId,
+) -> Result<(), Error> {
+    if Value::of(arena, id).is_some() {
+        return Ok(());
+    }
+
+    let mut annotator = TypeAnnotator::while_parsing();
+    let annotated = annotator.annotate(arena, symtab, id);
+
+    if annotated.is_ok() {
+        fold_tree(arena, id);
+    }
+    let folded = arena[id].clone();
+    annotator.undo(arena);
+    annotated?;
+
+    arena[id] = folded;
+    Ok(())
 }
 
 pub fn is_callable(arena: &AstArena, symtab: &SymTab, id: AstId) -> bool {
@@ -855,8 +531,7 @@ impl Folder {
         stage: &mut AstStage<'_>,
         id: AstId,
     ) -> Result<(), Error> {
-        let folded = fold_node(&mut stage.arena, id);
-        stage.arena[id] = stage.arena[folded].clone();
+        fold_node(&mut stage.arena, id);
         Ok(())
     }
 }

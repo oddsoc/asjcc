@@ -33,7 +33,13 @@ impl Tree for AstStage<'_> {
     }
 
     fn child(&self, id: AstId, index: usize) -> Option<AstId> {
-        match &self.arena[id].kind {
+        self.arena.child(id, index)
+    }
+}
+
+impl AstArena<'_> {
+    pub fn child(&self, id: AstId, index: usize) -> Option<AstId> {
+        match &self[id].kind {
             AstKind::Initialiser { value, .. } => {
                 if index == 0 {
                     *value

@@ -21,7 +21,7 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::collections::HashSet;
 use std::fmt;
 use std::rc::Rc;
@@ -91,6 +91,7 @@ pub struct StructType {
     pub is_union: bool,
     pub member_nodes: OnceCell<Vec<AstId>>,
     layout: OnceCell<StructLayout>,
+    is_complete: Cell<bool>,
 }
 
 impl StructType {
@@ -100,11 +101,12 @@ impl StructType {
             is_union,
             member_nodes: OnceCell::new(),
             layout: OnceCell::new(),
+            is_complete: Cell::new(false),
         }
     }
 
     pub fn is_complete(&self) -> bool {
-        self.layout.get().is_some()
+        self.is_complete.get()
     }
 
     fn complete(&self, fields: Vec<(String, TypeRef)>) -> bool {
@@ -131,7 +133,10 @@ impl StructType {
             size: size.next_multiple_of(alignment),
         };
 
-        self.layout.set(layout).is_ok()
+        // This may have been done already, while parsing.
+        let _ = self.layout.set(layout);
+
+        !self.is_complete.replace(true)
     }
 
     pub fn members(&self) -> &[Member] {
@@ -567,6 +572,12 @@ fn cast_to(arena: &mut AstArena, expr: AstId, ty: &TypeRef) -> AstId {
 pub struct TypeAnnotator {
     decls: HashSet<String>,
     current_fn: Option<SymId>,
+    // Whether this is for a constant expression in a file which is still being
+    // parsed. Everything it does then has to be undone, as it's too early.
+    is_parsing: bool,
+    annotated: Vec<AstId>,
+    completed: Vec<StructRef>,
+    completing: Vec<StructRef>,
 }
 
 impl TypeAnnotator {
@@ -574,6 +585,26 @@ impl TypeAnnotator {
         TypeAnnotator {
             decls: HashSet::new(),
             current_fn: None,
+            is_parsing: false,
+            annotated: Vec::new(),
+            completed: Vec::new(),
+            completing: Vec::new(),
+        }
+    }
+
+    pub fn while_parsing() -> TypeAnnotator {
+        TypeAnnotator {
+            is_parsing: true,
+            ..Self::new()
+        }
+    }
+
+    pub fn undo(self, arena: &mut AstArena) {
+        for id in self.annotated {
+            arena[id].ty = undefined_type();
+        }
+        for def in self.completed {
+            def.is_complete.set(false);
         }
     }
 
@@ -605,7 +636,7 @@ impl TypeAnnotator {
         Ok(())
     }
 
-    fn annotate(
+    pub fn annotate(
         &mut self,
         arena: &mut AstArena,
         symtab: &SymTab,
@@ -687,7 +718,9 @@ impl TypeAnnotator {
                     self.decls.insert(arena.token_str(name).to_string());
                 }
 
-                if let Some(body) = block {
+                if let Some(body) = block
+                    && !self.is_parsing
+                {
                     self.current_fn = *sym;
                     self.annotate(arena, symtab, *body)?;
 
@@ -731,7 +764,9 @@ impl TypeAnnotator {
 
                 self.decls.insert(arena.token_str(name).to_string());
 
-                if let Some(init) = init {
+                if let Some(init) = init
+                    && !self.is_parsing
+                {
                     let (_new_init, _init_ty) =
                         self.annotate(arena, symtab, *init)?;
                 }
@@ -979,6 +1014,16 @@ impl TypeAnnotator {
                         TypeChecking(TypeCheckingError::TagKindMismatch),
                     ));
                 }
+
+                // While parsing, the definition itself might not have been
+                // annotated yet, or might be reached more than once.
+                let members = if !self.is_parsing {
+                    members.as_ref()
+                } else if def.is_complete() || self.completing.contains(def) {
+                    None
+                } else {
+                    def.member_nodes.get()
+                };
 
                 if let Some(members) = members {
                     self.complete_struct(arena, symtab, id, def, members)?;
@@ -1800,6 +1845,10 @@ impl TypeAnnotator {
 
         arena[id].ty = node_ty.clone();
 
+        if self.is_parsing {
+            self.annotated.push(id);
+        }
+
         Ok((id, node_ty))
     }
 
@@ -1812,6 +1861,10 @@ impl TypeAnnotator {
         members: &[AstId],
     ) -> Result<(), Error> {
         let mut fields: Vec<(String, TypeRef)> = Vec::new();
+
+        if self.is_parsing {
+            self.completing.push(def.clone());
+        }
 
         for &member in members {
             let AstKind::Variable {
@@ -1837,6 +1890,9 @@ impl TypeAnnotator {
         }
 
         if def.complete(fields) {
+            if self.is_parsing {
+                self.completed.push(def.clone());
+            }
             Ok(())
         } else {
             Err(arena.node_error(
