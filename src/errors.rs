@@ -137,6 +137,7 @@ pub enum ParsingError {
     UndefinedEnum(String),
     EnumRedefinition(String),
     InvalidMemberDeclarator,
+    InvalidBitFieldWidth,
     InvalidTypeQualifier,
     UnknownStorageClassSpecifier,
     LoopInitialDeclarationIsInvalid,
@@ -179,6 +180,10 @@ pub enum TypeCheckingError {
     TooManyArguments,
     TooFewArguments,
     ExpectedVaList,
+    BitFieldTooWide,
+    InvalidBitFieldType,
+    AddressOfBitField,
+    SizeOfBitField,
     InvalidVaArgType,
     NotVariadic,
     FunctionArray,
@@ -342,6 +347,9 @@ impl ParsingError {
             ParsingError::EmptyMemberList => {
                 "a struct or union must have at least one member".to_string()
             }
+            ParsingError::InvalidBitFieldWidth => {
+                "invalid width for a bit-field".to_string()
+            }
             ParsingError::InvalidMemberDeclarator => {
                 "expected a struct or union member name".to_string()
             }
@@ -475,6 +483,18 @@ impl TypeCheckingError {
             }
             TypeCheckingError::TooManyArguments => {
                 "too many arguments".to_string()
+            }
+            TypeCheckingError::BitFieldTooWide => {
+                "bit-field is wider than its type".to_string()
+            }
+            TypeCheckingError::InvalidBitFieldType => {
+                "bit-field doesn't have an integer type".to_string()
+            }
+            TypeCheckingError::AddressOfBitField => {
+                "cannot take the address of a bit-field".to_string()
+            }
+            TypeCheckingError::SizeOfBitField => {
+                "cannot take the size of a bit-field".to_string()
             }
             TypeCheckingError::ExpectedVaList => {
                 "expected a va_list".to_string()

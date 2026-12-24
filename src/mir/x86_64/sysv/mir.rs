@@ -1842,6 +1842,9 @@ fn classify_fields(ty: &TypeRef, off: usize, classes: &mut [Class]) {
             for member in def.members() {
                 classify_fields(&member.ty, off + member.offset, classes);
             }
+            for bits in def.unnamed_bit_fields() {
+                classes[(off + bits.start / 8) / 8] = Class::Integer;
+            }
         }
         TypeKind::Array(len) => {
             let elem_ty = as_base_type(ty);

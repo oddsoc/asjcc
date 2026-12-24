@@ -120,7 +120,8 @@ impl Tree for AirStage {
                 | Operand::Sym(..) => None,
                 Operand::PlainOperand(id)
                 | Operand::DereferencedPtr(id)
-                | Operand::SubObject { base: id, .. } => {
+                | Operand::SubObject { base: id, .. }
+                | Operand::BitField { object: id, .. } => {
                     if index == 0 {
                         Some(*id)
                     } else {
@@ -232,6 +233,9 @@ pub trait AirVisitor {
             }
             Tac::Operand(Operand::DereferencedPtr(_)) => {
                 self.visit_dereferenced_ptr(stage, id)
+            }
+            Tac::Operand(Operand::BitField { .. }) => {
+                self.visit_bit_field(stage, id)
             }
             Tac::Operand(Operand::SubObject { .. }) => {
                 self.visit_sub_object(stage, id)
@@ -560,6 +564,14 @@ pub trait AirVisitor {
     }
 
     fn visit_va_arg(
+        &mut self,
+        _s: &mut AirStage,
+        _id: TacId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn visit_bit_field(
         &mut self,
         _s: &mut AirStage,
         _id: TacId,

@@ -667,6 +667,24 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         matches!(&self.arena[type_spec].kind, AstKind::Struct { .. })
     }
 
+    // The members which can be initialised.
+    fn named_members<'a>(
+        &'a self,
+        def: &'a StructRef,
+    ) -> impl Iterator<Item = AstId> + 'a {
+        def.member_nodes
+            .get()
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|member| {
+                !matches!(
+                    &self.arena[*member].kind,
+                    AstKind::BitField { name: None, .. }
+                )
+            })
+    }
+
     // The most elements which can initialise an aggregate, or nothing if it's
     // an array whose length comes from the initialiser.
     fn max_initialisers(
@@ -678,7 +696,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 .map(|expr| Self::array_dimension(&self.arena, expr))
                 .transpose(),
             AstKind::Struct { def, .. } => {
-                let len = def.member_nodes.get().map_or(0, |m| m.len());
+                let len = self.named_members(def).count();
                 Ok(Some(if def.is_union { len.min(1) } else { len }))
             }
             _ => unreachable!(),
@@ -689,9 +707,10 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         match &self.arena[type_spec].kind {
             AstKind::Array { type_spec, .. } => *type_spec,
             AstKind::Struct { def, .. } => {
-                let member = def.member_nodes.get().unwrap()[idx];
+                let member = self.named_members(def).nth(idx).unwrap();
                 match &self.arena[member].kind {
-                    AstKind::Variable { type_spec, .. } => *type_spec,
+                    AstKind::Variable { type_spec, .. }
+                    | AstKind::BitField { type_spec, .. } => *type_spec,
                     _ => unreachable!(),
                 }
             }
@@ -1442,7 +1461,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             let name = token.as_str(self.buf);
 
             if accept!(self, Tag::Assign) {
-                value = self.enumerator_value(&token)?;
+                value = self.constant(&token)?;
             }
 
             let Ok(int_value) = i32::try_from(value) else {
@@ -1477,7 +1496,9 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         Ok(has_negative)
     }
 
-    fn enumerator_value(&mut self, name: &Token) -> Result<i64, Error> {
+    // The value of an integer constant expression. Errors are reported at the
+    // given token.
+    fn constant(&mut self, token: &Token) -> Result<i64, Error> {
         let expr = self.assignment_expr()?;
         eval_while_parsing(&mut self.arena, self.symtab, expr)?;
 
@@ -1492,7 +1513,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         }
 
         Err(error_at(
-            name.loc,
+            token.loc,
             Semantic(SemanticError::NotAConstExpression),
         ))
     }
@@ -1517,7 +1538,17 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             }
 
             loop {
-                members.push(self.member_declarator(type_spec)?);
+                let member = if peek!(self, Tag::Colon) {
+                    None
+                } else {
+                    Some(self.member_declarator(type_spec)?)
+                };
+
+                members.push(if accept!(self, Tag::Colon) {
+                    self.bit_field(type_spec, member)?
+                } else {
+                    member.unwrap()
+                });
 
                 if !accept!(self, Tag::Comma) {
                     break;
@@ -1551,6 +1582,43 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         } else {
             Err(self.error_at_next(ParsingError::InvalidMemberDeclarator))
         }
+    }
+
+    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
+    fn bit_field(
+        &mut self,
+        mut type_spec: AstId,
+        member: Option<AstId>,
+    ) -> Result<AstId, Error> {
+        let token = self.state.tokens[0].unwrap();
+        let mut name = None;
+
+        if let Some(member) = member
+            && let AstKind::Variable {
+                name: member_name,
+                type_spec: member_type_spec,
+                ..
+            } = &self.arena[member].kind
+        {
+            name = Some(*member_name);
+            type_spec = *member_type_spec;
+        }
+
+        // Only an unnamed one can have no width.
+        let min_width = name.is_some() as i64;
+        let width = self.constant(&token)?;
+        if width < min_width {
+            return Err(error_at(
+                token.loc,
+                Parsing(ParsingError::InvalidBitFieldWidth),
+            ));
+        }
+
+        Ok(self.alloc(AstKind::BitField {
+            name,
+            type_spec,
+            width: width as usize,
+        }))
     }
 
     // The parameters, and whether they're followed by an ellipsis.

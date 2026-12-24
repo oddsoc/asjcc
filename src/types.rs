@@ -81,15 +81,38 @@ pub enum TypeKind {
     Struct(StructRef),
 }
 
+// Where a bit-field is, in bits from the start of its struct.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BitField {
+    pub start: usize,
+    pub width: usize,
+}
+
+impl BitField {
+    // The bit after the last one.
+    pub fn end(&self) -> usize {
+        self.start + self.width
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Member {
     pub name: String,
     pub ty: TypeRef,
     pub offset: usize,
+    pub bits: Option<BitField>,
+}
+
+// A member as it was declared. Only a bit-field has a width, or can be unnamed.
+struct Field {
+    name: Option<String>,
+    ty: TypeRef,
+    width: Option<usize>,
 }
 
 struct StructLayout {
     members: Vec<Member>,
+    unnamed: Vec<BitField>,
     alignment: usize,
     size: usize,
 }
@@ -120,28 +143,50 @@ impl StructType {
         self.is_complete.get()
     }
 
-    fn complete(&self, fields: Vec<(String, TypeRef)>) -> bool {
+    fn complete(&self, fields: Vec<Field>) -> bool {
         let mut members = Vec::new();
+        let mut unnamed = Vec::new();
         let mut alignment = 1;
-        let mut size = 0;
+        // How many bits have been used so far.
+        let mut end = 0;
 
-        for (name, ty) in fields {
+        for Field { name, ty, width } in fields {
             let member_align = alignment_of(&ty);
-            let offset = if self.is_union {
-                0
-            } else {
-                usize::next_multiple_of(size, member_align)
-            };
+            let unit = size_of(&ty) * 8;
 
-            alignment = alignment.max(member_align);
-            size = size.max(offset + size_of(&ty));
-            members.push(Member { name, ty, offset });
+            let start = match width {
+                _ if self.is_union => 0,
+                // A bit-field follows on from the member before it, unless it
+                // would cross a boundary of its type.
+                Some(width)
+                    if width > 0 && end / unit == (end + width - 1) / unit =>
+                {
+                    end
+                }
+                _ => usize::next_multiple_of(end, member_align * 8),
+            };
+            end = end.max(start + width.unwrap_or(unit));
+
+            let bits = width.map(|width| BitField { start, width });
+
+            if let Some(name) = name {
+                alignment = alignment.max(member_align);
+                members.push(Member {
+                    name,
+                    ty,
+                    offset: start / 8,
+                    bits,
+                });
+            } else {
+                unnamed.extend(bits.filter(|bits| bits.width > 0));
+            }
         }
 
         let layout = StructLayout {
             members,
+            unnamed,
             alignment,
-            size: size.next_multiple_of(alignment),
+            size: end.div_ceil(8).next_multiple_of(alignment),
         };
 
         // This may have been done already, while parsing.
@@ -152,6 +197,11 @@ impl StructType {
 
     pub fn members(&self) -> &[Member] {
         self.layout.get().map_or(&[], |layout| &layout.members)
+    }
+
+    // The unnamed bit-fields, other than those without a width.
+    pub fn unnamed_bit_fields(&self) -> &[BitField] {
+        self.layout.get().map_or(&[], |layout| &layout.unnamed)
     }
 
     pub fn member(&self, name: &str) -> Option<&Member> {
@@ -251,6 +301,17 @@ pub fn long_type(is_signed: bool) -> TypeRef {
         size: abi().long_size(),
         flags,
     })
+}
+
+// The unsigned integer type which has a size.
+pub fn unsigned_type(size: usize) -> TypeRef {
+    match size {
+        1 => unsigned_char_type(),
+        2 => short_type(false),
+        4 => int_type(false),
+        8 => long_type(false),
+        _ => unreachable!(),
+    }
 }
 
 pub fn long_long_type(is_signed: bool) -> TypeRef {
@@ -360,7 +421,16 @@ pub fn struct_type(def: &StructRef) -> TypeRef {
 // A complete struct type, which wasn't declared by the program.
 pub fn struct_type_with(tag: &str, members: Vec<(String, TypeRef)>) -> TypeRef {
     let def = StructType::new(Some(tag.to_string()), false);
-    def.complete(members);
+    def.complete(
+        members
+            .into_iter()
+            .map(|(name, ty)| Field {
+                name: Some(name),
+                ty,
+                width: None,
+            })
+            .collect(),
+    );
     struct_type(&Rc::new(def))
 }
 
@@ -658,7 +728,8 @@ fn promote_argument(arena: &mut AstArena, id: AstId) -> Result<AstId, Error> {
     } else if is_float_type(&ty) {
         Ok(cast_to(arena, id, &double_type()))
     } else {
-        Ok(cast_to(arena, id, &promoted_type(&ty)))
+        let ty = promoted_type(arena, id);
+        Ok(cast_to(arena, id, &ty))
     }
 }
 
@@ -781,17 +852,48 @@ fn expect_modifiable(
     }
 }
 
-fn promoted_type(ty: &TypeRef) -> TypeRef {
-    if is_smaller_than_int(ty) {
-        int_type(true)
-    } else {
-        ty.clone()
+// The width of an expression which has the value of a bit-field.
+fn bit_field_width(arena: &AstArena, id: AstId) -> Option<usize> {
+    match &arena[id].kind {
+        AstKind::Member { expr, name } => {
+            let TypeKind::Struct(def) = &arena[*expr].ty.kind else {
+                return None;
+            };
+            let member = def.member(arena.token_str(name))?;
+            member.bits.map(|bits| bits.width)
+        }
+        AstKind::Assign { left: expr, .. }
+        | AstKind::CompoundAssign { left: expr, .. }
+        | AstKind::Comma { right: expr, .. }
+        | AstKind::PreIncr { expr }
+        | AstKind::PreDecr { expr }
+        | AstKind::PostIncr { expr }
+        | AstKind::PostDecr { expr } => bit_field_width(arena, *expr),
+        _ => None,
     }
 }
 
-fn get_common_type(ty0: &TypeRef, ty1: &TypeRef) -> TypeRef {
-    let ty0 = &promoted_type(ty0);
-    let ty1 = &promoted_type(ty1);
+fn is_bit_field(arena: &AstArena, id: AstId) -> bool {
+    matches!(&arena[id].kind, AstKind::Member { .. })
+        && bit_field_width(arena, id).is_some()
+}
+
+// The type an expression is converted to before being used in arithmetic.
+fn promoted_type(arena: &AstArena, id: AstId) -> TypeRef {
+    let ty = unqualified_type(&type_of(arena, id));
+    let int_bits = abi().int_size() * 8;
+
+    match bit_field_width(arena, id) {
+        Some(width) if width < int_bits => int_type(true),
+        Some(width) if width == int_bits => int_type(is_signed(&ty)),
+        _ if is_smaller_than_int(&ty) => int_type(true),
+        _ => ty,
+    }
+}
+
+fn get_common_type(arena: &AstArena, id0: AstId, id1: AstId) -> TypeRef {
+    let ty0 = &promoted_type(arena, id0);
+    let ty1 = &promoted_type(arena, id1);
 
     if *ty0 == *ty1 {
         return ty0.clone();
@@ -1282,7 +1384,7 @@ impl TypeAnnotator {
                     ));
                 }
 
-                let cond_ty = promoted_type(&cond_ty);
+                let cond_ty = promoted_type(arena, new_cond);
                 let new_cond = cast_to(arena, new_cond, &cond_ty);
                 arena[*cond] = arena[new_cond].clone();
 
@@ -1516,7 +1618,7 @@ impl TypeAnnotator {
                 expect_arithmetic_pointer(arena, id, &rhs_ty)?;
 
                 if is_arithmetic_type(&lhs_ty) && is_arithmetic_type(&rhs_ty) {
-                    let common_ty = get_common_type(&lhs_ty, &rhs_ty);
+                    let common_ty = get_common_type(arena, lhs, rhs);
 
                     let lhs = cast_to(arena, lhs, &common_ty);
                     arena[*left] = arena[lhs].clone();
@@ -1566,7 +1668,7 @@ impl TypeAnnotator {
                 expect_arithmetic_pointer(arena, id, &rhs_ty)?;
 
                 if is_arithmetic_type(&lhs_ty) && is_arithmetic_type(&rhs_ty) {
-                    let common_ty = get_common_type(&lhs_ty, &rhs_ty);
+                    let common_ty = get_common_type(arena, lhs, rhs);
 
                     let lhs = cast_to(arena, lhs, &common_ty);
                     arena[*left] = arena[lhs].clone();
@@ -1620,7 +1722,7 @@ impl TypeAnnotator {
                     ));
                 }
 
-                let common_ty = get_common_type(&lhs_ty, &rhs_ty);
+                let common_ty = get_common_type(arena, lhs, rhs);
 
                 let lhs = cast_to(arena, lhs, &common_ty);
                 arena[*left] = arena[lhs].clone();
@@ -1653,7 +1755,7 @@ impl TypeAnnotator {
                     ));
                 }
 
-                let common_ty = get_common_type(&lhs_ty, &rhs_ty);
+                let common_ty = get_common_type(arena, lhs, rhs);
 
                 let lhs = cast_to(arena, lhs, &common_ty);
                 arena[*left] = arena[lhs].clone();
@@ -1684,10 +1786,11 @@ impl TypeAnnotator {
                     ));
                 }
 
-                let lhs_ty = promoted_type(&lhs_ty);
+                let lhs_ty = promoted_type(arena, lhs);
                 let lhs = cast_to(arena, lhs, &lhs_ty);
                 arena[*left] = arena[lhs].clone();
-                let rhs = cast_to(arena, rhs, &promoted_type(&rhs_ty));
+                let rhs_ty = promoted_type(arena, rhs);
+                let rhs = cast_to(arena, rhs, &rhs_ty);
                 arena[*right] = arena[rhs].clone();
 
                 node_ty = lhs_ty;
@@ -1752,7 +1855,7 @@ impl TypeAnnotator {
                         get_common_pointer_type(arena, lhs, rhs)?
                     }
                 } else {
-                    get_common_type(&lhs_ty, &rhs_ty)
+                    get_common_type(arena, lhs, rhs)
                 };
 
                 let lhs = cast_to(arena, lhs, &common_ty);
@@ -1811,7 +1914,7 @@ impl TypeAnnotator {
                 } else if is_pointer_type(&mhs_ty) || is_pointer_type(&rhs_ty) {
                     get_common_pointer_type(arena, mhs, rhs)?
                 } else {
-                    get_common_type(&mhs_ty, &rhs_ty)
+                    get_common_type(arena, mhs, rhs)
                 };
 
                 let mhs = cast_to(arena, mhs, &common_ty);
@@ -1857,7 +1960,7 @@ impl TypeAnnotator {
                     ));
                 }
 
-                let inner_ty = promoted_type(&inner_ty);
+                let inner_ty = promoted_type(arena, new_inner);
                 let new_inner = cast_to(arena, new_inner, &inner_ty);
                 arena[*inner] = arena[new_inner].clone();
 
@@ -1874,6 +1977,13 @@ impl TypeAnnotator {
                     return Err(arena.node_error(
                         id,
                         TypeChecking(TypeCheckingError::DereferencingRvalue),
+                    ));
+                }
+
+                if is_bit_field(arena, *inner) {
+                    return Err(arena.node_error(
+                        id,
+                        TypeChecking(TypeCheckingError::AddressOfBitField),
                     ));
                 }
 
@@ -1918,7 +2028,7 @@ impl TypeAnnotator {
                     ));
                 }
 
-                let inner_ty = promoted_type(&inner_ty);
+                let inner_ty = promoted_type(arena, new_inner);
                 let new_inner = cast_to(arena, new_inner, &inner_ty);
                 arena[*inner] = arena[new_inner].clone();
 
@@ -2031,6 +2141,13 @@ impl TypeAnnotator {
 
             AstKind::SizeOf { operand, .. } => {
                 let (_, ty) = self.annotate(arena, symtab, *operand)?;
+
+                if is_bit_field(arena, *operand) {
+                    return Err(arena.node_error(
+                        id,
+                        TypeChecking(TypeCheckingError::SizeOfBitField),
+                    ));
+                }
 
                 if !is_complete_type(&ty) {
                     return Err(arena.node_error(
@@ -2251,29 +2368,42 @@ impl TypeAnnotator {
         def: &StructRef,
         members: &[AstId],
     ) -> Result<(), Error> {
-        let mut fields: Vec<(String, TypeRef)> = Vec::new();
+        let mut fields: Vec<Field> = Vec::new();
 
         if self.is_parsing {
             self.completing.push(def.clone());
         }
 
         for &member in members {
-            let AstKind::Variable {
-                name, type_spec, ..
-            } = &arena[member].kind
-            else {
-                unreachable!()
+            let (name, type_spec, width) = match &arena[member].kind {
+                AstKind::Variable {
+                    name, type_spec, ..
+                } => (Some(*name), *type_spec, None),
+                AstKind::BitField {
+                    name,
+                    type_spec,
+                    width,
+                } => (*name, *type_spec, Some(*width)),
+                _ => unreachable!(),
             };
 
-            let name = arena.token_str(name).to_string();
-            let (_, ty) = self.annotate(arena, symtab, *type_spec)?;
+            let name = name.map(|name| arena.token_str(&name).to_string());
+            let (_, ty) = self.annotate(arena, symtab, type_spec)?;
 
-            let error = if !is_complete_type(&ty) {
-                TypeCheckingError::IncompleteMember(name)
-            } else if fields.iter().any(|(other, _)| *other == name) {
-                TypeCheckingError::DuplicateMember(name)
+            let error = if width.is_some() && !is_int_type(&ty) {
+                TypeCheckingError::InvalidBitFieldType
+            } else if width.is_some_and(|width| width > size_of(&ty) * 8) {
+                TypeCheckingError::BitFieldTooWide
+            } else if !is_complete_type(&ty) {
+                TypeCheckingError::IncompleteMember(name.unwrap())
+            } else if let Some(name) = &name
+                && fields.iter().any(|field| {
+                    field.name.as_ref().is_some_and(|other| other == name)
+                })
+            {
+                TypeCheckingError::DuplicateMember(name.clone())
             } else {
-                fields.push((name, ty));
+                fields.push(Field { name, ty, width });
                 continue;
             };
 

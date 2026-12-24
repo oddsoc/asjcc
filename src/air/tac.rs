@@ -361,6 +361,8 @@ pub enum Operand {
     PlainOperand(TacId),
     DereferencedPtr(TacId),
     SubObject { base: TacId, off: usize },
+    // A bit-field of the struct or union which another operand refers to.
+    BitField { object: TacId, bits: BitField },
     Sym(TypeRef, String),
 }
 
@@ -572,6 +574,12 @@ impl TacGenerator {
 
     // Stores a value in an object, returning an operand for the value stored.
     fn store_to(&mut self, loc: TacId, ty: &TypeRef, src: TacId) -> TacId {
+        if let Tac::Operand(Operand::BitField { object, bits }) =
+            &self.arena[loc.0]
+        {
+            return self.store_bits(*object, *bits, ty, src);
+        }
+
         let ty = ty.clone();
         let is_volatile = is_volatile(&ty);
 
@@ -605,6 +613,161 @@ impl TacGenerator {
         self.emit(store);
 
         self.alloc(Tac::Operand(Operand::PlainOperand(src)))
+    }
+
+    fn integer(&mut self, ty: &TypeRef, value: u64) -> TacId {
+        self.alloc(Tac::Operand(Operand::Integer {
+            ty: ty.clone(),
+            value,
+        }))
+    }
+
+    fn shift_left_by(
+        &mut self,
+        ty: &TypeRef,
+        val: TacId,
+        count: usize,
+    ) -> TacId {
+        if count == 0 {
+            return val;
+        }
+        let count = self.integer(&int_type(true), count as u64);
+        let dst = self.tmp_var(ty.clone());
+        self.emit_shl(val, count, dst);
+        dst
+    }
+
+    fn shift_right_by(
+        &mut self,
+        ty: &TypeRef,
+        val: TacId,
+        count: usize,
+    ) -> TacId {
+        if count == 0 {
+            return val;
+        }
+        let count = self.integer(&int_type(true), count as u64);
+        let dst = self.tmp_var(ty.clone());
+        self.emit_shr(ty, val, count, dst);
+        dst
+    }
+
+    fn mask(&mut self, ty: &TypeRef, val: TacId, mask: u64) -> TacId {
+        let mask = self.integer(ty, mask);
+        let dst = self.tmp_var(ty.clone());
+        self.emit_and(ty, val, mask, dst);
+        dst
+    }
+
+    // Gets some of the bits of an unsigned value, as the value of a bit-field.
+    fn extract_bits(
+        &mut self,
+        val: TacId,
+        val_ty: &TypeRef,
+        bits: BitField,
+        ty: &TypeRef,
+    ) -> TacId {
+        let nr_bits = size_of(val_ty) * 8;
+        let high = self.shift_left_by(val_ty, val, nr_bits - bits.end());
+
+        // This copies the sign into the bits above it, if there is one.
+        let shift_ty = if is_signed(ty) && nr_bits == 64 {
+            long_type(true)
+        } else if is_signed(ty) {
+            int_type(true)
+        } else {
+            val_ty.clone()
+        };
+        let high = self.cast(val_ty, &shift_ty, &high);
+        let low = self.shift_right_by(&shift_ty, high, nr_bits - bits.width);
+
+        self.cast(&shift_ty, &unqualified_type(ty), &low)
+    }
+
+    fn load_bits(
+        &mut self,
+        object: TacId,
+        bits: BitField,
+        ty: &TypeRef,
+    ) -> TacId {
+        // The smallest type which can be read with all of the bits in it.
+        let size = [1, 2, 4, 8]
+            .into_iter()
+            .find(|size| {
+                bits.start / (size * 8) == (bits.end() - 1) / (size * 8)
+            })
+            .unwrap();
+        let off = bits.start / (size * 8) * size;
+        let unit_ty = unsigned_type(size);
+        let val_ty = unsigned_type(size.max(4));
+
+        let unit = self.offset_operand(object, off);
+        let load_ty = qualified_type(&unit_ty, qualifiers_of(ty));
+        let val = self.convert(unit, &load_ty);
+        let val = self.cast(&unit_ty, &val_ty, &val);
+
+        let bits = BitField {
+            start: bits.start - off * 8,
+            width: bits.width,
+        };
+        self.extract_bits(val, &val_ty, bits, ty)
+    }
+
+    // Only the bytes which the bit-field is in are written to, as the others
+    // can belong to members which something else is using.
+    fn store_bits(
+        &mut self,
+        object: TacId,
+        bits: BitField,
+        ty: &TypeRef,
+        src: TacId,
+    ) -> TacId {
+        let val_ty = unsigned_type(size_of(ty).max(4));
+        let val = self.cast(&unqualified_type(ty), &val_ty, &src);
+        let last = bits.end().div_ceil(8);
+        let mut pos = bits.start / 8;
+
+        while pos < last {
+            let size = [8, 4, 2, 1]
+                .into_iter()
+                .find(|size| pos % size == 0 && pos + size <= last)
+                .unwrap();
+            let unit_ty = unsigned_type(size);
+            let store_ty = qualified_type(&unit_ty, qualifiers_of(ty));
+            let unit = self.offset_operand(object, pos);
+
+            // The part of the bit-field which is in this unit.
+            let unit_start = pos * 8;
+            let start = bits.start.max(unit_start) - unit_start;
+            let end = bits.end().min(unit_start + size * 8) - unit_start;
+
+            let mut part = if bits.start > unit_start {
+                self.shift_left_by(&val_ty, val, bits.start - unit_start)
+            } else {
+                self.shift_right_by(&val_ty, val, unit_start - bits.start)
+            };
+
+            if end - start < size * 8 {
+                let mask = ((1u64 << (end - start)) - 1) << start;
+                let old = self.convert(unit, &store_ty);
+                let old = self.cast(&unit_ty, &val_ty, &old);
+                let old = self.mask(&val_ty, old, !mask);
+                let new = self.mask(&val_ty, part, mask);
+                part = self.tmp_var(val_ty.clone());
+                self.emit_or(&val_ty, old, new, part);
+            }
+
+            let part = self.cast(&val_ty, &unit_ty, &part);
+            self.store_to(unit, &store_ty, part);
+            pos += size;
+        }
+
+        let bits = BitField {
+            start: 0,
+            width: bits.width,
+        };
+        let stored = self.extract_bits(val, &val_ty, bits, ty);
+        self.alloc(Tac::Operand(Operand::PlainOperand(stored)))
     }
 
     fn add_offset(&mut self, ptr: TacId, off: usize) -> TacId {
@@ -693,7 +856,12 @@ impl TacGenerator {
         let val = self.convert(loc, &loc_ty);
 
         let new_val = self.emit_incr_or_decr(ty, val, incr);
-        self.store_to(loc, &loc_ty, new_val);
+        let stored = self.store_to(loc, &loc_ty, new_val);
+
+        // The new value might not have fitted in a bit-field.
+        if let Tac::Operand(Operand::BitField { .. }) = &self.arena[loc.0] {
+            return self.convert(stored, &unqualified_type(&loc_ty));
+        }
 
         new_val
     }
@@ -1929,6 +2097,12 @@ impl TacGenerator {
     }
 
     fn convert(&mut self, operand: TacId, ty: &TypeRef) -> TacId {
+        if let Tac::Operand(Operand::BitField { object, bits }) =
+            &self.arena[operand.0]
+        {
+            return self.load_bits(*object, *bits, ty);
+        }
+
         let plain_val = match &self.arena[operand.0] {
             Tac::Operand(Operand::PlainOperand(value)) => Some(*value),
             _ => None,
@@ -1994,23 +2168,33 @@ impl TacGenerator {
         let TypeKind::Struct(def) = &object_ty.kind else {
             unreachable!()
         };
-        let member_off = def.member(arena.token_str(name)).unwrap().offset;
+        let member = def.member(arena.token_str(name)).unwrap();
+        let object = self.expr(arena, object);
 
-        let loc = self.expr(arena, object);
-        let operand = match &self.arena[loc.0] {
+        match member.bits {
+            Some(bits) => {
+                self.alloc(Tac::Operand(Operand::BitField { object, bits }))
+            }
+            None => self.offset_operand(object, member.offset),
+        }
+    }
+
+    // Refers to what's at an offset into an object.
+    fn offset_operand(&mut self, object: TacId, offset: usize) -> TacId {
+        let operand = match &self.arena[object.0] {
             Tac::Operand(Operand::PlainOperand(obj)) => Operand::SubObject {
                 base: *obj,
-                off: member_off,
+                off: offset,
             },
             Tac::Operand(Operand::SubObject { base, off }) => {
                 Operand::SubObject {
                     base: *base,
-                    off: off + member_off,
+                    off: off + offset,
                 }
             }
             Tac::Operand(Operand::DereferencedPtr(ptr)) => {
                 let ptr = *ptr;
-                Operand::DereferencedPtr(self.add_offset(ptr, member_off))
+                Operand::DereferencedPtr(self.add_offset(ptr, offset))
             }
             _ => unreachable!(),
         };
@@ -2673,16 +2857,19 @@ impl TacGenerator {
         }
     }
 
-    fn init_elem_layout(ty: &TypeRef, idx: usize) -> (TypeRef, usize) {
+    fn init_elem_layout(
+        ty: &TypeRef,
+        idx: usize,
+    ) -> (TypeRef, usize, Option<BitField>) {
         match &ty.kind {
             TypeKind::Struct(def) => {
                 let member = &def.members()[idx];
-                (member.ty.clone(), member.offset)
+                (member.ty.clone(), member.offset, member.bits)
             }
             _ => {
                 let elem_ty = as_base_type(ty);
                 let offset = idx * size_of(&elem_ty);
-                (elem_ty, offset)
+                (elem_ty, offset, None)
             }
         }
     }
@@ -2738,17 +2925,35 @@ impl TacGenerator {
 
         if let AstKind::CompoundInitialiser(ci) = &arena[init].kind {
             let mut pos = 0;
+            let has_bit_fields = matches!(&ty.kind, TypeKind::Struct(def)
+                if def.members().iter().any(|m| m.bits.is_some()));
+
+            // The first bit-field to be stored keeps the bits around it.
+            if has_bit_fields {
+                self.copy_string(&[], dst, offset, size);
+            }
 
             for (idx, &elem) in ci.initialisers.iter().enumerate() {
-                let (elem_ty, elem_off) = Self::init_elem_layout(&ty, idx);
-                self.initialise(arena, elem, dst, offset + elem_off);
-                pos = elem_off + size_of(&elem_ty);
+                let (elem_ty, elem_off, bits) =
+                    Self::init_elem_layout(&ty, idx);
+
+                if let Some(bits) = bits {
+                    let src = self.expr_and_convert(arena, elem);
+                    let object = self.alloc(Tac::Operand(Operand::SubObject {
+                        base: dst,
+                        off: offset,
+                    }));
+                    self.store_bits(object, bits, &elem_ty, src);
+                } else {
+                    self.initialise(arena, elem, dst, offset + elem_off);
+                    pos = elem_off + size_of(&elem_ty);
+                }
             }
 
             // Padding is left as it is if every member had an initialiser.
             let is_whole = matches!(&ty.kind, TypeKind::Struct(def)
                 if ci.initialisers.len() == def.members().len());
-            if !is_whole {
+            if !is_whole && !has_bit_fields {
                 self.copy_string(&[], dst, offset + pos, size - pos);
             }
         } else if let Some(bytes) = Self::array_string_init(arena, init) {
@@ -2999,6 +3204,28 @@ impl TacGenerator {
         code
     }
 
+    fn static_bytes(&mut self, bytes: &[u8]) -> Vec<TacId> {
+        let ty = unsigned_char_type();
+        bytes
+            .iter()
+            .map(|byte| {
+                let value = self.integer(&ty, *byte as u64);
+                self.alloc(Tac::Object(Object::StaticInit(ty.clone(), value)))
+            })
+            .collect()
+    }
+
+    fn static_integer(&self, init: TacId) -> u64 {
+        if let Tac::Object(Object::StaticInit(_, value)) = &self.arena[init.0]
+            && let Tac::Operand(Operand::Integer { value, .. }) =
+                &self.arena[value.0]
+        {
+            *value
+        } else {
+            unreachable!()
+        }
+    }
+
     fn static_zeros(&mut self, size: usize) -> Option<TacId> {
         if size == 0 {
             return None;
@@ -3047,21 +3274,35 @@ impl TacGenerator {
             AstKind::CompoundInitialiser(ci) => {
                 let mut list: Vec<TacId> = Vec::new();
                 let mut pos = 0;
+                // The bytes of the bit-fields since the last other member.
+                let mut bytes: Vec<u8> = Vec::new();
 
                 for (idx, &elem) in ci.initialisers.iter().enumerate() {
-                    let (elem_ty, elem_off) = Self::init_elem_layout(ty, idx);
-                    list.extend(self.static_zeros(elem_off - pos));
-
+                    let (elem_ty, elem_off, bits) =
+                        Self::init_elem_layout(ty, idx);
                     let elem_init = self.static_init(arena, &elem_ty, elem);
-                    if let Tac::Object(Object::StaticInitList(items, _)) =
-                        &self.arena[elem_init.0]
-                    {
-                        list.extend(items.iter().copied());
-                    }
+                    let Tac::Object(Object::StaticInitList(items, _)) =
+                        self.arena[elem_init.0].clone()
+                    else {
+                        unreachable!()
+                    };
 
-                    pos = elem_off + size_of(&elem_ty);
+                    if let Some(bits) = bits {
+                        let value = self.static_integer(items[0]);
+                        set_bits(&mut bytes, pos * 8, bits, value);
+                    } else {
+                        pos += bytes.len();
+                        list.extend(self.static_bytes(&bytes));
+                        bytes.clear();
+
+                        list.extend(self.static_zeros(elem_off - pos));
+                        list.extend(items);
+                        pos = elem_off + size_of(&elem_ty);
+                    }
                 }
 
+                pos += bytes.len();
+                list.extend(self.static_bytes(&bytes));
                 list.extend(self.static_zeros(size_of(ty) - pos));
 
                 return self.alloc(Tac::Object(Object::StaticInitList(
@@ -3144,5 +3385,19 @@ impl TacGenerator {
             init_list,
             alignment_of(ty),
         )))
+    }
+}
+
+// Sets a bit-field in some bytes, which start at a number of bits into the
+// struct.
+fn set_bits(bytes: &mut Vec<u8>, first: usize, bits: BitField, value: u64) {
+    let len = (bits.end() - first).div_ceil(8);
+    if bytes.len() < len {
+        bytes.resize(len, 0);
+    }
+
+    for idx in 0..bits.width {
+        let pos = bits.start + idx - first;
+        bytes[pos / 8] |= ((value >> idx & 1) as u8) << (pos % 8);
     }
 }

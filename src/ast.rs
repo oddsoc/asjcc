@@ -105,6 +105,13 @@ pub enum AstKind {
         block: Option<AstId>,
         type_spec: AstId,
     },
+    // A member of a struct or union, which can only be unnamed if it's there
+    // for the layout of the others.
+    BitField {
+        name: Option<Token>,
+        type_spec: AstId,
+        width: usize,
+    },
     Block {
         body: Vec<AstId>,
     },
@@ -407,6 +414,7 @@ impl<'src> AstArena<'src> {
             AstKind::Member { name, .. } => Some(*name),
             AstKind::Variable { name, .. } => Some(*name),
             AstKind::Typedef { name, .. } => Some(*name),
+            AstKind::BitField { name, .. } => *name,
             AstKind::Parameter { name, .. } => Some(*name),
             AstKind::Identifier { name, .. } => Some(*name),
             AstKind::GoTo { label } => Some(*label),
