@@ -2258,6 +2258,10 @@ impl TacGenerator {
         params: &[AstId],
         body: &Option<AstId>,
     ) {
+        if sym.is_some_and(|sym| self.scopes().is_inline_definition(sym)) {
+            return;
+        }
+
         let saved_label_map = std::mem::take(&mut self.label_map);
         let body_start = self.tac_code.len();
 

@@ -127,6 +127,7 @@ pub enum ParsingError {
     ArrayDimensionMustBeConstantIntegerExpression,
     InvalidTypeSpecifier,
     InvalidStorageClass,
+    InvalidInline,
     ExcessElementsInInitialiser,
     EmptyInitialiserList,
     InitialisingIncompleteType,
@@ -307,6 +308,9 @@ impl ParsingError {
             }
             ParsingError::InvalidStorageClass => {
                 "invalid storage class".to_string()
+            }
+            ParsingError::InvalidInline => {
+                "only functions other than main can be inline".to_string()
             }
             ParsingError::ExcessElementsInInitialiser => {
                 "excess elements in initialiser".to_string()

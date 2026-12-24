@@ -52,6 +52,9 @@ run_tests() {
         tests/options.c && target/options \
         || echo "FAILED: tests/options.c ($?)"
 
+    $cc -o target/inline tests/inline.c tests/inline_other.c && target/inline \
+        || echo "FAILED: tests/inline.c ($?)"
+
     # Only the first errors are shown.
     [ "$($cc --parse tests/many_errors.c 2>&1 | grep -c ' error: ')" == 20 ] \
         || echo "FAILED: tests/many_errors.c"

@@ -162,6 +162,8 @@ pub struct Symbol {
     pub linkage: Option<Linkage>,
     pub storage_class: Option<StorageClass>,
     pub definition: Option<Definition>,
+    // Whether this declaration uses inline without extern.
+    pub is_inline: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -593,6 +595,7 @@ impl SymTab {
             linkage: final_linkage,
             storage_class: final_storage_class,
             definition,
+            is_inline: false,
         });
         self.add_sym_entry(name, sym_id);
 
@@ -645,6 +648,7 @@ impl SymTab {
             linkage: None,
             storage_class,
             definition,
+            is_inline: false,
         });
         self.add_sym_entry(&unique_name, sym_id);
 
@@ -653,6 +657,18 @@ impl SymTab {
             .insert(name.to_string(), unique_name);
 
         Ok(sym_id)
+    }
+
+    // Whether a function is only defined for use in this file, so another file
+    // has to provide the definition with external linkage.
+    pub fn is_inline_definition(&self, sym: SymId) -> bool {
+        let sym = &self[sym];
+
+        sym.linkage == Some(Linkage::External)
+            && self.entries[&sym.name]
+                .iter()
+                .filter(|&&decl| !self.has_parent(self[decl].at_scope))
+                .all(|&decl| self[decl].is_inline)
     }
 
     pub fn update_sym(

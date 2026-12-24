@@ -827,6 +827,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         &mut self,
         type_spec: AstId,
         storage_class: Option<StorageClass>,
+        is_inline: bool,
     ) -> Result<AstId, Error> {
         let decl = self.declarator(type_spec, storage_class, true)?;
 
@@ -837,6 +838,22 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 | AstKind::Function { name: Some(_), .. }
         ) {
             return Err(self.error_at_next(ParsingError::MissingName));
+        }
+
+        if is_inline {
+            match &self.arena[decl].kind {
+                AstKind::Function {
+                    name: Some(name),
+                    sym: Some(sym),
+                    ..
+                } if name.as_str(self.buf) != "main" => {
+                    self.symtab[*sym].is_inline =
+                        storage_class != Some(StorageClass::Extern);
+                }
+                _ => {
+                    return Err(self.error_at_next(ParsingError::InvalidInline));
+                }
+            }
         }
 
         let kind = self.arena[decl].kind.clone();
@@ -933,11 +950,13 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         &mut self,
         type_spec: AstId,
         storage_class: Option<StorageClass>,
+        is_inline: bool,
     ) -> Result<Vec<AstId>, Error> {
         let mut decls: Vec<AstId> = Vec::new();
 
         loop {
-            let decl = self.init_declarator(type_spec, storage_class)?;
+            let decl =
+                self.init_declarator(type_spec, storage_class, is_inline)?;
 
             decls.push(decl);
 
@@ -965,10 +984,11 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
     fn declaration(&mut self) -> Result<Vec<AstId>, Error> {
-        let (type_spec, storage_class) = self.declaration_specifiers()?;
+        let (type_spec, storage_class, is_inline) =
+            self.function_specifiers()?;
 
         // Without a name this only declares something if it's a struct or enum.
-        if accept!(self, Tag::Semicolon) {
+        if !is_inline && accept!(self, Tag::Semicolon) {
             return Ok(if self.is_struct(type_spec) {
                 vec![type_spec]
             } else {
@@ -976,7 +996,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             });
         }
 
-        let decls = self.init_declarator_list(type_spec, storage_class)?;
+        let decls =
+            self.init_declarator_list(type_spec, storage_class, is_inline)?;
 
         Ok(decls)
     }
@@ -993,6 +1014,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         self.is_type_spec()
             || self.is_type_qualifier()
             || self.is_storage_class()
+            || peek!(self, Tag::Inline)
             || self.typedef_at(1).is_some()
     }
 
@@ -1148,12 +1170,28 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     fn declaration_specifiers(
         &mut self,
     ) -> Result<(AstId, Option<StorageClass>), Error> {
+        let (type_spec, storage_class, is_inline) =
+            self.function_specifiers()?;
+
+        if is_inline {
+            return Err(self.error_at_next(ParsingError::InvalidInline));
+        }
+
+        Ok((type_spec, storage_class))
+    }
+
+    // Those of a declaration which can be of a function, so can include inline.
+    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
+    fn function_specifiers(
+        &mut self,
+    ) -> Result<(AstId, Option<StorageClass>, bool), Error> {
         let mut type_specs: Vec<String> = vec![];
         let mut storage_classes: Vec<StorageClass> = vec![];
         // A struct, union, enum or typedef, which can't be combined with others.
         let mut complete_spec: Option<AstId> = None;
         let mut is_typedef = false;
         let mut qualifiers = 0;
+        let mut is_inline = false;
 
         loop {
             if self.is_type_spec() {
@@ -1188,6 +1226,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 qualifiers |= self.type_qualifier()?;
             } else if self.is_storage_class() {
                 storage_classes.push(self.storage_class()?);
+            } else if accept!(self, Tag::Inline) {
+                is_inline = true;
             } else {
                 break;
             }
@@ -1207,11 +1247,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             return Err(error(Parsing(ParsingError::InvalidStorageClass)));
         }
 
-        if storage_classes.len() == 1 {
-            Ok((type_spec, Some(storage_classes[0])))
-        } else {
-            Ok((type_spec, None))
-        }
+        Ok((type_spec, storage_classes.first().copied(), is_inline))
     }
 
     fn error_at_next(&self, class: ParsingError) -> Error {
@@ -2228,7 +2264,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 )));
             }
 
-            let decls = self.init_declarator_list(type_spec, storage_class)?;
+            let decls =
+                self.init_declarator_list(type_spec, storage_class, false)?;
 
             let all_variables = decls.iter().all(|&decl| {
                 matches!(self.arena[decl].kind, AstKind::Variable { .. })
