@@ -306,6 +306,10 @@ impl<'a> AsmMir<'a> {
                 f,
                 format_args!("\tjmp\t{}", AsmMir { arena, id: *label }),
             ),
+            Op::JmpIndirect(target, _) => fmt_inst(
+                f,
+                format_args!("\tjmp\t*{}", AsmMir { arena, id: *target }),
+            ),
             Op::Jcc { cond, label } => fmt_inst(
                 f,
                 format_args!("\tj{} \t{}", cond, AsmMir { arena, id: *label }),
@@ -565,6 +569,10 @@ fn fmt_init_value(
                 writeln!(f, "\t.zero {}", size - value.len()).unwrap();
             }
             *size
+        }
+        Mir::Object(Object::InitLabel(label)) => {
+            writeln!(f, "\t.quad {}", AsmMir { arena, id: *label }).unwrap();
+            8
         }
         Mir::Object(Object::InitSym(name, off)) => {
             if *off == 0 {

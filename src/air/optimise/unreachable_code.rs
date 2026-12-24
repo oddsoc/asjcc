@@ -48,13 +48,14 @@ fn remove_unreachable_blocks(tac: &TacArena, body: &mut Vec<TacId>) {
 
 fn remove_useless_jumps(tac: &TacArena, body: &mut Vec<TacId>) {
     let is_useless = |pos: usize| {
-        let Some(target) = cfg::jump_target(tac, body[pos]) else {
-            return false;
+        let targets = cfg::jump_targets(tac, body[pos]);
+        let is_next = |target: &usize| {
+            body[pos + 1..]
+                .iter()
+                .map_while(|id| cfg::label_idx(tac, *id))
+                .any(|label| label == *target)
         };
-        body[pos + 1..]
-            .iter()
-            .map_while(|id| cfg::label_idx(tac, *id))
-            .any(|label| label == target)
+        !targets.is_empty() && targets.iter().all(is_next)
     };
 
     *body = (0..body.len())
@@ -66,7 +67,7 @@ fn remove_useless_jumps(tac: &TacArena, body: &mut Vec<TacId>) {
 fn remove_useless_labels(tac: &TacArena, body: &mut Vec<TacId>) {
     let targets: HashSet<usize> = body
         .iter()
-        .filter_map(|id| cfg::jump_target(tac, *id))
+        .flat_map(|id| cfg::jump_targets(tac, *id))
         .collect();
 
     body.retain(|id| {

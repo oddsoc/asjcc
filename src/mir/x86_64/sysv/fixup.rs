@@ -397,6 +397,10 @@ impl Fixup {
                 }
                 self.body.push(id);
             }
+            Op::JmpIndirect(target, labels) => {
+                let target = self.address(stage, target, Register::R10);
+                self.emit(stage, Op::JmpIndirect(target, labels));
+            }
             Op::Fld(src, size) => self.fpu_move(stage, src, size, Op::Fld),
             Op::Fild(src, size) => self.fpu_move(stage, src, size, Op::Fild),
             Op::Fstp(dst, size) => self.fpu_move(stage, dst, size, Op::Fstp),

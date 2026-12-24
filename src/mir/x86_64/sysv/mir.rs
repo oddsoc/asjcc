@@ -309,6 +309,8 @@ pub enum Op {
     PushBytes(usize),
     PopBytes(usize),
     Jmp(MirId),
+    // Where the address to jump to is kept, and the labels it could be of.
+    JmpIndirect(MirId, Vec<MirId>),
     Jcc { cond: CondCode, label: MirId },
     Setcc { cond: CondCode, dst: MirId },
     Cqo(usize),
@@ -357,6 +359,7 @@ pub enum Object {
         value: Vec<u8>,
     },
     InitSym(String, i64),
+    InitLabel(MirId),
 }
 
 #[derive(Debug, PartialEq, Clone)]
@@ -423,6 +426,17 @@ struct ArgLocs {
     stack: Vec<TacId>,
 }
 
+// The value of a case, and where it is.
+type Case = (u64, MirId);
+
+// A jump table needs this many cases to be worthwhile, and no more than this
+// many entries for each of them.
+const MIN_TABLE_CASES: usize = 5;
+const MAX_ENTRIES_PER_CASE: u64 = 4;
+
+// Any more than this are searched rather than being tried in turn.
+const MAX_CASES_IN_TURN: usize = 4;
+
 type VarMap = HashMap<String, MirId>;
 type LabelMap = HashMap<usize, MirId>;
 
@@ -464,6 +478,7 @@ pub struct MirGenerator {
     pseudos: Vec<Pseudo>,
     // The initialiser of each floating point constant, and its size.
     fp_consts: Vec<(Object, usize)>,
+    jump_tables: Vec<MirId>,
     stack_top: i32,
     tac_arena: TacArena,
     abi: SysvAbi,
@@ -1020,6 +1035,11 @@ impl MirGenerator {
         self.emit_op(Op::Cmp(src, dst, size));
     }
 
+    fn cmp_imm(&mut self, value: u64, operand: MirId) {
+        let value = self.imm(value, self.operand_size(operand));
+        self.cmp(value, operand);
+    }
+
     fn cmp_zero(&mut self, ty: &TypeRef, operand: MirId) {
         if is_long_double_type(ty) {
             self.emit_op(Op::Fld(operand, 16));
@@ -1031,8 +1051,7 @@ impl MirGenerator {
             self.emit_op(Op::XorFp(zero, zero, size));
             self.emit_op(Op::CmpFp(operand, zero, size));
         } else {
-            let zero = self.imm(0, self.operand_size(operand));
-            self.cmp(zero, operand);
+            self.cmp_imm(0, operand);
         }
     }
 
@@ -1101,6 +1120,134 @@ impl MirGenerator {
         };
 
         self.store_cond(cond, v2);
+    }
+
+    fn switch(
+        &mut self,
+        ty: &TypeRef,
+        expr: TacId,
+        cases: &[(u64, TacId)],
+        default: TacId,
+    ) {
+        let value = self.operand(expr);
+        let default = self.operand(default);
+        let mut cases: Vec<Case> = cases
+            .iter()
+            .map(|(value, label)| (*value, self.operand(*label)))
+            .collect();
+
+        if is_signed(ty) {
+            cases.sort_by_key(|(value, _)| *value as i64);
+        } else {
+            cases.sort_by_key(|(value, _)| *value);
+        }
+
+        let groups = group_cases(&cases);
+        self.switch_groups(value, is_signed(ty), &groups, default);
+    }
+
+    fn switch_groups(
+        &mut self,
+        value: MirId,
+        signed: bool,
+        groups: &[&[Case]],
+        default: MirId,
+    ) {
+        if groups.len() > MAX_CASES_IN_TURN {
+            let (low, high) = groups.split_at(groups.len() / 2);
+            let label = self.new_label();
+            self.cmp_imm(high[0][0].0, value);
+            self.emit_op(Op::Jcc {
+                cond: if signed {
+                    CondCode::GreaterOrEq
+                } else {
+                    CondCode::AboveOrEq
+                },
+                label,
+            });
+            self.switch_groups(value, signed, low, default);
+            self.emit(label);
+            self.switch_groups(value, signed, high, default);
+            return;
+        }
+
+        for group in groups {
+            if let [(case, label)] = group {
+                self.cmp_imm(*case, value);
+                self.emit_op(Op::Jcc {
+                    cond: CondCode::Eq,
+                    label: *label,
+                });
+            } else {
+                let next = self.new_label();
+                self.jump_table(value, group, default, next);
+                self.emit(next);
+            }
+        }
+        self.emit_op(Op::Jmp(default));
+    }
+
+    // Jumps to the next label if the value is outside of the table.
+    fn jump_table(
+        &mut self,
+        value: MirId,
+        cases: &[Case],
+        default: MirId,
+        next: MirId,
+    ) {
+        let first = cases[0].0;
+        let last = cases[cases.len() - 1].0.wrapping_sub(first);
+
+        // Those below the first will be too big once it's been subtracted.
+        let size = self.operand_size(value);
+        let offset = self.pseudo(size, false);
+        self.mov(value, offset);
+        if first != 0 {
+            let first = self.imm(first, size);
+            self.emit_op(Op::Sub(first, offset, size));
+        }
+        self.cmp_imm(last, offset);
+        self.emit_op(Op::Jcc {
+            cond: CondCode::Above,
+            label: next,
+        });
+
+        let mut labels = vec![default; last as usize + 1];
+        for (case, label) in cases {
+            labels[case.wrapping_sub(first) as usize] = *label;
+        }
+        let inits: Vec<MirId> = labels
+            .iter()
+            .map(|label| self.alloc(Mir::Object(Object::InitLabel(*label))))
+            .collect();
+
+        let name = format!(".LJ{}", self.jump_tables.len());
+        let table = self.alloc(Mir::Object(Object::Data {
+            name: name.clone(),
+            global: false,
+            read_only: true,
+            total_size: inits.len() * 8,
+            inits,
+            alignment: 8,
+        }));
+        self.jump_tables.push(table);
+
+        let table = self.alloc(Mir::Operand(Operand::Sym(name, 0), 8));
+        let base = self.pseudo(8, false);
+        self.emit_op(Op::Lea(table, base, 8));
+        let index = self.pseudo(8, false);
+        self.mov(offset, index);
+        let target = Operand::Idx {
+            base,
+            index,
+            scale: 8,
+            off: 0,
+        };
+        let target = self.alloc(Mir::Operand(target, 8));
+
+        labels.sort_by_key(|label| label.0);
+        labels.dedup();
+        self.emit_op(Op::JmpIndirect(target, labels));
     }
 
     fn conditional_jump(&mut self, on_zero: bool, expr: TacId, label: TacId) {
@@ -1622,6 +1769,12 @@ impl MirGenerator {
             tac::Op::JumpOnNotZero { expr, label } => {
                 self.conditional_jump(false, *expr, *label)
             }
+            tac::Op::Switch {
+                ty,
+                expr,
+                cases,
+                default,
+            } => self.switch(ty, *expr, cases, *default),
             tac::Op::Call {
                 ty,
                 func,
@@ -2028,6 +2181,7 @@ impl AbstractMirGenerator for MirGenerator {
             pseudos: Vec::new(),
             var_args: None,
             fp_consts: Vec::new(),
+            jump_tables: Vec::new(),
             stack_top: 0,
             tac_arena: TacArena {
                 arena: vec![],
@@ -2054,6 +2208,7 @@ impl AbstractMirGenerator for MirGenerator {
             self.lower_node(tac_id);
         }
         self.emit_fp_consts();
+        self.mir_ids.append(&mut self.jump_tables);
 
         let mut stage = MirStage {
             mir: MirArena {
@@ -2067,6 +2222,32 @@ impl AbstractMirGenerator for MirGenerator {
 
         stage
     }
+}
+
+// Splits sorted cases into those which get a jump table, and single ones.
+fn group_cases(cases: &[Case]) -> Vec<&[Case]> {
+    let mut groups = Vec::new();
+    let mut rest = cases;
+
+    while let Some((first, _)) = rest.first() {
+        let len = rest
+            .iter()
+            .zip(1..)
+            .take_while(|((value, _), count)| {
+                value.wrapping_sub(*first) < count * MAX_ENTRIES_PER_CASE
+            })
+            .count();
+        let (group, others) = rest.split_at(len);
+
+        if len >= MIN_TABLE_CASES {
+            groups.push(group);
+        } else {
+            groups.extend(group.chunks(1));
+        }
+        rest = others;
+    }
+
+    groups
 }
 
 // The class of each eightbyte of a value, or nothing if it goes in memory.

@@ -39,10 +39,14 @@ pub fn label_idx(tac: &TacArena, id: TacId) -> Option<usize> {
     }
 }
 
-pub fn jump_target(tac: &TacArena, id: TacId) -> Option<usize> {
+pub fn jump_targets(tac: &TacArena, id: TacId) -> Vec<usize> {
     match &tac[id] {
-        Tac::Op(op) => op.jump_label().and_then(|id| label_idx(tac, id)),
-        _ => None,
+        Tac::Op(op) => op
+            .jump_labels()
+            .into_iter()
+            .filter_map(|id| label_idx(tac, id))
+            .collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -67,7 +71,7 @@ pub fn build(tac: &TacArena, body: &[TacId]) -> Vec<Block> {
         if let Some(label) = label_idx(tac, *id) {
             labels.insert(label, push(start..pos));
             start = pos;
-        } else if jump_target(tac, *id).is_some()
+        } else if !jump_targets(tac, *id).is_empty()
             || matches!(&tac[*id], Tac::Op(Op::Return(..)))
         {
             push(start..pos + 1);
@@ -78,10 +82,12 @@ pub fn build(tac: &TacArena, body: &[TacId]) -> Vec<Block> {
 
     for idx in 0..blocks.len() {
         let last = body[blocks[idx].ops.end - 1];
-        let falls_through =
-            !matches!(&tac[last], Tac::Op(Op::Jump(_) | Op::Return(..)));
+        let falls_through = !matches!(
+            &tac[last],
+            Tac::Op(Op::Jump(_) | Op::Switch { .. } | Op::Return(..))
+        );
 
-        if let Some(label) = jump_target(tac, last) {
+        for label in jump_targets(tac, last) {
             let target = labels[&label];
             blocks[idx].succs.push(target);
             blocks[target].preds.push(idx);

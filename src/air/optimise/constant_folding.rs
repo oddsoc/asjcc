@@ -35,8 +35,8 @@ enum Const {
 enum Folded {
     No,
     Value(Const),
-    // Whether a conditional jump is always taken.
-    Jump(bool),
+    // Where it always jumps to, or nothing if it never does.
+    Jump(Option<TacId>),
 }
 
 impl Const {
@@ -275,13 +275,28 @@ fn fold_unary(tac: &TacArena, op: &Op, src: TacId) -> Option<Const> {
 
 fn fold(tac: &TacArena, op: &Op) -> Folded {
     let value = match op {
-        Op::JumpOnZero { expr, .. } => {
-            return constant(tac, *expr)
-                .map_or(Folded::No, |c| Folded::Jump(c.is_zero()));
+        Op::JumpOnZero { expr, label } => {
+            return constant(tac, *expr).map_or(Folded::No, |c| {
+                Folded::Jump(c.is_zero().then_some(*label))
+            });
         }
-        Op::JumpOnNotZero { expr, .. } => {
-            return constant(tac, *expr)
-                .map_or(Folded::No, |c| Folded::Jump(!c.is_zero()));
+        Op::JumpOnNotZero { expr, label } => {
+            return constant(tac, *expr).map_or(Folded::No, |c| {
+                Folded::Jump((!c.is_zero()).then_some(*label))
+            });
+        }
+        Op::Switch {
+            ty,
+            expr,
+            cases,
+            default,
+        } => {
+            let Some(Const::Int { bits, size }) = constant(tac, *expr) else {
+                return Folded::No;
+            };
+            let value = extend(bits, size, is_signed(ty));
+            let case = cases.iter().find(|(case, _)| *case == value);
+            return Folded::Jump(Some(case.map_or(*default, |c| c.1)));
         }
         Op::FpToInt { src, .. }
         | Op::FpToUlong { src, .. }
@@ -356,11 +371,11 @@ pub fn run(tac: &mut TacArena, body: &mut Vec<TacId>) -> bool {
 
         let new_op = match fold(tac, op) {
             Folded::No => return true,
-            Folded::Jump(false) => {
+            Folded::Jump(None) => {
                 changed = true;
                 return false;
             }
-            Folded::Jump(true) => Op::Jump(op.jump_label().unwrap()),
+            Folded::Jump(Some(label)) => Op::Jump(label),
             Folded::Value(value) => {
                 let dst = op.target().unwrap();
                 let ty = operand_type(tac, dst);

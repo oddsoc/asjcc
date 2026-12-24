@@ -35,6 +35,7 @@ impl Tree for MirStage {
     fn child(&self, id: MirId, index: usize) -> Option<MirId> {
         match &self.mir[id] {
             Mir::Op(op) => match op {
+                Op::JmpIndirect(target, _) => (index == 0).then_some(*target),
                 Op::Ret(_)
                 | Op::PushBytes(_)
                 | Op::PopBytes(_)
@@ -135,7 +136,8 @@ impl Tree for MirStage {
                 | Object::InitDouble(_)
                 | Object::InitLongDouble(_)
                 | Object::InitString { .. }
-                | Object::InitSym(..) => None,
+                | Object::InitSym(..)
+                | Object::InitLabel(_) => None,
             },
             Mir::Meta(meta) => match meta {
                 Meta::Label(_) => None,
@@ -186,6 +188,7 @@ pub trait MirVisitor {
             Mir::Op(Op::PushBytes(_)) => self.visit_push_bytes(stage, id),
             Mir::Op(Op::PopBytes(_)) => self.visit_pop_bytes(stage, id),
             Mir::Op(Op::Jmp(..)) => self.visit_jmp(stage, id),
+            Mir::Op(Op::JmpIndirect(..)) => self.visit_jmp_indirect(stage, id),
             Mir::Op(Op::Jcc { .. }) => self.visit_jcc(stage, id),
             Mir::Op(Op::Setcc { .. }) => self.visit_setcc(stage, id),
             Mir::Op(Op::Cqo(_)) => self.visit_cqo(stage, id),
@@ -226,6 +229,9 @@ pub trait MirVisitor {
                 self.visit_init_string(stage, id)
             }
             Mir::Object(Object::InitSym(..)) => self.visit_init_sym(stage, id),
+            Mir::Object(Object::InitLabel(_)) => {
+                self.visit_init_label(stage, id)
+            }
             Mir::Meta(Meta::Label(_)) => self.visit_label(stage, id),
         }
     }
@@ -482,6 +488,14 @@ pub trait MirVisitor {
         Ok(())
     }
 
+    fn visit_jmp_indirect(
+        &mut self,
+        _s: &mut MirStage,
+        _id: MirId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
     fn visit_jcc(
         &mut self,
         _s: &mut MirStage,
@@ -611,6 +625,14 @@ pub trait MirVisitor {
     }
 
     fn visit_init_string(
+        &mut self,
+        _s: &mut MirStage,
+        _id: MirId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn visit_init_label(
         &mut self,
         _s: &mut MirStage,
         _id: MirId,

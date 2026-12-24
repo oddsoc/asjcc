@@ -263,6 +263,7 @@ impl<'a> Function<'a> {
                     })
                     .collect();
             }
+            Op::JmpIndirect(target, _) => self.read(*target, &mut info),
             Op::Ret(results) => info.reads = regs(results),
             Op::PushBytes(_)
             | Op::PopBytes(_)
@@ -283,7 +284,12 @@ impl<'a> Function<'a> {
             let is_label = matches!(&mir[*id], Mir::Meta(Meta::Label(_)));
             let is_end = matches!(
                 &mir[*id],
-                Mir::Op(Op::Jmp(_) | Op::Jcc { .. } | Op::Ret(_))
+                Mir::Op(
+                    Op::Jmp(_)
+                        | Op::JmpIndirect(..)
+                        | Op::Jcc { .. }
+                        | Op::Ret(_)
+                )
             );
             let end = if is_end { pos + 1 } else { pos };
 
@@ -307,13 +313,18 @@ impl<'a> Function<'a> {
 
         let nr_blocks = self.blocks.len();
         for (idx, block) in self.blocks.iter_mut().enumerate() {
-            let (target, falls_through) = match &mir[body[block.ops.end - 1]] {
-                Mir::Op(Op::Jmp(label)) => (Some(label), false),
-                Mir::Op(Op::Jcc { label, .. }) => (Some(label), true),
-                Mir::Op(Op::Ret(_)) => (None, false),
-                _ => (None, true),
+            let (targets, falls_through) = match &mir[body[block.ops.end - 1]] {
+                Mir::Op(Op::Jmp(label)) => (std::slice::from_ref(label), false),
+                Mir::Op(Op::JmpIndirect(_, targets)) => (&targets[..], false),
+                Mir::Op(Op::Jcc { label, .. }) => {
+                    (std::slice::from_ref(label), true)
+                }
+                Mir::Op(Op::Ret(_)) => (&[][..], false),
+                _ => (&[][..], true),
             };
-            block.succs.extend(target.map(|label| labels[label]));
+            block
+                .succs
+                .extend(targets.iter().map(|label| labels[label]));
             if falls_through && idx + 1 < nr_blocks {
                 block.succs.push(idx + 1);
             }

@@ -27,7 +27,10 @@ use std::rc::Rc;
 use crate::abi::abi;
 use crate::air::AirGenerator;
 use crate::ast::*;
-use crate::expr::{AddressBase, const_address, convert_const};
+use crate::expr::{
+    AddressBase, const_address, const_int_value, const_unsigned_int_value,
+    convert_const, is_const_unsigned_int_expr,
+};
 use crate::long_double::LongDouble;
 use crate::symtab::*;
 use crate::tokenising::Token;
@@ -220,6 +223,13 @@ pub enum Op {
         expr: TacId,
         label: TacId,
     },
+    // Jumps to the label of the case with the same value as the expression.
+    Switch {
+        ty: TypeRef,
+        expr: TacId,
+        cases: Vec<(u64, TacId)>,
+        default: TacId,
+    },
     Return(TypeRef, Option<TacId>),
     GetAddr {
         ty: TypeRef,
@@ -290,7 +300,8 @@ impl Op {
             | Self::Greater { lhs, rhs, .. }
             | Self::GreaterOrEq { lhs, rhs, .. } => vec![lhs, rhs],
             Self::JumpOnZero { expr, .. }
-            | Self::JumpOnNotZero { expr, .. } => vec![expr],
+            | Self::JumpOnNotZero { expr, .. }
+            | Self::Switch { expr, .. } => vec![expr],
             Self::Return(_, expr) => expr.iter_mut().collect(),
             Self::Jump(_) | Self::GetAddr { .. } => Vec::new(),
         }
@@ -338,16 +349,23 @@ impl Op {
             | Self::Jump(_)
             | Self::JumpOnZero { .. }
             | Self::JumpOnNotZero { .. }
+            | Self::Switch { .. }
             | Self::Return(..) => None,
         }
     }
 
-    pub fn jump_label(&self) -> Option<TacId> {
+    // Everywhere this could jump to.
+    pub fn jump_labels(&self) -> Vec<TacId> {
         match self {
             Self::Jump(label)
             | Self::JumpOnZero { label, .. }
-            | Self::JumpOnNotZero { label, .. } => Some(*label),
-            _ => None,
+            | Self::JumpOnNotZero { label, .. } => vec![*label],
+            Self::Switch { cases, default, .. } => cases
+                .iter()
+                .map(|(_, label)| *label)
+                .chain([*default])
+                .collect(),
+            _ => Vec::new(),
         }
     }
 }
@@ -2766,60 +2784,45 @@ impl TacGenerator {
     fn switch_stmt(
         &mut self,
         arena: &AstArena,
-        node: &Ast,
         cond: AstId,
         body: AstId,
-        cases: &[AstId],
+        case_ids: &[AstId],
     ) {
+        let ty = arena[cond].ty.clone();
         let cond_val = self.expr_and_convert(arena, cond);
-        let switch_val = self.tmp_var(arena[cond].ty.clone());
+        let switch_val = self.tmp_var(ty.clone());
         let copy_cond = self.alloc(Tac::Op(Op::Copy {
-            ty: node.ty.clone(),
+            ty: ty.clone(),
             src: cond_val,
             dst: switch_val,
         }));
         self.emit(copy_cond);
-        for &c in cases {
-            if let AstKind::Case {
-                expr,
-                stmt: _,
-                idx: _,
-            } = &arena[c].kind
-            {
-                let case_val = self.expr_and_convert(arena, *expr);
-                let matches = self.tmp_var(arena[*expr].ty.clone());
-                let cmp = self.alloc(Tac::Op(Op::Equal {
-                    ty: node.ty.clone(),
-                    lhs: switch_val,
-                    rhs: case_val,
-                    dst: matches,
-                }));
-                self.emit(cmp);
-                let case_label = self.case_label(arena[c].scope, c.0);
-                let jump_case = self.alloc(Tac::Op(Op::JumpOnNotZero {
-                    expr: matches,
-                    label: case_label,
-                }));
-                self.emit(jump_case);
-            }
-        }
-        let mut has_default = false;
-        for &c in cases {
-            if let AstKind::Default { .. } = &arena[c].kind {
-                let case_label = self.case_label(arena[c].scope, c.0);
-                let jump_default = self.alloc(Tac::Op(Op::Jump(case_label)));
-                self.emit(jump_default);
-                has_default = true;
-            }
-        }
+
         let break_label = self.break_label(arena[body].scope);
-        if !has_default {
-            let jump_break = self.alloc(Tac::Op(Op::Jump(break_label)));
-            self.emit(jump_break);
+        let mut cases = Vec::new();
+        let mut default = break_label;
+        for &c in case_ids {
+            let label = self.case_label(arena[c].scope, c.0);
+            if let AstKind::Case { expr, .. } = &arena[c].kind {
+                let value = if is_const_unsigned_int_expr(arena, *expr) {
+                    const_unsigned_int_value(arena, *expr)
+                } else {
+                    const_int_value(arena, *expr) as u64
+                };
+                cases.push((value, label));
+            } else {
+                default = label;
+            }
         }
-        if !cases.is_empty() {
-            self.stmt_or_decl(arena, body);
-        }
+
+        let switch = self.alloc(Tac::Op(Op::Switch {
+            ty,
+            expr: switch_val,
+            cases,
+            default,
+        }));
+        self.emit(switch);
+        self.stmt_or_decl(arena, body);
         self.emit(break_label);
     }
 
@@ -3135,7 +3138,7 @@ impl TacGenerator {
                 otherwise,
             } => self.if_stmt(arena, *cond, *then, otherwise),
             AstKind::Switch { cond, body, cases } => {
-                self.switch_stmt(arena, node, *cond, *body, cases)
+                self.switch_stmt(arena, *cond, *body, cases)
             }
             AstKind::DoWhile { cond, body } => {
                 self.do_while_stmt(arena, *cond, *body)

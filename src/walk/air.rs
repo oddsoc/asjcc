@@ -96,7 +96,8 @@ impl Tree for AirStage {
                 },
                 Op::Jump(_) => None,
                 Op::JumpOnZero { expr, .. }
-                | Op::JumpOnNotZero { expr, .. } => {
+                | Op::JumpOnNotZero { expr, .. }
+                | Op::Switch { expr, .. } => {
                     if index == 0 {
                         Some(*expr)
                     } else {
@@ -216,6 +217,7 @@ pub trait AirVisitor {
             Tac::Op(Op::JumpOnNotZero { .. }) => {
                 self.visit_jump_on_not_zero(stage, id)
             }
+            Tac::Op(Op::Switch { .. }) => self.visit_switch(stage, id),
             Tac::Op(Op::Return(..)) => self.visit_return(stage, id),
             Tac::Op(Op::GetAddr { .. }) => self.visit_get_addr(stage, id),
             Tac::Op(Op::Load { .. }) => self.visit_load(stage, id),
@@ -512,6 +514,14 @@ pub trait AirVisitor {
     }
 
     fn visit_jump_on_zero(
+        &mut self,
+        _s: &mut AirStage,
+        _id: TacId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn visit_switch(
         &mut self,
         _s: &mut AirStage,
         _id: TacId,
