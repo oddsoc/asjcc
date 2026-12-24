@@ -53,6 +53,9 @@ fn value_of(tac: &TacArena, vars: &Vars, id: TacId) -> Option<Value> {
         Tac::Operand(Operand::Integer { value, .. }) => {
             Some(Value::Const(*value))
         }
+        Tac::Operand(Operand::Float(value)) => {
+            Some(Value::Const(value.to_bits() as u64))
+        }
         Tac::Operand(Operand::Double(value)) => {
             Some(Value::Const(value.to_bits()))
         }

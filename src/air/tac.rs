@@ -26,7 +26,7 @@ use std::rc::Rc;
 
 use crate::air::AirGenerator;
 use crate::ast::*;
-use crate::expr::{AddressBase, const_address};
+use crate::expr::{AddressBase, const_address, convert_const};
 use crate::symtab::*;
 use crate::tokenising::Token;
 use crate::types::*;
@@ -42,17 +42,22 @@ pub enum Op {
         args: Vec<TacId>,
         dst: Option<TacId>,
     },
-    DoubleToInt {
+    FpToInt {
         ty: TypeRef,
         src: TacId,
         dst: TacId,
     },
-    DoubleToUlong {
+    FpToUlong {
         ty: TypeRef,
         src: TacId,
         dst: TacId,
     },
-    IntToDouble {
+    // Between the floating point types.
+    FpToFp {
+        src: TacId,
+        dst: TacId,
+    },
+    IntToFp {
         src: TacId,
         dst: TacId,
     },
@@ -238,9 +243,10 @@ impl Op {
             Self::Call { func, args, .. } => {
                 std::iter::once(func).chain(args).collect()
             }
-            Self::DoubleToInt { src, .. }
-            | Self::DoubleToUlong { src, .. }
-            | Self::IntToDouble { src, .. }
+            Self::FpToInt { src, .. }
+            | Self::FpToUlong { src, .. }
+            | Self::FpToFp { src, .. }
+            | Self::IntToFp { src, .. }
             | Self::SignExt { src, .. }
             | Self::ZeroExt { src, .. }
             | Self::Truncate { src, .. }
@@ -280,9 +286,10 @@ impl Op {
     pub fn target(&self) -> Option<TacId> {
         match self {
             Self::Call { dst, .. } => *dst,
-            Self::DoubleToInt { dst, .. }
-            | Self::DoubleToUlong { dst, .. }
-            | Self::IntToDouble { dst, .. }
+            Self::FpToInt { dst, .. }
+            | Self::FpToUlong { dst, .. }
+            | Self::FpToFp { dst, .. }
+            | Self::IntToFp { dst, .. }
             | Self::SignExt { dst, .. }
             | Self::ZeroExt { dst, .. }
             | Self::Truncate { dst, .. }
@@ -332,6 +339,7 @@ impl Op {
 #[derive(Debug, Clone)]
 pub enum Operand {
     Integer { ty: TypeRef, value: u64 },
+    Float(f32),
     Double(f64),
     Str(Vec<u8>),
     Pseudo(TypeRef, String),
@@ -452,8 +460,13 @@ impl TacGenerator {
         idx
     }
 
-    fn const_double(&mut self, value: f64) -> TacId {
-        self.alloc(Tac::Operand(Operand::Double(value)))
+    // A constant of a floating point type.
+    fn const_fp(&mut self, ty: &TypeRef, value: f64) -> TacId {
+        self.alloc(Tac::Operand(if is_float_type(ty) {
+            Operand::Float(value as f32)
+        } else {
+            Operand::Double(value)
+        }))
     }
 
     fn const_string(&mut self, bytes: &[u8]) -> TacId {
@@ -622,8 +635,8 @@ impl TacGenerator {
                 dst,
             }
         } else {
-            let one = if is_double_type(&ty) {
-                self.const_double(1.0)
+            let one = if is_fp_type(&ty) {
+                self.const_fp(&ty, 1.0)
             } else {
                 self.alloc(Tac::Operand(Operand::Integer {
                     ty: ty.clone(),
@@ -1504,14 +1517,20 @@ impl TacGenerator {
         result
     }
 
-    fn cast_double_to_ulong(&mut self, ty: &TypeRef, lhs: TacId, dst: TacId) {
+    fn cast_fp_to_ulong(
+        &mut self,
+        from_ty: &TypeRef,
+        ty: &TypeRef,
+        lhs: TacId,
+        dst: TacId,
+    ) {
         let out_of_range = self.label();
         let end = self.label();
-        let upper_bound = self.const_double((i64::MAX as u64 + 1) as f64);
+        let upper_bound = self.const_fp(from_ty, (i64::MAX as u64 + 1) as f64);
 
         let too_large = self.tmp_var(int_type(true));
         let compare = self.alloc(Tac::Op(Op::GreaterOrEq {
-            ty: double_type(),
+            ty: from_ty.clone(),
             lhs,
             rhs: upper_bound,
             dst: too_large,
@@ -1524,7 +1543,7 @@ impl TacGenerator {
         }));
         self.emit(jump_out);
 
-        let convert = self.alloc(Tac::Op(Op::DoubleToUlong {
+        let convert = self.alloc(Tac::Op(Op::FpToUlong {
             ty: ty.clone(),
             src: lhs,
             dst,
@@ -1534,16 +1553,16 @@ impl TacGenerator {
         self.emit(jump_end);
 
         self.emit(out_of_range);
-        let reduced = self.tmp_var(double_type());
+        let reduced = self.tmp_var(from_ty.clone());
         let sub = self.alloc(Tac::Op(Op::Sub {
-            ty: double_type(),
+            ty: from_ty.clone(),
             lhs,
             rhs: upper_bound,
             dst: reduced,
         }));
         self.emit(sub);
         let converted = self.tmp_var(ty.clone());
-        let convert_reduced = self.alloc(Tac::Op(Op::DoubleToUlong {
+        let convert_reduced = self.alloc(Tac::Op(Op::FpToUlong {
             ty: ty.clone(),
             src: reduced,
             dst: converted,
@@ -1570,7 +1589,7 @@ impl TacGenerator {
         self.emit(end);
     }
 
-    fn cast_ulong_to_double(&mut self, ty: &TypeRef, lhs: TacId, dst: TacId) {
+    fn cast_ulong_to_fp(&mut self, ty: &TypeRef, lhs: TacId, dst: TacId) {
         let out_of_range = self.label();
         let end = self.label();
 
@@ -1593,7 +1612,7 @@ impl TacGenerator {
         }));
         self.emit(jump_out);
 
-        let convert = self.alloc(Tac::Op(Op::IntToDouble { src: lhs, dst }));
+        let convert = self.alloc(Tac::Op(Op::IntToFp { src: lhs, dst }));
         self.emit(convert);
         let jump_end = self.alloc(Tac::Op(Op::Jump(end)));
         self.emit(jump_end);
@@ -1651,21 +1670,21 @@ impl TacGenerator {
         }));
         self.emit(or);
 
-        let as_double = self.tmp_var(ty.clone());
-        let to_double = self.alloc(Tac::Op(Op::IntToDouble {
+        let as_fp = self.tmp_var(ty.clone());
+        let to_fp = self.alloc(Tac::Op(Op::IntToFp {
             src: fixed,
-            dst: as_double,
+            dst: as_fp,
         }));
-        self.emit(to_double);
+        self.emit(to_fp);
 
         let doubled = self.tmp_var(ty.clone());
-        let double_op = self.alloc(Tac::Op(Op::Add {
+        let double = self.alloc(Tac::Op(Op::Add {
             ty: ty.clone(),
-            lhs: as_double,
-            rhs: as_double,
+            lhs: as_fp,
+            rhs: as_fp,
             dst: doubled,
         }));
-        self.emit(double_op);
+        self.emit(double);
 
         let copy = self.alloc(Tac::Op(Op::Copy {
             ty: ty.clone(),
@@ -1677,9 +1696,9 @@ impl TacGenerator {
         self.emit(end);
     }
 
-    fn cast_double_to_uint(&mut self, ty: &TypeRef, lhs: TacId, dst: TacId) {
+    fn cast_fp_to_uint(&mut self, ty: &TypeRef, lhs: TacId, dst: TacId) {
         let truncated = self.tmp_var(long_type(true));
-        let convert = self.alloc(Tac::Op(Op::DoubleToInt {
+        let convert = self.alloc(Tac::Op(Op::FpToInt {
             ty: long_type(true),
             src: lhs,
             dst: truncated,
@@ -1705,10 +1724,10 @@ impl TacGenerator {
             return src;
         }
 
-        // There are no conversions between double and types smaller than int, go
-        // via int instead.
-        if (is_smaller_than_int(from_ty) && is_double_type(to_ty))
-            || (is_double_type(from_ty) && is_smaller_than_int(to_ty))
+        // There are no conversions between floating point and types smaller than
+        // int, go via int instead.
+        if (is_smaller_than_int(from_ty) && is_fp_type(to_ty))
+            || (is_fp_type(from_ty) && is_smaller_than_int(to_ty))
         {
             let int_ty = int_type(true);
             let as_int = self.cast(from_ty, &int_ty, lhs);
@@ -1720,14 +1739,14 @@ impl TacGenerator {
         let dst =
             self.alloc(Tac::Operand(Operand::Pseudo(to_ty.clone(), name)));
 
-        let src_is_double = is_double_type(from_ty);
-        let dst_is_double = is_double_type(to_ty);
+        let src_is_fp = is_fp_type(from_ty);
+        let dst_is_fp = is_fp_type(to_ty);
         let src_is_int = is_int_type(from_ty);
         let dst_is_int = is_int_type(to_ty);
 
-        if src_is_double && dst_is_int {
+        if src_is_fp && dst_is_int {
             if is_signed(to_ty) {
-                let op = self.alloc(Tac::Op(Op::DoubleToInt {
+                let op = self.alloc(Tac::Op(Op::FpToInt {
                     ty: to_ty.clone(),
                     src,
                     dst,
@@ -1735,18 +1754,21 @@ impl TacGenerator {
                 self.emit(op);
             } else {
                 if size_of(to_ty) == 8 {
-                    self.cast_double_to_ulong(to_ty, src, dst);
+                    self.cast_fp_to_ulong(from_ty, to_ty, src, dst);
                 } else {
-                    self.cast_double_to_uint(to_ty, src, dst);
+                    self.cast_fp_to_uint(to_ty, src, dst);
                 }
             }
-        } else if src_is_int && dst_is_double {
+        } else if src_is_fp && dst_is_fp {
+            let op = self.alloc(Tac::Op(Op::FpToFp { src, dst }));
+            self.emit(op);
+        } else if src_is_int && dst_is_fp {
             if is_signed(from_ty) {
-                let op = self.alloc(Tac::Op(Op::IntToDouble { src, dst }));
+                let op = self.alloc(Tac::Op(Op::IntToFp { src, dst }));
                 self.emit(op);
             } else {
                 if size_of(from_ty) == 8 {
-                    self.cast_ulong_to_double(to_ty, src, dst);
+                    self.cast_ulong_to_fp(to_ty, src, dst);
                 } else {
                     let ext = self.tmp_var(from_ty.clone());
                     let ext_op = self.alloc(Tac::Op(Op::ZeroExt {
@@ -1755,9 +1777,9 @@ impl TacGenerator {
                         dst: ext,
                     }));
                     self.emit(ext_op);
-                    let to_double =
-                        self.alloc(Tac::Op(Op::IntToDouble { src: ext, dst }));
-                    self.emit(to_double);
+                    let to_fp =
+                        self.alloc(Tac::Op(Op::IntToFp { src: ext, dst }));
+                    self.emit(to_fp);
                 }
             }
         } else if size_of(to_ty) == size_of(from_ty) {
@@ -1808,9 +1830,9 @@ impl TacGenerator {
     }
 
     fn negate(&mut self, arena: &AstArena, node: &Ast, lhs: AstId) -> TacId {
-        if is_double_type(&node.ty) {
+        if is_fp_type(&node.ty) {
             let (src, dst) = self.unop(arena, &node.ty, lhs);
-            let minus_zero = self.const_double(-0.0f64);
+            let minus_zero = self.const_fp(&node.ty, -0.0);
             let op = self.alloc(Tac::Op(Op::Xor {
                 ty: node.ty.clone(),
                 lhs: src,
@@ -2042,8 +2064,11 @@ impl TacGenerator {
                     value: *val,
                 }));
             }
+            AstKind::ConstFloat(val) => {
+                result = self.alloc(Tac::Operand(Operand::Float(*val)));
+            }
             AstKind::ConstDouble(val) => {
-                result = self.const_double(*val);
+                result = self.alloc(Tac::Operand(Operand::Double(*val)));
             }
             AstKind::Complement { expr: lhs } => {
                 result = self.complement(arena, node, *lhs);
@@ -2947,7 +2972,11 @@ impl TacGenerator {
         init: AstId,
     ) -> TacId {
         let mut init_list: Vec<TacId> = Vec::new();
-        let value: u64;
+        let operand;
+        let integer = |value: u64| Operand::Integer {
+            ty: ty.clone(),
+            value,
+        };
 
         match &arena[init].kind {
             AstKind::CompoundInitialiser(ci) => {
@@ -3008,7 +3037,7 @@ impl TacGenerator {
                     )));
                 }
 
-                value = address.offset as u64;
+                operand = integer(address.offset as u64);
             }
             AstKind::ConstString(bytes) => {
                 let string =
@@ -3022,76 +3051,25 @@ impl TacGenerator {
                     alignment_of(ty),
                 )));
             }
-            AstKind::ConstChar(v) => {
-                if is_double_type(ty) {
-                    value = (*v as f64).to_bits();
-                } else {
-                    value = *v as u64;
-                }
-            }
-            AstKind::ConstUnsignedChar(v) => {
-                if is_double_type(ty) {
-                    value = (*v as f64).to_bits();
-                } else {
-                    value = *v as u64;
-                }
-            }
-            AstKind::ConstInt(v) => {
-                if is_double_type(ty) {
-                    value = (*v as f64).to_bits();
-                } else {
-                    value = *v as u64;
-                }
-            }
-            AstKind::ConstLong(v) => {
-                if is_double_type(ty) {
-                    value = (*v as f64).to_bits();
-                } else {
-                    value = *v as u64;
-                }
-            }
-            AstKind::ConstUnsignedInt(v) => {
-                if is_double_type(ty) {
-                    value = ((*v as u64) as f64).to_bits();
-                } else {
-                    value = *v as u64;
-                }
-            }
-            AstKind::ConstUnsignedLong(v) => {
-                if is_double_type(ty) {
-                    value = (*v as f64).to_bits();
-                } else {
-                    value = *v;
-                }
-            }
-            AstKind::ConstDouble(v) => {
-                if is_double_type(ty) {
-                    value = v.to_bits();
-                } else if is_signed(ty) {
-                    if size_of(ty) == 8 {
-                        value = *v as i64 as u64;
-                    } else {
-                        value = *v as i32 as u64;
-                    }
-                } else if size_of(ty) == 8 {
-                    value = *v as u64;
-                } else {
-                    value = *v as u32 as u64;
-                }
-            }
-            _ => {
-                unreachable!()
+            kind => {
+                // Pointers don't have constants of their own.
+                let kind =
+                    convert_const(kind, ty).unwrap_or_else(|| kind.clone());
+                operand = match kind {
+                    AstKind::ConstChar(v) => integer(v as u64),
+                    AstKind::ConstUnsignedChar(v) => integer(v as u64),
+                    AstKind::ConstInt(v) => integer(v as u64),
+                    AstKind::ConstUnsignedInt(v) => integer(v as u64),
+                    AstKind::ConstLong(v) => integer(v as u64),
+                    AstKind::ConstUnsignedLong(v) => integer(v),
+                    AstKind::ConstFloat(v) => Operand::Float(v),
+                    AstKind::ConstDouble(v) => Operand::Double(v),
+                    _ => unreachable!(),
+                };
             }
         }
 
-        let value_operand = if is_double_type(ty) {
-            self.alloc(Tac::Operand(Operand::Double(f64::from_bits(value))))
-        } else {
-            self.alloc(Tac::Operand(Operand::Integer {
-                ty: ty.clone(),
-                value,
-            }))
-        };
+        let value_operand = self.alloc(Tac::Operand(operand));
         let scalar_init = self
             .alloc(Tac::Object(Object::StaticInit(ty.clone(), value_operand)));
 

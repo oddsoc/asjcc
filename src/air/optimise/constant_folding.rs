@@ -28,6 +28,7 @@ use crate::types::*;
 #[derive(Clone, Copy)]
 enum Const {
     Int { bits: u64, size: usize },
+    Float(f32),
     Double(f64),
 }
 
@@ -49,7 +50,16 @@ impl Const {
     fn is_zero(self) -> bool {
         match self {
             Self::Int { bits, size } => extend(bits, size, false) == 0,
+            Self::Float(value) => value == 0.0,
             Self::Double(value) => value == 0.0,
+        }
+    }
+
+    fn fp(ty: &TypeRef, value: f64) -> Self {
+        if is_float_type(ty) {
+            Self::Float(value as f32)
+        } else {
+            Self::Double(value)
         }
     }
 }
@@ -71,6 +81,7 @@ fn constant(tac: &TacArena, id: TacId) -> Option<Const> {
             bits: *value,
             size: size_of(ty),
         }),
+        Tac::Operand(Operand::Float(value)) => Some(Const::Float(*value)),
         Tac::Operand(Operand::Double(value)) => Some(Const::Double(*value)),
         _ => None,
     }
@@ -88,7 +99,7 @@ fn is_true(op: &Op, ordering: Option<std::cmp::Ordering>) -> bool {
     }
 }
 
-fn fold_double_binary(op: &Op, lhs: f64, rhs: f64) -> Option<Const> {
+fn fold_fp_binary(op: &Op, lhs: f64, rhs: f64) -> Option<Const> {
     let value = match op {
         Op::Add { .. } => lhs + rhs,
         Op::Sub { .. } => lhs - rhs,
@@ -185,7 +196,7 @@ fn fold_int_binary(op: &Op, lhs: u64, rhs: u64, size: usize) -> Option<Const> {
 }
 
 // Out of range conversions are left alone as their result is undefined.
-fn double_to_int(value: f64, size: usize) -> Option<Const> {
+fn fp_to_int(value: f64, size: usize) -> Option<Const> {
     let limit = 2f64.powi(size as i32 * 8 - 1);
     let value = value.trunc();
 
@@ -202,13 +213,19 @@ fn fold_unary(tac: &TacArena, op: &Op, src: TacId) -> Option<Const> {
         return Some(Const::bool(value.is_zero()));
     }
 
+    let fold_fp = |value: f64| match op {
+        Op::FpToInt { ty, .. } | Op::FpToUlong { ty, .. } => {
+            fp_to_int(value, size_of(ty))
+        }
+        Op::FpToFp { dst, .. } => {
+            Some(Const::fp(&operand_type(tac, *dst), value))
+        }
+        _ => None,
+    };
+
     match value {
-        Const::Double(value) => match op {
-            Op::DoubleToInt { ty, .. } | Op::DoubleToUlong { ty, .. } => {
-                double_to_int(value, size_of(ty))
-            }
-            _ => None,
-        },
+        Const::Float(value) => fold_fp(value as f64),
+        Const::Double(value) => fold_fp(value),
         Const::Int { bits, size } => {
             let signed = is_signed(&operand_type(tac, src));
             let value = extend(bits, size, signed);
@@ -224,10 +241,15 @@ fn fold_unary(tac: &TacArena, op: &Op, src: TacId) -> Option<Const> {
                     size: 8,
                 },
                 Op::Truncate { .. } => Const::Int { bits: value, size },
-                Op::IntToDouble { .. } if signed => {
-                    Const::Double(value as i64 as f64)
+                Op::IntToFp { dst, .. } => {
+                    // Going via double could round to a float twice.
+                    match (is_float_type(&operand_type(tac, *dst)), signed) {
+                        (true, true) => Const::Float(value as i64 as f32),
+                        (true, false) => Const::Float(value as f32),
+                        (false, true) => Const::Double(value as i64 as f64),
+                        (false, false) => Const::Double(value as f64),
+                    }
                 }
-                Op::IntToDouble { .. } => Const::Double(value as f64),
                 Op::Copy { dst, .. } => {
                     // Give the constant the type of what it's copied to.
                     let dst_ty = operand_type(tac, *dst);
@@ -255,9 +277,10 @@ fn fold(tac: &TacArena, op: &Op) -> Folded {
             return constant(tac, *expr)
                 .map_or(Folded::No, |c| Folded::Jump(!c.is_zero()));
         }
-        Op::DoubleToInt { src, .. }
-        | Op::DoubleToUlong { src, .. }
-        | Op::IntToDouble { src, .. }
+        Op::FpToInt { src, .. }
+        | Op::FpToUlong { src, .. }
+        | Op::FpToFp { src, .. }
+        | Op::IntToFp { src, .. }
         | Op::SignExt { src, .. }
         | Op::ZeroExt { src, .. }
         | Op::Truncate { src, .. }
@@ -284,7 +307,16 @@ fn fold(tac: &TacArena, op: &Op) -> Folded {
         | Op::GreaterOrEq { lhs, rhs, .. } => {
             match (constant(tac, *lhs), constant(tac, *rhs)) {
                 (Some(Const::Double(lhs)), Some(Const::Double(rhs))) => {
-                    fold_double_binary(op, lhs, rhs)
+                    fold_fp_binary(op, lhs, rhs)
+                }
+                // Rounding the result for doubles gives the one for floats.
+                (Some(Const::Float(lhs)), Some(Const::Float(rhs))) => {
+                    match fold_fp_binary(op, lhs as f64, rhs as f64) {
+                        Some(Const::Double(value)) => {
+                            Some(Const::Float(value as f32))
+                        }
+                        value => value,
+                    }
                 }
                 (
                     Some(Const::Int { bits: lhs, size }),
@@ -325,6 +357,7 @@ pub fn run(tac: &mut TacArena, body: &mut Vec<TacId>) -> bool {
                 let dst = op.target().unwrap();
                 let ty = operand_type(tac, dst);
                 let operand = match value {
+                    Const::Float(value) => Operand::Float(value),
                     Const::Double(value) => Operand::Double(value),
                     Const::Int { bits, .. } => Operand::Integer {
                         ty: ty.clone(),

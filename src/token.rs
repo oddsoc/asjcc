@@ -126,6 +126,7 @@ pub enum TokenTag {
     ConstUnsignedInt(u64),
     ConstUnsignedLong(u64),
     ConstUnsignedLongLong(u64),
+    ConstFloat(f32),
     ConstDouble(f64),
     ConstString(bool),
     ConstChar(i32),
@@ -229,6 +230,7 @@ impl std::fmt::Display for TokenTag {
             TokenTag::ConstUnsignedInt(val) => write!(f, "{}U", val),
             TokenTag::ConstUnsignedLong(val) => write!(f, "{}UL", val),
             TokenTag::ConstUnsignedLongLong(val) => write!(f, "{}ULL", val),
+            TokenTag::ConstFloat(val) => write!(f, "{}f", val),
             TokenTag::ConstDouble(val) => write!(f, "{}", val),
             TokenTag::ConstString(escaped) => {
                 if *escaped {

@@ -27,7 +27,9 @@ use crate::symtab::*;
 use crate::types::*;
 use crate::walk::ast::AstVisitor;
 
-// The value of a constant. Integers are extended to 64 bits.
+// The value of a constant. Integers are extended to 64 bits, and a float is held
+// as a double. Rounding the result of an operation on doubles back to a float
+// gives the same answer as doing it on floats.
 #[derive(Clone, Copy)]
 enum Value {
     Signed(i64),
@@ -48,6 +50,7 @@ impl Value {
             AstKind::ConstUnsignedInt(n) => Some(Value::Unsigned(n as u64)),
             AstKind::ConstLong(n) => Some(Value::Signed(n)),
             AstKind::ConstUnsignedLong(n) => Some(Value::Unsigned(n)),
+            AstKind::ConstFloat(n) => Some(Value::Double(n as f64)),
             AstKind::ConstDouble(n) => Some(Value::Double(n)),
             _ => None,
         }
@@ -71,6 +74,14 @@ impl Value {
 
     // The constant of a type which has this value, if there can be one.
     fn convert_to(self, ty: &TypeRef) -> Option<AstKind> {
+        if is_float_type(ty) {
+            return Some(AstKind::ConstFloat(match self {
+                Value::Signed(n) => n as f32,
+                Value::Unsigned(n) => n as f32,
+                Value::Double(n) => n as f32,
+            }));
+        }
+
         if is_double_type(ty) {
             return Some(AstKind::ConstDouble(match self {
                 Value::Signed(n) => n as f64,
@@ -384,22 +395,22 @@ pub fn is_const_int_expr(arena: &AstArena, id: AstId) -> bool {
     }
 }
 
-pub fn is_const_double_expr(arena: &AstArena, id: AstId) -> bool {
+pub fn is_const_fp_expr(arena: &AstArena, id: AstId) -> bool {
     match &arena[id].kind {
         AstKind::Initialiser {
             type_spec: _,
             value,
         } => {
             if let Some(subexpr) = value {
-                is_const_double_expr(arena, *subexpr)
+                is_const_fp_expr(arena, *subexpr)
             } else {
                 true
             }
         }
         AstKind::Cast { expr: subexpr, .. } => {
-            is_const_double_expr(arena, *subexpr)
+            is_const_fp_expr(arena, *subexpr)
         }
-        AstKind::ConstDouble(_) => true,
+        AstKind::ConstFloat(_) | AstKind::ConstDouble(_) => true,
         _ => false,
     }
 }
@@ -563,7 +574,7 @@ pub fn is_const_expr(arena: &AstArena, symtab: &SymTab, id: AstId) -> bool {
         _ => {
             is_const_int_expr(arena, id)
                 || is_const_unsigned_int_expr(arena, id)
-                || is_const_double_expr(arena, id)
+                || is_const_fp_expr(arena, id)
                 || is_const_string_expr(arena, id)
                 || const_address(arena, symtab, id).is_some()
         }
@@ -626,26 +637,9 @@ pub fn const_unsigned_int_value(arena: &AstArena, id: AstId) -> u64 {
     }
 }
 
-#[allow(unused)]
-pub fn const_double_value(arena: &AstArena, id: AstId) -> f64 {
-    assert!(is_const_double_expr(arena, id));
-    match &arena[id].kind {
-        AstKind::Initialiser {
-            type_spec: _,
-            value,
-        } => {
-            if let Some(subexpr) = value {
-                const_double_value(arena, *subexpr)
-            } else {
-                unreachable!()
-            }
-        }
-        AstKind::Cast { expr: subexpr, .. } => {
-            const_double_value(arena, *subexpr)
-        }
-        AstKind::ConstDouble(value) => *value,
-        _ => unreachable!(),
-    }
+// The constant which has the same value as another one but a different type.
+pub fn convert_const(kind: &AstKind, ty: &TypeRef) -> Option<AstKind> {
+    Value::from_kind(kind)?.convert_to(ty)
 }
 
 pub struct Folder;

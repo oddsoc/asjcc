@@ -46,9 +46,10 @@ impl Tree for AirStage {
                         args.get(index - 1).copied()
                     }
                 }
-                Op::DoubleToInt { src, dst, .. }
-                | Op::DoubleToUlong { src, dst, .. }
-                | Op::IntToDouble { src, dst }
+                Op::FpToInt { src, dst, .. }
+                | Op::FpToUlong { src, dst, .. }
+                | Op::FpToFp { src, dst }
+                | Op::IntToFp { src, dst }
                 | Op::SignExt { src, dst, .. }
                 | Op::ZeroExt { src, dst, .. }
                 | Op::Truncate { src, dst, .. }
@@ -106,6 +107,7 @@ impl Tree for AirStage {
             },
             Tac::Operand(op) => match op {
                 Operand::Integer { .. }
+                | Operand::Float(_)
                 | Operand::Double(_)
                 | Operand::Str(_)
                 | Operand::Pseudo(..)
@@ -163,15 +165,10 @@ pub trait AirVisitor {
     fn visit(&mut self, stage: &mut AirStage, id: TacId) -> Result<(), Error> {
         match &stage.tac[id] {
             Tac::Op(Op::Call { .. }) => self.visit_call(stage, id),
-            Tac::Op(Op::DoubleToInt { .. }) => {
-                self.visit_double_to_int(stage, id)
-            }
-            Tac::Op(Op::DoubleToUlong { .. }) => {
-                self.visit_double_to_ulong(stage, id)
-            }
-            Tac::Op(Op::IntToDouble { .. }) => {
-                self.visit_int_to_double(stage, id)
-            }
+            Tac::Op(Op::FpToInt { .. }) => self.visit_fp_to_int(stage, id),
+            Tac::Op(Op::FpToUlong { .. }) => self.visit_fp_to_ulong(stage, id),
+            Tac::Op(Op::FpToFp { .. }) => self.visit_fp_to_fp(stage, id),
+            Tac::Op(Op::IntToFp { .. }) => self.visit_int_to_fp(stage, id),
             Tac::Op(Op::SignExt { .. }) => self.visit_sign_ext(stage, id),
             Tac::Op(Op::ZeroExt { .. }) => self.visit_zero_ext(stage, id),
             Tac::Op(Op::Truncate { .. }) => self.visit_truncate(stage, id),
@@ -218,6 +215,7 @@ pub trait AirVisitor {
             Tac::Operand(Operand::Integer { .. }) => {
                 self.visit_integer(stage, id)
             }
+            Tac::Operand(Operand::Float(_)) => self.visit_float(stage, id),
             Tac::Operand(Operand::Double(_)) => self.visit_double(stage, id),
             Tac::Operand(Operand::Str(_)) => self.visit_str(stage, id),
             Tac::Operand(Operand::Pseudo(..)) => self.visit_pseudo(stage, id),
@@ -253,7 +251,7 @@ pub trait AirVisitor {
         Ok(())
     }
 
-    fn visit_double_to_int(
+    fn visit_fp_to_int(
         &mut self,
         _s: &mut AirStage,
         _id: TacId,
@@ -261,7 +259,7 @@ pub trait AirVisitor {
         Ok(())
     }
 
-    fn visit_double_to_ulong(
+    fn visit_fp_to_ulong(
         &mut self,
         _s: &mut AirStage,
         _id: TacId,
@@ -269,7 +267,15 @@ pub trait AirVisitor {
         Ok(())
     }
 
-    fn visit_int_to_double(
+    fn visit_fp_to_fp(
+        &mut self,
+        _s: &mut AirStage,
+        _id: TacId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn visit_int_to_fp(
         &mut self,
         _s: &mut AirStage,
         _id: TacId,
@@ -546,6 +552,14 @@ pub trait AirVisitor {
     }
 
     fn visit_integer(
+        &mut self,
+        _s: &mut AirStage,
+        _id: TacId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn visit_float(
         &mut self,
         _s: &mut AirStage,
         _id: TacId,

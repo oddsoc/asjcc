@@ -174,8 +174,8 @@ pub enum TypeCheckingError {
     DereferencingRvalue,
     ComparePointerNonZeroInteger,
     IncompatibleTypes,
-    CannotCastPointerToDouble,
-    CannotCastDoubleToPointer,
+    CannotCastPointerToFp,
+    CannotCastFpToPointer,
     TooManyArguments,
     TooFewArguments,
     FunctionArray,
@@ -464,11 +464,11 @@ impl TypeCheckingError {
             TypeCheckingError::IncompatibleTypes => {
                 "incompatible types".to_string()
             }
-            TypeCheckingError::CannotCastPointerToDouble => {
-                "cannot cast pointer to double".to_string()
+            TypeCheckingError::CannotCastPointerToFp => {
+                "cannot cast pointer to floating point".to_string()
             }
-            TypeCheckingError::CannotCastDoubleToPointer => {
-                "cannot cast double to pointer".to_string()
+            TypeCheckingError::CannotCastFpToPointer => {
+                "cannot cast floating point to pointer".to_string()
             }
             TypeCheckingError::TooManyArguments => {
                 "too many arguments".to_string()

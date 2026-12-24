@@ -36,6 +36,8 @@ pub trait Abi: Send + Sync {
     fn long_alignment(&self) -> usize;
     fn long_long_size(&self) -> usize;
     fn long_long_alignment(&self) -> usize;
+    fn float_size(&self) -> usize;
+    fn float_alignment(&self) -> usize;
     fn double_size(&self) -> usize;
     fn double_alignment(&self) -> usize;
     fn long_double_size(&self) -> usize;

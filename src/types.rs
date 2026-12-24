@@ -68,6 +68,7 @@ pub enum TypeKind {
     Int,
     Long,
     LongLong,
+    Float,
     Double,
     LongDouble,
     Array(usize),
@@ -286,6 +287,18 @@ pub fn alignment_of(ty: &TypeRef) -> usize {
         TypeKind::Struct(def) => def.layout.get().map_or(1, |l| l.alignment),
         _ => ty.alignment,
     }
+}
+
+pub fn float_type() -> TypeRef {
+    let flags = IS_SCALAR | IS_ARITHMETIC;
+
+    Rc::new(Type {
+        kind: TypeKind::Float,
+        basetype: None,
+        alignment: abi().float_alignment(),
+        size: abi().float_size(),
+        flags,
+    })
 }
 
 pub fn double_type() -> TypeRef {
@@ -537,6 +550,14 @@ pub fn is_smaller_than_int(ty: &TypeRef) -> bool {
     is_int_type(ty) && size_of(ty) < abi().int_size()
 }
 
+pub fn is_fp_type(ty: &TypeRef) -> bool {
+    is_float_type(ty) || is_double_type(ty)
+}
+
+pub fn is_float_type(ty: &TypeRef) -> bool {
+    matches!(ty.kind, TypeKind::Float)
+}
+
 pub fn is_double_type(ty: &TypeRef) -> bool {
     matches!(ty.kind, TypeKind::Double)
 }
@@ -743,6 +764,10 @@ fn get_common_type(ty0: &TypeRef, ty1: &TypeRef) -> TypeRef {
 
     if is_double_type(ty0) || is_double_type(ty1) {
         return double_type();
+    }
+
+    if is_float_type(ty0) || is_float_type(ty1) {
+        return float_type();
     }
 
     let rank0 = int_type_rank(ty0);
@@ -1892,20 +1917,20 @@ impl TypeAnnotator {
                 if let Some(ty_spec) = type_spec {
                     let (_, ty) = self.annotate(arena, symtab, *ty_spec)?;
 
-                    if is_pointer_type(&inner_ty) && is_double_type(&ty) {
+                    if is_pointer_type(&inner_ty) && is_fp_type(&ty) {
                         return Err(arena.node_error(
                             id,
                             TypeChecking(
-                                TypeCheckingError::CannotCastDoubleToPointer,
+                                TypeCheckingError::CannotCastFpToPointer,
                             ),
                         ));
                     }
 
-                    if is_pointer_type(&ty) && is_double_type(&inner_ty) {
+                    if is_pointer_type(&ty) && is_fp_type(&inner_ty) {
                         return Err(arena.node_error(
                             id,
                             TypeChecking(
-                                TypeCheckingError::CannotCastPointerToDouble,
+                                TypeCheckingError::CannotCastPointerToFp,
                             ),
                         ));
                     }

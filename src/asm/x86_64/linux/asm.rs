@@ -54,6 +54,19 @@ impl Display for SizeSuffix {
     }
 }
 
+// The name of a floating point type in a conversion instruction.
+struct FpSuffix(usize);
+
+impl Display for FpSuffix {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            4 => write!(f, "ss"),
+            8 => write!(f, "sd"),
+            _ => unreachable!(),
+        }
+    }
+}
+
 fn operand_size(arena: &MirArena, id: MirId) -> usize {
     match &arena[id] {
         Mir::Operand(_, size) => *size,
@@ -64,6 +77,7 @@ fn operand_size(arena: &MirArena, id: MirId) -> usize {
 fn is_init_zero(arena: &MirArena, init: MirId) -> bool {
     match &arena[init] {
         Mir::Object(Object::InitInteger { value, .. }) => *value == 0,
+        Mir::Object(Object::InitFloat(v)) => v.to_bits() == 0,
         Mir::Object(Object::InitDouble(v)) => v.to_bits() == 0,
         Mir::Object(Object::InitString { value, .. }) => {
             value.iter().all(|b| *b == 0)
@@ -185,7 +199,9 @@ impl<'a> AsmMir<'a> {
             Op::Mov(src, dst, size) => {
                 fmt_binary_size(f, arena, "mov", *size, *src, *dst)
             }
-            Op::Movsd(src, dst) => fmt_binary(f, arena, "movsd", *src, *dst),
+            Op::MovFp(src, dst, size) => {
+                fmt_binary_fp(f, arena, "movs", *size, *src, *dst)
+            }
             Op::Movsx(src, dst, size) => {
                 fmt_extend(f, arena, "movs", *src, *dst, *size)
             }
@@ -201,22 +217,30 @@ impl<'a> AsmMir<'a> {
             Op::Imul(src, dst, size) => {
                 fmt_binary_size(f, arena, "imul", *size, *src, *dst)
             }
-            Op::Mulsd(src, dst) => fmt_binary(f, arena, "mulsd", *src, *dst),
+            Op::MulFp(src, dst, size) => {
+                fmt_binary_fp(f, arena, "muls", *size, *src, *dst)
+            }
             Op::Idiv(src, size) => {
                 fmt_unary_size(f, arena, "idiv", *size, *src)
             }
             Op::Div(src, size) => fmt_unary_size(f, arena, "div", *size, *src),
-            Op::Divsd(src, dst) => fmt_binary(f, arena, "divsd", *src, *dst),
+            Op::DivFp(src, dst, size) => {
+                fmt_binary_fp(f, arena, "divs", *size, *src, *dst)
+            }
 
             // Arithmetic
             Op::Add(src, dst, size) => {
                 fmt_binary_size(f, arena, "add", *size, *src, *dst)
             }
-            Op::Addsd(src, dst) => fmt_binary(f, arena, "addsd", *src, *dst),
+            Op::AddFp(src, dst, size) => {
+                fmt_binary_fp(f, arena, "adds", *size, *src, *dst)
+            }
             Op::Sub(src, dst, size) => {
                 fmt_binary_size(f, arena, "sub", *size, *src, *dst)
             }
-            Op::Subsd(src, dst) => fmt_binary(f, arena, "subsd", *src, *dst),
+            Op::SubFp(src, dst, size) => {
+                fmt_binary_fp(f, arena, "subs", *size, *src, *dst)
+            }
 
             // Bitwise / shifts
             Op::Shl(src, dst, size) => {
@@ -237,14 +261,26 @@ impl<'a> AsmMir<'a> {
             Op::Xor(src, dst, size) => {
                 fmt_binary_size(f, arena, "xor", *size, *src, *dst)
             }
-            Op::Xorpd(src, dst) => fmt_binary(f, arena, "xorpd", *src, *dst),
+            Op::XorFp(src, dst, size) => {
+                fmt_binary_fp(f, arena, "xorp", *size, *src, *dst)
+            }
 
             // Conversion
-            Op::Cvttsd2si(src, dst, size) => {
-                fmt_binary_size(f, arena, "cvttsd2si", *size, *src, *dst)
+            Op::CvtFpToInt(src, dst, size) => {
+                let from = FpSuffix(operand_size(arena, *src));
+                let mnemonic = format!("cvtt{from}2si");
+                fmt_binary_size(f, arena, &mnemonic, *size, *src, *dst)
             }
-            Op::Cvtsi2sd(src, dst, size) => {
-                fmt_binary_size(f, arena, "cvtsi2sd", *size, *src, *dst)
+            Op::CvtIntToFp(src, dst, size) => {
+                let to = FpSuffix(operand_size(arena, *dst));
+                let mnemonic = format!("cvtsi2{to}");
+                fmt_binary_size(f, arena, &mnemonic, *size, *src, *dst)
+            }
+            Op::CvtFpToFp(src, dst) => {
+                let from = FpSuffix(operand_size(arena, *src));
+                let to = FpSuffix(operand_size(arena, *dst));
+                let mnemonic = format!("cvt{from}2{to}");
+                fmt_binary(f, arena, &mnemonic, *src, *dst)
             }
             Op::Cqo(size) => {
                 if *size == 8 {
@@ -258,8 +294,8 @@ impl<'a> AsmMir<'a> {
             Op::Cmp(src, dst, size) => {
                 fmt_binary_size(f, arena, "cmp", *size, *src, *dst)
             }
-            Op::Ucomisd(src, dst) => {
-                fmt_binary(f, arena, "ucomisd", *src, *dst)
+            Op::CmpFp(src, dst, size) => {
+                fmt_binary_fp(f, arena, "ucomis", *size, *src, *dst)
             }
 
             // Control flow
@@ -327,6 +363,18 @@ fn fmt_binary_size(
             AsmMir { arena, id: dst }
         ),
     )
+}
+
+fn fmt_binary_fp(
+    f: &mut std::fmt::Formatter<'_>,
+    arena: &MirArena,
+    mnemonic: &str,
+    size: usize,
+    src: MirId,
+    dst: MirId,
+) -> std::fmt::Result {
+    let precision = if size == 4 { "s" } else { "d" };
+    fmt_binary(f, arena, &format!("{mnemonic}{precision}"), src, dst)
 }
 
 fn fmt_binary(
@@ -414,6 +462,10 @@ fn fmt_init_value(
     init: MirId,
 ) -> usize {
     match &arena[init] {
+        Mir::Object(Object::InitFloat(value)) => {
+            writeln!(f, "\t.long 0x{:08x}", value.to_bits()).unwrap();
+            4
+        }
         Mir::Object(Object::InitDouble(value)) => {
             writeln!(f, "\t.quad 0x{:016x}", value.to_bits()).unwrap();
             8

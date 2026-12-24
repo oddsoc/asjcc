@@ -137,6 +137,7 @@ fn operand_type(tac: &TacArena, id: TacId) -> TypeRef {
             | Operand::Pseudo(ty, _)
             | Operand::Sym(ty, _),
         ) => ty.clone(),
+        Tac::Operand(Operand::Float(_)) => float_type(),
         Tac::Operand(Operand::Double(_)) => double_type(),
         _ => unreachable!(),
     }
@@ -175,7 +176,7 @@ fn is_interchangeable(ty0: &TypeRef, ty1: &TypeRef) -> bool {
 
     size_of(ty0) == size_of(ty1)
         && is_signed(ty0) == is_signed(ty1)
-        && is_double_type(ty0) == is_double_type(ty1)
+        && is_fp_type(ty0) == is_fp_type(ty1)
 }
 
 fn optimise_function(

@@ -1115,6 +1115,16 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                     }
                     has_short = true;
                 }
+                "float" => {
+                    if type_specs.len() > 1 {
+                        return Err(error(Parsing(
+                            ParsingError::InvalidTypeSpecifier,
+                        )));
+                    }
+                    let node = self.alloc(AstKind::Double);
+                    self.arena[node].ty = float_type();
+                    return Ok(node);
+                }
                 "double" => {
                     if has_double || has_short {
                         return Err(error(Parsing(
@@ -2174,6 +2184,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 | Tag::Short
                 | Tag::Int
                 | Tag::Long
+                | Tag::Float
                 | Tag::Double
                 | Tag::Void
                 | Tag::Struct
@@ -2219,6 +2230,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             Ok("signed".to_string())
         } else if accept!(self, Tag::Unsigned) {
             Ok("unsigned".to_string())
+        } else if accept!(self, Tag::Float) {
+            Ok("float".to_string())
         } else if accept!(self, Tag::Double) {
             Ok("double".to_string())
         } else if accept!(self, Tag::Void) {
@@ -2957,6 +2970,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             self.const_unsigned_long()?
         } else if peek!(self, Tag::ConstUnsignedLongLong, _) {
             self.const_unsigned_long_long()?
+        } else if peek!(self, Tag::ConstFloat, _) {
+            self.const_float()?
         } else if peek!(self, Tag::ConstDouble, _) {
             self.const_double()?
         } else if peek!(self, Tag::ConstChar, _) {
@@ -3128,6 +3143,16 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         let value = yank!(self, Tag::ConstUnsignedLong);
         let node = self.alloc(AstKind::ConstUnsignedLong(value));
         self.arena[node].ty = long_type(false);
+
+        Ok(node)
+    }
+
+    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
+    fn const_float(&mut self) -> Result<AstId, Error> {
+        expect!(self, Tag::ConstFloat, _);
+        let value = yank!(self, Tag::ConstFloat);
+        let node = self.alloc(AstKind::ConstFloat(value));
+        self.arena[node].ty = float_type();
 
         Ok(node)
     }

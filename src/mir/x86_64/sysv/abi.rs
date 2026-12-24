@@ -62,6 +62,12 @@ impl Abi for SysvAbi {
     fn long_long_alignment(&self) -> usize {
         8
     }
+    fn float_size(&self) -> usize {
+        4
+    }
+    fn float_alignment(&self) -> usize {
+        4
+    }
     fn double_size(&self) -> usize {
         8
     }

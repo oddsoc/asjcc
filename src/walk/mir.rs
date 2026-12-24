@@ -45,8 +45,9 @@ impl Tree for MirStage {
                 | Op::Mov(a, b, ..)
                 | Op::Movsx(a, b, ..)
                 | Op::Movzx(a, b, ..)
-                | Op::Cvttsd2si(a, b, ..)
-                | Op::Cvtsi2sd(a, b, ..)
+                | Op::CvtFpToInt(a, b, ..)
+                | Op::CvtFpToFp(a, b)
+                | Op::CvtIntToFp(a, b, ..)
                 | Op::Imul(a, b, ..)
                 | Op::Add(a, b, ..)
                 | Op::Sub(a, b, ..)
@@ -68,13 +69,13 @@ impl Tree for MirStage {
                         None
                     }
                 }
-                Op::Movsd(a, b)
-                | Op::Xorpd(a, b)
-                | Op::Ucomisd(a, b)
-                | Op::Addsd(a, b)
-                | Op::Subsd(a, b)
-                | Op::Mulsd(a, b)
-                | Op::Divsd(a, b) => match index {
+                Op::MovFp(a, b, _)
+                | Op::XorFp(a, b, _)
+                | Op::CmpFp(a, b, _)
+                | Op::AddFp(a, b, _)
+                | Op::SubFp(a, b, _)
+                | Op::MulFp(a, b, _)
+                | Op::DivFp(a, b, _) => match index {
                     0 => Some(*a),
                     1 => Some(*b),
                     _ => None,
@@ -122,6 +123,7 @@ impl Tree for MirStage {
                 Object::Function { mir, .. } => mir.get(index).copied(),
                 Object::Data { inits, .. } => inits.get(index).copied(),
                 Object::InitInteger { .. }
+                | Object::InitFloat(_)
                 | Object::InitDouble(_)
                 | Object::InitString { .. }
                 | Object::InitSym(..) => None,
@@ -147,11 +149,12 @@ pub trait MirVisitor {
             Mir::Op(Op::Ret(_)) => self.visit_ret(stage, id),
             Mir::Op(Op::Lea(..)) => self.visit_lea(stage, id),
             Mir::Op(Op::Mov(..)) => self.visit_mov(stage, id),
-            Mir::Op(Op::Movsd(..)) => self.visit_movsd(stage, id),
+            Mir::Op(Op::MovFp(..)) => self.visit_mov_fp(stage, id),
             Mir::Op(Op::Movsx(..)) => self.visit_movsx(stage, id),
             Mir::Op(Op::Movzx(..)) => self.visit_movzx(stage, id),
-            Mir::Op(Op::Cvttsd2si(..)) => self.visit_cvttsd2si(stage, id),
-            Mir::Op(Op::Cvtsi2sd(..)) => self.visit_cvtsi2sd(stage, id),
+            Mir::Op(Op::CvtFpToInt(..)) => self.visit_cvt_fp_to_int(stage, id),
+            Mir::Op(Op::CvtFpToFp(..)) => self.visit_cvt_fp_to_fp(stage, id),
+            Mir::Op(Op::CvtIntToFp(..)) => self.visit_cvt_int_to_fp(stage, id),
             Mir::Op(Op::Not(..)) => self.visit_not(stage, id),
             Mir::Op(Op::Neg(..)) => self.visit_neg(stage, id),
             Mir::Op(Op::Imul(..)) => self.visit_imul(stage, id),
@@ -165,9 +168,9 @@ pub trait MirVisitor {
             Mir::Op(Op::And(..)) => self.visit_and(stage, id),
             Mir::Op(Op::Or(..)) => self.visit_or(stage, id),
             Mir::Op(Op::Xor(..)) => self.visit_xor(stage, id),
-            Mir::Op(Op::Xorpd(..)) => self.visit_xorpd(stage, id),
+            Mir::Op(Op::XorFp(..)) => self.visit_xor_fp(stage, id),
             Mir::Op(Op::Cmp(..)) => self.visit_cmp(stage, id),
-            Mir::Op(Op::Ucomisd(..)) => self.visit_ucomisd(stage, id),
+            Mir::Op(Op::CmpFp(..)) => self.visit_cmp_fp(stage, id),
             Mir::Op(Op::Push(..)) => self.visit_push(stage, id),
             Mir::Op(Op::Pop(..)) => self.visit_pop(stage, id),
             Mir::Op(Op::Call(..)) => self.visit_call(stage, id),
@@ -177,10 +180,10 @@ pub trait MirVisitor {
             Mir::Op(Op::Jcc { .. }) => self.visit_jcc(stage, id),
             Mir::Op(Op::Setcc { .. }) => self.visit_setcc(stage, id),
             Mir::Op(Op::Cqo(_)) => self.visit_cqo(stage, id),
-            Mir::Op(Op::Addsd(..)) => self.visit_addsd(stage, id),
-            Mir::Op(Op::Subsd(..)) => self.visit_subsd(stage, id),
-            Mir::Op(Op::Mulsd(..)) => self.visit_mulsd(stage, id),
-            Mir::Op(Op::Divsd(..)) => self.visit_divsd(stage, id),
+            Mir::Op(Op::AddFp(..)) => self.visit_add_fp(stage, id),
+            Mir::Op(Op::SubFp(..)) => self.visit_sub_fp(stage, id),
+            Mir::Op(Op::MulFp(..)) => self.visit_mul_fp(stage, id),
+            Mir::Op(Op::DivFp(..)) => self.visit_div_fp(stage, id),
             Mir::Operand(Operand::Imm(_), _) => self.visit_imm(stage, id),
             Mir::Operand(Operand::Pseudo(_), _) => self.visit_pseudo(stage, id),
             Mir::Operand(Operand::Mem(..), _) => self.visit_mem(stage, id),
@@ -193,6 +196,9 @@ pub trait MirVisitor {
             Mir::Object(Object::Data { .. }) => self.visit_data(stage, id),
             Mir::Object(Object::InitInteger { .. }) => {
                 self.visit_init_integer(stage, id)
+            }
+            Mir::Object(Object::InitFloat(_)) => {
+                self.visit_init_float(stage, id)
             }
             Mir::Object(Object::InitDouble(_)) => {
                 self.visit_init_double(stage, id)
@@ -229,7 +235,7 @@ pub trait MirVisitor {
         Ok(())
     }
 
-    fn visit_movsd(
+    fn visit_mov_fp(
         &mut self,
         _s: &mut MirStage,
         _id: MirId,
@@ -253,7 +259,7 @@ pub trait MirVisitor {
         Ok(())
     }
 
-    fn visit_cvttsd2si(
+    fn visit_cvt_fp_to_int(
         &mut self,
         _s: &mut MirStage,
         _id: MirId,
@@ -261,7 +267,15 @@ pub trait MirVisitor {
         Ok(())
     }
 
-    fn visit_cvtsi2sd(
+    fn visit_cvt_fp_to_fp(
+        &mut self,
+        _s: &mut MirStage,
+        _id: MirId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn visit_cvt_int_to_fp(
         &mut self,
         _s: &mut MirStage,
         _id: MirId,
@@ -369,7 +383,7 @@ pub trait MirVisitor {
         Ok(())
     }
 
-    fn visit_xorpd(
+    fn visit_xor_fp(
         &mut self,
         _s: &mut MirStage,
         _id: MirId,
@@ -385,7 +399,7 @@ pub trait MirVisitor {
         Ok(())
     }
 
-    fn visit_ucomisd(
+    fn visit_cmp_fp(
         &mut self,
         _s: &mut MirStage,
         _id: MirId,
@@ -473,7 +487,7 @@ pub trait MirVisitor {
         Ok(())
     }
 
-    fn visit_addsd(
+    fn visit_add_fp(
         &mut self,
         _s: &mut MirStage,
         _id: MirId,
@@ -481,7 +495,7 @@ pub trait MirVisitor {
         Ok(())
     }
 
-    fn visit_subsd(
+    fn visit_sub_fp(
         &mut self,
         _s: &mut MirStage,
         _id: MirId,
@@ -489,7 +503,7 @@ pub trait MirVisitor {
         Ok(())
     }
 
-    fn visit_mulsd(
+    fn visit_mul_fp(
         &mut self,
         _s: &mut MirStage,
         _id: MirId,
@@ -497,7 +511,7 @@ pub trait MirVisitor {
         Ok(())
     }
 
-    fn visit_divsd(
+    fn visit_div_fp(
         &mut self,
         _s: &mut MirStage,
         _id: MirId,
@@ -586,6 +600,14 @@ pub trait MirVisitor {
     }
 
     fn visit_init_sym(
+        &mut self,
+        _s: &mut MirStage,
+        _id: MirId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn visit_init_float(
         &mut self,
         _s: &mut MirStage,
         _id: MirId,

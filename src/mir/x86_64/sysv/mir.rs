@@ -31,8 +31,8 @@ use crate::mir::MirGenerator as AbstractMirGenerator;
 use crate::mir::abi::Abi;
 
 use crate::types::{
-    TypeKind, TypeRef, alignment_of, as_base_type, double_type, is_array_type,
-    is_double_type, is_function_type, is_scalar_type, is_signed,
+    TypeKind, TypeRef, alignment_of, as_base_type, double_type, float_type,
+    is_array_type, is_fp_type, is_function_type, is_scalar_type, is_signed,
     is_struct_type, is_volatile, long_type, size_of,
 };
 
@@ -263,11 +263,12 @@ pub enum Op {
     Ret(Vec<Register>),
     Lea(MirId, MirId, usize),
     Mov(MirId, MirId, usize),
-    Movsd(MirId, MirId),
+    MovFp(MirId, MirId, usize),
     Movsx(MirId, MirId, usize),
     Movzx(MirId, MirId, usize),
-    Cvttsd2si(MirId, MirId, usize),
-    Cvtsi2sd(MirId, MirId, usize),
+    CvtFpToInt(MirId, MirId, usize),
+    CvtIntToFp(MirId, MirId, usize),
+    CvtFpToFp(MirId, MirId),
     Not(MirId, usize),
     Neg(MirId, usize),
     Imul(MirId, MirId, usize),
@@ -281,9 +282,9 @@ pub enum Op {
     And(MirId, MirId, usize),
     Or(MirId, MirId, usize),
     Xor(MirId, MirId, usize),
-    Xorpd(MirId, MirId),
+    XorFp(MirId, MirId, usize),
     Cmp(MirId, MirId, usize),
-    Ucomisd(MirId, MirId),
+    CmpFp(MirId, MirId, usize),
     Push(MirId, usize),
     Pop(MirId, usize),
     // The function, and the registers which hold its arguments.
@@ -294,10 +295,10 @@ pub enum Op {
     Jcc { cond: CondCode, label: MirId },
     Setcc { cond: CondCode, dst: MirId },
     Cqo(usize),
-    Addsd(MirId, MirId),
-    Subsd(MirId, MirId),
-    Mulsd(MirId, MirId),
-    Divsd(MirId, MirId),
+    AddFp(MirId, MirId, usize),
+    SubFp(MirId, MirId, usize),
+    MulFp(MirId, MirId, usize),
+    DivFp(MirId, MirId, usize),
 }
 
 #[derive(Debug, PartialEq, Clone)]
@@ -321,6 +322,7 @@ pub enum Object {
         size: usize,
         value: u64,
     },
+    InitFloat(f32),
     InitDouble(f64),
     InitString {
         size: usize,
@@ -401,7 +403,7 @@ pub struct MirStage {
 #[derive(Debug, Clone)]
 pub struct Pseudo {
     pub size: usize,
-    pub is_double: bool,
+    pub is_fp: bool,
 }
 
 pub struct MirGenerator {
@@ -412,7 +414,8 @@ pub struct MirGenerator {
     next_label: usize,
     aliased: HashSet<String>,
     pseudos: Vec<Pseudo>,
-    fp_consts: Vec<u64>,
+    // The bits of each floating point constant, and its size.
+    fp_consts: Vec<(u64, usize)>,
     stack_top: i32,
     tac_arena: TacArena,
     abi: SysvAbi,
@@ -455,9 +458,9 @@ impl MirGenerator {
         self.alloc(Mir::Operand(Operand::Reg(reg), size))
     }
 
-    fn pseudo(&mut self, size: usize, is_double: bool) -> MirId {
+    fn pseudo(&mut self, size: usize, is_fp: bool) -> MirId {
         let id = self.pseudos.len();
-        self.pseudos.push(Pseudo { size, is_double });
+        self.pseudos.push(Pseudo { size, is_fp });
         self.alloc(Mir::Operand(Operand::Pseudo(id), size))
     }
 
@@ -494,9 +497,9 @@ impl MirGenerator {
         }
     }
 
-    fn mov_scalar(&mut self, is_double: bool, src: MirId, dst: MirId) {
-        if is_double {
-            self.emit_op(Op::Movsd(src, dst));
+    fn mov_scalar(&mut self, is_fp: bool, src: MirId, dst: MirId) {
+        if is_fp {
+            self.emit_op(Op::MovFp(src, dst, self.operand_size(dst)));
         } else {
             self.mov(src, dst);
         }
@@ -561,7 +564,7 @@ impl MirGenerator {
             && !is_volatile(ty)
             && !self.aliased.contains(name);
         let var = if is_in_reg {
-            self.pseudo(size, is_double_type(ty))
+            self.pseudo(size, is_fp_type(ty))
         } else {
             let stack_align = self.abi.stack_alignment();
             let align = if size >= stack_align {
@@ -576,33 +579,37 @@ impl MirGenerator {
         var
     }
 
-    fn double(&mut self, value: f64) -> MirId {
-        let bits = value.to_bits();
+    fn fp_const(&mut self, bits: u64, size: usize) -> MirId {
+        let value = (bits, size);
         let idx = self
             .fp_consts
             .iter()
-            .position(|c| *c == bits)
+            .position(|c| *c == value)
             .unwrap_or_else(|| {
-                self.fp_consts.push(bits);
+                self.fp_consts.push(value);
                 self.fp_consts.len() - 1
             });
 
-        self.alloc(Mir::Operand(Operand::Sym(format!(".LC{idx}"), 0), 8))
+        self.alloc(Mir::Operand(Operand::Sym(format!(".LC{idx}"), 0), size))
     }
 
     fn emit_fp_consts(&mut self) {
-        for (idx, bits) in
+        for (idx, (bits, size)) in
             std::mem::take(&mut self.fp_consts).into_iter().enumerate()
         {
-            let init = self
-                .alloc(Mir::Object(Object::InitDouble(f64::from_bits(bits))));
+            let init = if size == 4 {
+                Object::InitFloat(f32::from_bits(bits as u32))
+            } else {
+                Object::InitDouble(f64::from_bits(bits))
+            };
+            let init = self.alloc(Mir::Object(init));
             let data = self.alloc(Mir::Object(Object::Data {
                 name: format!(".LC{idx}"),
                 global: false,
                 read_only: true,
                 inits: vec![init],
-                alignment: 8,
-                total_size: 8,
+                alignment: size,
+                total_size: size,
             }));
             self.emit(data);
         }
@@ -613,7 +620,12 @@ impl MirGenerator {
             Tac::Operand(tac::Operand::Integer { ty, value }) => {
                 self.imm(value, size_of(&ty))
             }
-            Tac::Operand(tac::Operand::Double(value)) => self.double(value),
+            Tac::Operand(tac::Operand::Float(value)) => {
+                self.fp_const(value.to_bits() as u64, 4)
+            }
+            Tac::Operand(tac::Operand::Double(value)) => {
+                self.fp_const(value.to_bits(), 8)
+            }
             Tac::Operand(tac::Operand::Pseudo(ty, name)) => {
                 self.variable(&ty, &name)
             }
@@ -632,13 +644,14 @@ impl MirGenerator {
                 | tac::Operand::Pseudo(ty, _)
                 | tac::Operand::Sym(ty, _),
             ) => ty.clone(),
+            Tac::Operand(tac::Operand::Float(_)) => float_type(),
             Tac::Operand(tac::Operand::Double(_)) => double_type(),
             _ => unreachable!(),
         }
     }
 
-    fn is_double(&self, id: TacId) -> bool {
-        is_double_type(&self.operand_type(id))
+    fn is_fp(&self, id: TacId) -> bool {
+        is_fp_type(&self.operand_type(id))
     }
 
     fn unary(&mut self, src: TacId, dst: TacId, op: fn(MirId, usize) -> Op) {
@@ -666,20 +679,21 @@ impl MirGenerator {
         self.emit_op(op(v1, v2, size));
     }
 
-    fn double_binary(
+    fn fp_binary(
         &mut self,
         lhs: TacId,
         rhs: TacId,
         dst: TacId,
-        op: fn(MirId, MirId) -> Op,
+        op: fn(MirId, MirId, usize) -> Op,
     ) {
         let v0 = self.operand(lhs);
         let v1 = self.operand(rhs);
         let v2 = self.operand(dst);
         debug_assert!(v1 != v2 || v0 == v2);
 
-        self.emit_op(Op::Movsd(v0, v2));
-        self.emit_op(op(v1, v2));
+        let size = self.operand_size(v2);
+        self.emit_op(Op::MovFp(v0, v2, size));
+        self.emit_op(op(v1, v2, size));
     }
 
     fn arithmetic(
@@ -688,10 +702,10 @@ impl MirGenerator {
         rhs: TacId,
         dst: TacId,
         op: fn(MirId, MirId, usize) -> Op,
-        double_op: fn(MirId, MirId) -> Op,
+        fp_op: fn(MirId, MirId, usize) -> Op,
     ) {
-        if self.is_double(dst) {
-            self.double_binary(lhs, rhs, dst, double_op);
+        if self.is_fp(dst) {
+            self.fp_binary(lhs, rhs, dst, fp_op);
         } else {
             self.binary(lhs, rhs, dst, op);
         }
@@ -808,8 +822,8 @@ impl MirGenerator {
         self.setcc(cond, dst);
     }
 
-    // Equality of doubles also depends on whether either of them is a NaN.
-    fn store_double_equality(&mut self, equal: bool, dst: MirId) {
+    // Floating point equality also depends on whether either is a NaN.
+    fn store_fp_equality(&mut self, equal: bool, dst: MirId) {
         let parity = self.pseudo(1, false);
         let low = self.low_bytes(dst, 1);
 
@@ -830,11 +844,12 @@ impl MirGenerator {
         self.emit_op(Op::Cmp(src, dst, size));
     }
 
-    fn cmp_zero(&mut self, operand: MirId, is_double: bool) {
-        if is_double {
-            let zero = self.pseudo(8, true);
-            self.emit_op(Op::Xorpd(zero, zero));
-            self.emit_op(Op::Ucomisd(operand, zero));
+    fn cmp_zero(&mut self, operand: MirId, is_fp: bool) {
+        if is_fp {
+            let size = self.operand_size(operand);
+            let zero = self.pseudo(size, true);
+            self.emit_op(Op::XorFp(zero, zero, size));
+            self.emit_op(Op::CmpFp(operand, zero, size));
         } else {
             let zero = self.imm(0, self.operand_size(operand));
             self.cmp(zero, operand);
@@ -842,13 +857,13 @@ impl MirGenerator {
     }
 
     fn not(&mut self, src: TacId, dst: TacId) {
-        let is_double = self.is_double(src);
+        let is_fp = self.is_fp(src);
         let v0 = self.operand(src);
         let v1 = self.operand(dst);
 
-        self.cmp_zero(v0, is_double);
-        if is_double {
-            self.store_double_equality(true, v1);
+        self.cmp_zero(v0, is_fp);
+        if is_fp {
+            self.store_fp_equality(true, v1);
         } else {
             self.store_cond(CondCode::Eq, v1);
         }
@@ -859,9 +874,9 @@ impl MirGenerator {
         let v1 = self.operand(rhs);
         let v2 = self.operand(dst);
 
-        if self.is_double(lhs) {
-            self.emit_op(Op::Ucomisd(v1, v0));
-            self.store_double_equality(equal, v2);
+        if self.is_fp(lhs) {
+            self.emit_op(Op::CmpFp(v1, v0, self.operand_size(v0)));
+            self.store_fp_equality(equal, v2);
         } else {
             self.cmp(v1, v0);
             let cond = if equal { CondCode::Eq } else { CondCode::NotEq };
@@ -881,9 +896,9 @@ impl MirGenerator {
         let v1 = self.operand(rhs);
         let v2 = self.operand(dst);
 
-        // With a NaN the flags are the same as for less than, so doubles are
+        // With a NaN the flags are the same as for less than, so these are
         // only ever tested for being greater.
-        let cond = if self.is_double(lhs) {
+        let cond = if self.is_fp(lhs) {
             let (v0, v1, cond) = match cond {
                 CondCode::Less => (v1, v0, CondCode::Above),
                 CondCode::LessOrEq => (v1, v0, CondCode::AboveOrEq),
@@ -891,7 +906,7 @@ impl MirGenerator {
                 CondCode::GreaterOrEq => (v0, v1, CondCode::AboveOrEq),
                 _ => unreachable!(),
             };
-            self.emit_op(Op::Ucomisd(v1, v0));
+            self.emit_op(Op::CmpFp(v1, v0, self.operand_size(v0)));
             cond
         } else {
             self.cmp(v1, v0);
@@ -909,13 +924,13 @@ impl MirGenerator {
     }
 
     fn conditional_jump(&mut self, on_zero: bool, expr: TacId, label: TacId) {
-        let is_double = self.is_double(expr);
+        let is_fp = self.is_fp(expr);
         let v0 = self.operand(expr);
         let label = self.operand(label);
 
-        self.cmp_zero(v0, is_double);
+        self.cmp_zero(v0, is_fp);
 
-        match (on_zero, is_double) {
+        match (on_zero, is_fp) {
             (true, false) => {
                 self.emit_op(Op::Jcc {
                     cond: CondCode::Eq,
@@ -939,7 +954,7 @@ impl MirGenerator {
                     cond: CondCode::NotEq,
                     label,
                 });
-                if is_double {
+                if is_fp {
                     self.emit_op(Op::Jcc {
                         cond: CondCode::Parity,
                         label,
@@ -983,13 +998,13 @@ impl MirGenerator {
 
     fn copy(&mut self, ty: &TypeRef, src: MirId, dst: MirId) {
         if is_scalar_type(ty) {
-            self.mov_scalar(is_double_type(ty), src, dst);
+            self.mov_scalar(is_fp_type(ty), src, dst);
         } else {
             self.copy_bytes(src, dst, size_of(ty));
         }
     }
 
-    fn int_to_double(&mut self, src: TacId, dst: TacId) {
+    fn int_to_fp(&mut self, src: TacId, dst: TacId) {
         let signed = is_signed(&self.operand_type(src));
         let mut v0 = self.operand(src);
         let v1 = self.operand(dst);
@@ -1000,7 +1015,7 @@ impl MirGenerator {
             v0 = wide;
         }
 
-        self.emit_op(Op::Cvtsi2sd(v0, v1, self.operand_size(v0)));
+        self.emit_op(Op::CvtIntToFp(v0, v1, self.operand_size(v0)));
     }
 
     fn assign_args(&self, args: &[TacId], first_gp_reg: usize) -> ArgLocs {
@@ -1119,7 +1134,7 @@ impl MirGenerator {
         let ty = self.operand_type(arg);
         let v0 = self.operand(arg);
 
-        if is_scalar_type(&ty) && !is_double_type(&ty) {
+        if is_scalar_type(&ty) && !is_fp_type(&ty) {
             // Reading all of an eightbyte is only safe from a register.
             let v0 = if is_memory(&self.arena[v0.0]) && size_of(&ty) < 8 {
                 let whole = self.pseudo(size_of(&ty), false);
@@ -1241,17 +1256,17 @@ impl MirGenerator {
             tac::Op::Neg { src, dst, .. } => self.unary(*src, *dst, Op::Neg),
             tac::Op::Not { src, dst, .. } => self.not(*src, *dst),
             tac::Op::Add { lhs, rhs, dst, .. } => {
-                self.arithmetic(*lhs, *rhs, *dst, Op::Add, Op::Addsd)
+                self.arithmetic(*lhs, *rhs, *dst, Op::Add, Op::AddFp)
             }
             tac::Op::Sub { lhs, rhs, dst, .. } => {
-                self.arithmetic(*lhs, *rhs, *dst, Op::Sub, Op::Subsd)
+                self.arithmetic(*lhs, *rhs, *dst, Op::Sub, Op::SubFp)
             }
             // The low half of a product doesn't depend on the signs.
             tac::Op::Mul { lhs, rhs, dst, .. } => {
-                self.arithmetic(*lhs, *rhs, *dst, Op::Imul, Op::Mulsd)
+                self.arithmetic(*lhs, *rhs, *dst, Op::Imul, Op::MulFp)
             }
             tac::Op::Xor { lhs, rhs, dst, .. } => {
-                self.arithmetic(*lhs, *rhs, *dst, Op::Xor, Op::Xorpd)
+                self.arithmetic(*lhs, *rhs, *dst, Op::Xor, Op::XorFp)
             }
             tac::Op::And { lhs, rhs, dst, .. } => {
                 self.binary(*lhs, *rhs, *dst, Op::And)
@@ -1259,8 +1274,8 @@ impl MirGenerator {
             tac::Op::Or { lhs, rhs, dst, .. } => {
                 self.binary(*lhs, *rhs, *dst, Op::Or)
             }
-            tac::Op::Div { lhs, rhs, dst, .. } if self.is_double(*dst) => {
-                self.double_binary(*lhs, *rhs, *dst, Op::Divsd)
+            tac::Op::Div { lhs, rhs, dst, .. } if self.is_fp(*dst) => {
+                self.fp_binary(*lhs, *rhs, *dst, Op::DivFp)
             }
             tac::Op::Div { ty, lhs, rhs, dst } => {
                 self.divide(ty, *lhs, *rhs, *dst, Register::Rax)
@@ -1344,13 +1359,18 @@ impl MirGenerator {
                 let v1 = self.operand(*dst);
                 self.sign_extend(v0, v1);
             }
-            tac::Op::DoubleToInt { ty, src, dst }
-            | tac::Op::DoubleToUlong { ty, src, dst } => {
+            tac::Op::FpToInt { ty, src, dst }
+            | tac::Op::FpToUlong { ty, src, dst } => {
                 let v0 = self.operand(*src);
                 let v1 = self.operand(*dst);
-                self.emit_op(Op::Cvttsd2si(v0, v1, size_of(ty)));
+                self.emit_op(Op::CvtFpToInt(v0, v1, size_of(ty)));
             }
-            tac::Op::IntToDouble { src, dst } => self.int_to_double(*src, *dst),
+            tac::Op::FpToFp { src, dst } => {
+                let v0 = self.operand(*src);
+                let v1 = self.operand(*dst);
+                self.emit_op(Op::CvtFpToFp(v0, v1));
+            }
+            tac::Op::IntToFp { src, dst } => self.int_to_fp(*src, *dst),
             tac::Op::Jump(label) => {
                 let label = self.operand(*label);
                 self.emit_op(Op::Jmp(label));
@@ -1457,6 +1477,9 @@ impl MirGenerator {
                         size: size_of(ty),
                         value: *value,
                     })))
+                }
+                Tac::Operand(tac::Operand::Float(value)) => {
+                    Some(self.alloc(Mir::Object(Object::InitFloat(*value))))
                 }
                 Tac::Operand(tac::Operand::Double(value)) => {
                     Some(self.alloc(Mir::Object(Object::InitDouble(*value))))
@@ -1634,7 +1657,7 @@ fn classify_fields(ty: &TypeRef, off: usize, classes: &mut [Class]) {
                 );
             }
         }
-        TypeKind::Double => {}
+        TypeKind::Float | TypeKind::Double => {}
         _ => classes[off / 8] = Class::Integer,
     }
 }

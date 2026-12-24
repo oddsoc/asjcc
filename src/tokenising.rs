@@ -378,14 +378,12 @@ impl<'buf> Tokeniser<'buf> {
                 self.take_byte();
             }
             self.decimal_digits()?;
+        }
 
-            if self.peek_byte() == b'f'
-                || self.peek_byte() == b'F'
-                || self.peek_byte() == b'l'
-                || self.peek_byte() == b'L'
-            {
-                self.take_byte();
-            }
+        let number = self.tok.loc.end;
+        let is_float = matches!(self.peek_byte(), b'f' | b'F');
+        if is_float {
+            self.take_byte();
         }
 
         let ch = self.peek();
@@ -396,16 +394,15 @@ impl<'buf> Tokeniser<'buf> {
             )));
         }
 
-        let value = match self.text().parse::<f64>() {
-            Ok(val) => val,
-            Err(_) => {
-                return Err(error(Tokenising(
-                    TokenisingError::InvalidDoubleLiteral,
-                )));
-            }
+        let text = &self.buf[self.tok.loc.start..number];
+        let tag = if is_float {
+            text.parse().map(Tag::ConstFloat)
+        } else {
+            text.parse().map(Tag::ConstDouble)
         };
-
-        self.tok.tag = Tag::ConstDouble(value);
+        self.tok.tag = tag.map_err(|_| {
+            error(Tokenising(TokenisingError::InvalidDoubleLiteral))
+        })?;
         Ok(())
     }
 

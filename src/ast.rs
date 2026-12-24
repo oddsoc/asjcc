@@ -71,6 +71,7 @@ pub enum AstKind {
     ConstUnsignedInt(u32),
     ConstLong(i64),
     ConstUnsignedLong(u64),
+    ConstFloat(f32),
     ConstDouble(f64),
     ConstString(Vec<u8>),
     Void,

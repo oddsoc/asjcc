@@ -63,7 +63,7 @@ impl Fixup {
         let size = operand_size(&stage.mir.arena, src);
         let reg = Self::reg(stage, scratch, size);
         if scratch.is_xmm() {
-            self.emit(stage, Op::Movsd(src, reg));
+            self.emit(stage, Op::MovFp(src, reg, size));
         } else {
             self.emit(stage, Op::Mov(src, reg, size));
         }
@@ -117,7 +117,7 @@ impl Fixup {
         src: MirId,
         dst: MirId,
         size: usize,
-        is_double: bool,
+        is_fp: bool,
     ) {
         if is_same_place(stage, src, dst) {
             return;
@@ -128,7 +128,7 @@ impl Fixup {
             && (is_memory(&stage.mir[src])
                 || is_large_immediate(&stage.mir[src]))
         {
-            let scratch = if is_double {
+            let scratch = if is_fp {
                 Register::Xmm14
             } else {
                 Register::R11
@@ -137,8 +137,8 @@ impl Fixup {
         }
         let dst = self.address(stage, dst, Register::R10);
 
-        if is_double {
-            self.emit(stage, Op::Movsd(src, dst));
+        if is_fp {
+            self.emit(stage, Op::MovFp(src, dst, size));
         } else {
             self.emit(stage, Op::Mov(src, dst, size));
         }
@@ -149,7 +149,7 @@ impl Fixup {
         &mut self,
         stage: &mut MirStage,
         dst: MirId,
-        is_double: bool,
+        is_fp: bool,
         op: impl Fn(MirId) -> Op,
     ) {
         if !is_memory(&stage.mir[dst]) {
@@ -157,7 +157,7 @@ impl Fixup {
             return;
         }
 
-        let scratch = if is_double {
+        let scratch = if is_fp {
             Register::Xmm15
         } else {
             Register::R11
@@ -165,7 +165,7 @@ impl Fixup {
         let size = operand_size(&stage.mir.arena, dst);
         let reg = Self::reg(stage, scratch, size);
         self.emit(stage, op(reg));
-        self.copy(stage, reg, dst, size, is_double);
+        self.copy(stage, reg, dst, size, is_fp);
     }
 
     fn binary(
@@ -220,12 +220,13 @@ impl Fixup {
         self.emit(stage, Op::Mov(reg, dst, size));
     }
 
-    fn double_binary(
+    fn fp_binary(
         &mut self,
         stage: &mut MirStage,
         src: MirId,
         dst: MirId,
-        op: fn(MirId, MirId) -> Op,
+        size: usize,
+        op: fn(MirId, MirId, usize) -> Op,
         writes: bool,
     ) {
         let reg = if is_memory(&stage.mir[dst]) {
@@ -234,14 +235,20 @@ impl Fixup {
             dst
         };
 
-        self.emit(stage, op(src, reg));
+        self.emit(stage, op(src, reg, size));
 
         if writes && reg != dst {
-            self.emit(stage, Op::Movsd(reg, dst));
+            self.emit(stage, Op::MovFp(reg, dst, size));
         }
     }
 
-    fn xorpd(&mut self, stage: &mut MirStage, src: MirId, dst: MirId) {
+    fn xor_fp(
+        &mut self,
+        stage: &mut MirStage,
+        src: MirId,
+        dst: MirId,
+        size: usize,
+    ) {
         // This would need a memory operand to be 16 byte aligned.
         let src = if is_memory(&stage.mir[src]) {
             self.load(stage, src, XMM_SCRATCH[0])
@@ -249,7 +256,7 @@ impl Fixup {
             src
         };
 
-        self.double_binary(stage, src, dst, Op::Xorpd, true);
+        self.fp_binary(stage, src, dst, size, Op::XorFp, true);
     }
 
     fn movzx(
@@ -298,7 +305,7 @@ impl Fixup {
 
         match op {
             Op::Mov(src, dst, size) => self.copy(stage, src, dst, size, false),
-            Op::Movsd(src, dst) => self.copy(stage, src, dst, 8, true),
+            Op::MovFp(src, dst, size) => self.copy(stage, src, dst, size, true),
             Op::Movsx(src, dst, size) => {
                 self.write_reg(stage, dst, false, |dst| {
                     Op::Movsx(src, dst, size)
@@ -311,19 +318,22 @@ impl Fixup {
                     Op::Lea(src, dst, size)
                 });
             }
-            Op::Cvttsd2si(src, dst, size) => {
+            Op::CvtFpToInt(src, dst, size) => {
                 self.write_reg(stage, dst, false, |dst| {
-                    Op::Cvttsd2si(src, dst, size)
+                    Op::CvtFpToInt(src, dst, size)
                 })
             }
-            Op::Cvtsi2sd(src, dst, size) => {
+            Op::CvtFpToFp(src, dst) => {
+                self.write_reg(stage, dst, true, |dst| Op::CvtFpToFp(src, dst))
+            }
+            Op::CvtIntToFp(src, dst, size) => {
                 let src = if is_immediate(&stage.mir[src]) {
                     self.load(stage, src, Register::R10)
                 } else {
                     src
                 };
                 self.write_reg(stage, dst, true, |dst| {
-                    Op::Cvtsi2sd(src, dst, size)
+                    Op::CvtIntToFp(src, dst, size)
                 });
             }
             Op::Add(src, dst, size) => {
@@ -345,22 +355,22 @@ impl Fixup {
             Op::Cmp(src, dst, size) => self.cmp(stage, src, dst, size),
             Op::Idiv(src, size) => self.div(stage, src, size, Op::Idiv),
             Op::Div(src, size) => self.div(stage, src, size, Op::Div),
-            Op::Addsd(src, dst) => {
-                self.double_binary(stage, src, dst, Op::Addsd, true)
+            Op::AddFp(src, dst, size) => {
+                self.fp_binary(stage, src, dst, size, Op::AddFp, true)
             }
-            Op::Subsd(src, dst) => {
-                self.double_binary(stage, src, dst, Op::Subsd, true)
+            Op::SubFp(src, dst, size) => {
+                self.fp_binary(stage, src, dst, size, Op::SubFp, true)
             }
-            Op::Mulsd(src, dst) => {
-                self.double_binary(stage, src, dst, Op::Mulsd, true)
+            Op::MulFp(src, dst, size) => {
+                self.fp_binary(stage, src, dst, size, Op::MulFp, true)
             }
-            Op::Divsd(src, dst) => {
-                self.double_binary(stage, src, dst, Op::Divsd, true)
+            Op::DivFp(src, dst, size) => {
+                self.fp_binary(stage, src, dst, size, Op::DivFp, true)
             }
-            Op::Ucomisd(src, dst) => {
-                self.double_binary(stage, src, dst, Op::Ucomisd, false)
+            Op::CmpFp(src, dst, size) => {
+                self.fp_binary(stage, src, dst, size, Op::CmpFp, false)
             }
-            Op::Xorpd(src, dst) => self.xorpd(stage, src, dst),
+            Op::XorFp(src, dst, size) => self.xor_fp(stage, src, dst, size),
             Op::Push(src, size) => {
                 let src = if is_large_immediate(&stage.mir[src]) {
                     self.load(stage, src, Register::R11)

@@ -146,9 +146,9 @@ impl<'a> Function<'a> {
         }
     }
 
-    fn is_double(&self, node: NodeId) -> bool {
+    fn is_fp(&self, node: NodeId) -> bool {
         match self.pseudos.get(node.wrapping_sub(NR_REGS)) {
-            Some(id) => self.stage.pseudos[*id].is_double,
+            Some(id) => self.stage.pseudos[*id].is_fp,
             None => node >= GP_REGS.len(),
         }
     }
@@ -183,7 +183,7 @@ impl<'a> Function<'a> {
         };
 
         match op {
-            Op::Mov(src, dst, _) | Op::Movsd(src, dst) => {
+            Op::Mov(src, dst, _) | Op::MovFp(src, dst, _) => {
                 self.read(*src, &mut info);
                 self.write(*dst, &mut info);
                 info.copy = self.node(*src).zip(self.node(*dst));
@@ -191,13 +191,14 @@ impl<'a> Function<'a> {
             Op::Lea(src, dst, _)
             | Op::Movsx(src, dst, _)
             | Op::Movzx(src, dst, _)
-            | Op::Cvttsd2si(src, dst, _)
-            | Op::Cvtsi2sd(src, dst, _) => {
+            | Op::CvtFpToInt(src, dst, _)
+            | Op::CvtFpToFp(src, dst)
+            | Op::CvtIntToFp(src, dst, _) => {
                 self.read(*src, &mut info);
                 self.write(*dst, &mut info);
             }
             // The result is zero whatever it was before.
-            Op::Xor(src, dst, _) | Op::Xorpd(src, dst) if src == dst => {
+            Op::Xor(src, dst, _) | Op::XorFp(src, dst, _) if src == dst => {
                 self.write(*dst, &mut info);
             }
             Op::Add(src, dst, _)
@@ -209,16 +210,16 @@ impl<'a> Function<'a> {
             | Op::Shl(src, dst, _)
             | Op::Shr(src, dst, _)
             | Op::Sar(src, dst, _)
-            | Op::Xorpd(src, dst)
-            | Op::Addsd(src, dst)
-            | Op::Subsd(src, dst)
-            | Op::Mulsd(src, dst)
-            | Op::Divsd(src, dst) => {
+            | Op::XorFp(src, dst, _)
+            | Op::AddFp(src, dst, _)
+            | Op::SubFp(src, dst, _)
+            | Op::MulFp(src, dst, _)
+            | Op::DivFp(src, dst, _) => {
                 self.read(*src, &mut info);
                 self.read(*dst, &mut info);
                 self.write(*dst, &mut info);
             }
-            Op::Cmp(src, dst, _) | Op::Ucomisd(src, dst) => {
+            Op::Cmp(src, dst, _) | Op::CmpFp(src, dst, _) => {
                 self.read(*src, &mut info);
                 self.read(*dst, &mut info);
             }
@@ -359,11 +360,11 @@ impl<'a> Function<'a> {
     }
 
     fn interference(&self) -> Graph {
-        let is_double: Vec<bool> =
-            (0..self.merged.len()).map(|n| self.is_double(n)).collect();
+        let is_fp: Vec<bool> =
+            (0..self.merged.len()).map(|n| self.is_fp(n)).collect();
         let mut edges: Vec<Vec<NodeId>> = vec![Vec::new(); self.merged.len()];
         let mut add_edge = |a: NodeId, b: NodeId| {
-            if a != b && is_double[a] == is_double[b] {
+            if a != b && is_fp[a] == is_fp[b] {
                 edges[a].push(b);
                 edges[b].push(a);
             }
@@ -412,7 +413,7 @@ impl<'a> Function<'a> {
                 continue;
             }
 
-            let nr_colours = nr_regs(self.is_double(src));
+            let nr_colours = nr_regs(self.is_fp(src));
             let keep_src = src < NR_REGS
                 || (dst >= NR_REGS
                     && graph.edges[src].len() > graph.edges[dst].len());
@@ -459,12 +460,8 @@ impl<'a> Function<'a> {
     }
 }
 
-fn nr_regs(is_double: bool) -> usize {
-    if is_double {
-        XMM_REGS.len()
-    } else {
-        GP_REGS.len()
-    }
+fn nr_regs(is_fp: bool) -> usize {
+    if is_fp { XMM_REGS.len() } else { GP_REGS.len() }
 }
 
 struct Graph {
@@ -625,10 +622,10 @@ impl RegisterAllocator {
         let costs = func.spill_costs();
         let mut regs: HashMap<NodeId, Register> = HashMap::new();
 
-        for is_double in [false, true] {
+        for is_fp in [false, true] {
             let nodes: Vec<NodeId> = (0..func.merged.len())
                 .filter(|n| func.find(*n) == *n)
-                .filter(|n| func.is_double(*n) == is_double)
+                .filter(|n| func.is_fp(*n) == is_fp)
                 .collect();
             let colours = graph.colour(&nodes, &costs);
             let by_colour: HashMap<usize, Register> = nodes
