@@ -372,9 +372,21 @@ fn codegen(translations: &[Translation], config: &Config) {
     }
 }
 
+// System headers use plain C if they don't see a compiler which has the GNU
+// extensions. Without __TINYC__ they would also remove every attribute.
+const PREDEFINES: [&str; 6] = [
+    "-U__GNUC__",
+    "-U__SIZEOF_INT128__",
+    "-D__TINYC__",
+    "-D__STDC_NO_ATOMICS__",
+    "-D__STDC_NO_COMPLEX__",
+    "-D__STDC_NO_VLA__",
+];
+
 fn preprocess_cc(c_file: &PathBuf, config: &Config) -> Vec<u8> {
     let output = Command::new("cc")
         .args(["-E", "-std=c17"])
+        .args(PREDEFINES)
         .args(&config.preprocessor_args)
         .arg(c_file)
         .stderr(Stdio::inherit())
