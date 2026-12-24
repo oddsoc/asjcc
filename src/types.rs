@@ -97,13 +97,14 @@ impl BitField {
 
 #[derive(Debug, Clone)]
 pub struct Member {
-    pub name: String,
+    // An anonymous struct or union doesn't have one.
+    pub name: Option<String>,
     pub ty: TypeRef,
     pub offset: usize,
     pub bits: Option<BitField>,
 }
 
-// A member as it was declared. Only a bit-field has a width, or can be unnamed.
+// A member as it was declared. Only a bit-field has a width.
 struct Field {
     name: Option<String>,
     ty: TypeRef,
@@ -169,7 +170,7 @@ impl StructType {
 
             let bits = width.map(|width| BitField { start, width });
 
-            if let Some(name) = name {
+            if name.is_some() || width.is_none() {
                 alignment = alignment.max(member_align);
                 members.push(Member {
                     name,
@@ -204,8 +205,46 @@ impl StructType {
         self.layout.get().map_or(&[], |layout| &layout.unnamed)
     }
 
-    pub fn member(&self, name: &str) -> Option<&Member> {
-        self.members().iter().find(|member| member.name == name)
+    // Finds a member by name. The members of an anonymous struct or union can
+    // be used as if they belonged to the one it's in.
+    pub fn member(&self, name: &str) -> Option<Member> {
+        self.members().iter().find_map(|member| {
+            if let Some(member_name) = &member.name {
+                return (member_name == name).then(|| member.clone());
+            }
+
+            let TypeKind::Struct(def) = &member.ty.kind else {
+                return None;
+            };
+            let inner = def.member(name)?;
+
+            Some(Member {
+                ty: qualified_type(&inner.ty, qualifiers_of(&member.ty)),
+                offset: member.offset + inner.offset,
+                bits: inner.bits.map(|bits| BitField {
+                    start: member.offset * 8 + bits.start,
+                    width: bits.width,
+                }),
+                name: inner.name,
+            })
+        })
+    }
+
+    // The names which can be used for its members.
+    fn member_names(&self) -> Vec<String> {
+        self.members()
+            .iter()
+            .flat_map(|member| usable_names(&member.name, &member.ty))
+            .collect()
+    }
+}
+
+// The names which a member adds to those of the struct or union it's in.
+fn usable_names(name: &Option<String>, ty: &TypeRef) -> Vec<String> {
+    match (name, &ty.kind) {
+        (Some(name), _) => vec![name.clone()],
+        (None, TypeKind::Struct(def)) => def.member_names(),
+        _ => vec![],
     }
 }
 
@@ -2369,6 +2408,7 @@ impl TypeAnnotator {
         members: &[AstId],
     ) -> Result<(), Error> {
         let mut fields: Vec<Field> = Vec::new();
+        let mut names: Vec<String> = Vec::new();
 
         if self.is_parsing {
             self.completing.push(def.clone());
@@ -2384,6 +2424,7 @@ impl TypeAnnotator {
                     type_spec,
                     width,
                 } => (*name, *type_spec, Some(*width)),
+                AstKind::Struct { .. } => (None, member, None),
                 _ => unreachable!(),
             };
 
@@ -2395,14 +2436,14 @@ impl TypeAnnotator {
             } else if width.is_some_and(|width| width > size_of(&ty) * 8) {
                 TypeCheckingError::BitFieldTooWide
             } else if !is_complete_type(&ty) {
-                TypeCheckingError::IncompleteMember(name.unwrap())
-            } else if let Some(name) = &name
-                && fields.iter().any(|field| {
-                    field.name.as_ref().is_some_and(|other| other == name)
-                })
+                TypeCheckingError::IncompleteMember(name.unwrap_or_default())
+            } else if let Some(name) = usable_names(&name, &ty)
+                .into_iter()
+                .find(|name| names.contains(name))
             {
-                TypeCheckingError::DuplicateMember(name.clone())
+                TypeCheckingError::DuplicateMember(name)
             } else {
+                names.extend(usable_names(&name, &ty));
                 fields.push(Field { name, ty, width });
                 continue;
             };

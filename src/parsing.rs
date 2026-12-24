@@ -711,6 +711,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 match &self.arena[member].kind {
                     AstKind::Variable { type_spec, .. }
                     | AstKind::BitField { type_spec, .. } => *type_spec,
+                    AstKind::Struct { .. } => member,
                     _ => unreachable!(),
                 }
             }
@@ -724,6 +725,30 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             AstKind::Array { type_spec, .. } => Some(*type_spec),
             _ => None,
         }
+    }
+
+    fn member_type_spec(
+        &self,
+        type_spec: AstId,
+        name: &Token,
+    ) -> Option<AstId> {
+        let AstKind::Struct { def, .. } = &self.arena[type_spec].kind else {
+            return None;
+        };
+
+        def.member_nodes.get()?.iter().find_map(|&member| {
+            match &self.arena[member].kind {
+                AstKind::Variable {
+                    name: member_name,
+                    type_spec,
+                    ..
+                } if member_name.as_str(self.buf) == name.as_str(self.buf) => {
+                    Some(*type_spec)
+                }
+                AstKind::Struct { .. } => self.member_type_spec(member, name),
+                _ => None,
+            }
+        })
     }
 
     // Finds the declared type of an expression, as far as is needed to tell
@@ -747,25 +772,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 }
             }
             AstKind::Member { expr, name } => {
-                let type_spec = self.expr_type_spec(*expr)?;
-                let AstKind::Struct { def, .. } = &self.arena[type_spec].kind
-                else {
-                    return None;
-                };
-                def.member_nodes.get()?.iter().find_map(|&member| {
-                    match &self.arena[member].kind {
-                        AstKind::Variable {
-                            name: member_name,
-                            type_spec,
-                            ..
-                        } if member_name.as_str(self.buf)
-                            == name.as_str(self.buf) =>
-                        {
-                            Some(*type_spec)
-                        }
-                        _ => None,
-                    }
-                })
+                self.member_type_spec(self.expr_type_spec(*expr)?, name)
             }
             AstKind::Deref { expr } => match &self.arena[*expr].kind {
                 AstKind::AddrOf { expr } => self.expr_type_spec(*expr),
@@ -1537,6 +1544,12 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 );
             }
 
+            if self.is_anonymous_member(type_spec) {
+                expect!(self, Tag::Semicolon);
+                members.push(type_spec);
+                continue;
+            }
+
             loop {
                 let member = if peek!(self, Tag::Colon) {
                     None
@@ -1559,6 +1572,18 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         }
 
         Ok(members)
+    }
+
+    // Whether the member just read is a struct or union with neither a tag nor
+    // a name. A type name on its own doesn't declare a member.
+    fn is_anonymous_member(&self, type_spec: AstId) -> bool {
+        peek!(self, Tag::Semicolon)
+            && matches!(
+                &self.arena[type_spec].kind,
+                AstKind::Struct { tag: None, .. }
+            )
+            && self.state.tokens[0]
+                .is_some_and(|token| !matches!(token.tag, Tag::Identifier))
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
