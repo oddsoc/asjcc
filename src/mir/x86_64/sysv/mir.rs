@@ -2446,11 +2446,18 @@ fn classify_fields(ty: &TypeRef, off: usize, classes: &mut [Class]) -> bool {
                 let start = off * 8 + bits.start;
                 let end = off * 8 + bits.end();
 
-                // One which fills a whole integer is treated as one.
-                let is_whole = !bits.is_packed
-                    && matches!(bits.width, 16 | 32 | 64)
-                    && bits.start.is_multiple_of(bits.width);
-                if is_whole && !start.is_multiple_of(bits.width) {
+                // One which fills a whole integer is treated as one, as is any
+                // which is in a union.
+                let whole = if def.is_union {
+                    Some(bits.width.next_power_of_two().max(8))
+                } else {
+                    Some(bits.width).filter(|width| {
+                        !bits.is_packed
+                            && matches!(width, 16 | 32 | 64)
+                            && bits.start.is_multiple_of(*width)
+                    })
+                };
+                if whole.is_some_and(|width| !start.is_multiple_of(width)) {
                     return false;
                 }
 

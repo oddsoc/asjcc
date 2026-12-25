@@ -26,6 +26,7 @@ mod directives;
 mod include;
 mod macros;
 mod output;
+pub mod packing;
 mod predefined;
 mod report;
 pub mod scanner;
@@ -45,6 +46,7 @@ use directives::Condition;
 use include::Directories;
 use macros::{BUILTINS, Macro, MacroKind};
 use output::Output;
+use packing::Packing;
 use scanner::{Kind, Scanner, Token};
 use source::{Origin, Sources};
 
@@ -95,6 +97,7 @@ pub struct Preprocessor {
     once: HashSet<(u64, u64)>,
     layers: Vec<Layer>,
     output: Output,
+    packing: Packing,
     // The next value of __COUNTER__.
     counter: usize,
     // When __DATE__ or __TIME__ was first used.

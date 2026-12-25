@@ -43,7 +43,7 @@ run_tests() {
     $cc --validate tests/array_decls.c
 
     # Each of these returns the number of the failed check.
-    for name in int_literals unary_plus comma for_decls const_exprs enums declarators typedefs qualifiers function_pointers address_consts redeclarations shorts floats variadic_calls variadic_defs bit_fields anonymous_members flexible_arrays array_params attributes headers bools offsets atomics string_labels struct_cycles long_doubles fp_literals designators switches conditions addressing predefined_macros own_headers; do
+    for name in int_literals unary_plus comma for_decls const_exprs enums declarators typedefs qualifiers function_pointers address_consts redeclarations shorts floats variadic_calls variadic_defs bit_fields anonymous_members flexible_arrays array_params attributes headers bools offsets atomics string_labels struct_cycles long_doubles fp_literals designators switches conditions addressing predefined_macros own_headers packing; do
         $cc -o target/$name tests/$name.c && target/$name \
             || echo "FAILED: tests/$name.c ($?)"
     done
@@ -61,10 +61,12 @@ run_tests() {
         || echo "FAILED: tests/includes.c ($?)"
 
     # What -E writes should compile to the same thing.
-    $cc -E -Itests/include -Itests/include/other -o target/includes.c \
-        tests/includes.c \
-        && $cc -o target/includes target/includes.c && target/includes \
-        || echo "FAILED: tests/includes.c with -E ($?)"
+    for name in includes packing; do
+        $cc -E -Itests/include -Itests/include/other -o target/$name.c \
+            tests/$name.c \
+            && $cc -o target/$name target/$name.c && target/$name \
+            || echo "FAILED: tests/$name.c with -E ($?)"
+    done
 
     $cc -o target/inline tests/inline.c tests/inline_other.c && target/inline \
         || echo "FAILED: tests/inline.c ($?)"

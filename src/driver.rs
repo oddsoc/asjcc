@@ -263,8 +263,9 @@ impl Source {
 
 fn parse_source(source: &Source) -> AstStage<'_> {
     let mut symtab = SymTab::new();
-    let mut parser = Parser::new(&source.text, &mut symtab)
-        .unwrap_or_else(|e| source.fail(&[e]));
+    let mut parser =
+        Parser::new(&source.text, source.preprocessor.packing(), &mut symtab)
+            .unwrap_or_else(|e| source.fail(&[e]));
     let (arena, root) =
         parser.parse().unwrap_or_else(|errors| source.fail(&errors));
 

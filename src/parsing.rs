@@ -33,6 +33,7 @@ use crate::errors::{
 };
 use crate::expr::*;
 use crate::long_double::LongDouble;
+use crate::preprocessing::packing::Packing;
 use crate::symtab::*;
 use crate::tokenising::{BuiltinFn, Token, TokenTag as Tag, Tokeniser};
 use crate::types::*;
@@ -207,6 +208,7 @@ struct ParserState<'buf> {
 
 pub struct Parser<'buf, 'sym> {
     buf: &'buf str,
+    packing: &'buf Packing,
     state: ParserState<'buf>,
     arena: AstArena<'buf>,
     symtab: &'sym mut SymTab,
@@ -301,10 +303,12 @@ fn precedence_of(tag: &Tag) -> i32 {
 impl<'buf, 'sym> Parser<'buf, 'sym> {
     pub fn new(
         buf: &'buf str,
+        packing: &'buf Packing,
         symtab: &'sym mut SymTab,
     ) -> Result<Self, Error> {
         let mut parser = Self {
             buf,
+            packing,
             state: ParserState {
                 tokeniser: Tokeniser::new(buf),
                 tokens: [None, None, None],
@@ -1521,6 +1525,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
         let members = if is_definition {
             let members = self.member_list()?;
+            let end = self.state.tokens[0].unwrap().loc.start;
             attributes.merge(self.attributes()?);
 
             if def.member_nodes.get().is_some()
@@ -1537,6 +1542,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 &def,
                 &members,
                 attributes,
+                self.packing.limit_at(end),
             )?;
             // A struct with a mistake in it stays incomplete.
             let nodes: Vec<AstId> = members.iter().map(|m| m.node).collect();

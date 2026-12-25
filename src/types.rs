@@ -156,7 +156,14 @@ impl StructType {
         self.is_complete.set(is_complete);
     }
 
-    fn complete(&self, fields: Vec<Field>, struct_attributes: Attributes) {
+    // The members can't be aligned to more than the maximum, if there is one.
+    fn complete(
+        &self,
+        fields: Vec<Field>,
+        struct_attributes: Attributes,
+        max_alignment: Option<u8>,
+    ) {
+        let max_align = max_alignment.map_or(usize::MAX, usize::from);
         let mut members = Vec::new();
         let mut unnamed = Vec::new();
         let mut alignment = 1;
@@ -177,10 +184,14 @@ impl StructType {
                 min_align
             } else {
                 natural_align.max(min_align)
-            };
+            }
+            .min(max_align);
             let unit = size_of(&ty) * 8;
             // A bit-field only starts on a new byte if it was asked to.
-            let bit_align = (attributes.alignment as usize * 8).max(1);
+            let bit_align =
+                ((attributes.alignment as usize).min(max_align) * 8).max(1);
+            // With a maximum, they all follow on from each other.
+            let is_loose = is_packed || max_alignment.is_some();
 
             let start = match width {
                 _ if self.is_union => 0,
@@ -190,7 +201,7 @@ impl StructType {
 
                     // A bit-field follows on from the member before it, unless
                     // it would cross a boundary of its type.
-                    if is_packed || start / unit == (start + width - 1) / unit {
+                    if is_loose || start / unit == (start + width - 1) / unit {
                         start
                     } else {
                         usize::next_multiple_of(start, unit.max(bit_align))
@@ -203,11 +214,15 @@ impl StructType {
             let bits = width.map(|width| BitField {
                 start,
                 width,
-                is_packed,
+                is_packed: is_loose,
             });
 
             if name.is_some() || width.is_none() {
                 alignment = alignment.max(member_align);
+                // With a maximum, a packed bit-field still aligns the struct.
+                if width.is_some() && max_alignment.is_some() {
+                    alignment = alignment.max(natural_align.min(max_align));
+                }
                 members.push(Member {
                     name,
                     ty,
@@ -520,6 +535,7 @@ pub fn struct_type_with(tag: &str, members: Vec<(String, TypeRef)>) -> TypeRef {
             })
             .collect(),
         Attributes::default(),
+        None,
     );
     struct_type(&Rc::new(def))
 }
@@ -2683,12 +2699,13 @@ pub fn complete_struct(
     def: &StructRef,
     members: &[MemberDecl],
     attributes: Attributes,
+    max_alignment: Option<u8>,
 ) -> Result<(), Error> {
     let mut annotator = TypeAnnotator::while_parsing();
     let fields = annotator.fields(arena, symtab, def, members);
     annotator.undo(arena);
 
-    def.complete(fields?, attributes);
+    def.complete(fields?, attributes, max_alignment);
     Ok(())
 }
 

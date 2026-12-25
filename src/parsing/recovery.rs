@@ -210,13 +210,17 @@ impl Parser<'_, '_> {
         // The bad token itself was never read, but it's after the next one.
         error.loc = if matches!(error.class, ErrorClass::Tokenising(_)) {
             let end = next.as_ref().map_or(0, |token| token.loc.end);
-            let rest = &self.buf[end..];
-            rest.split_whitespace().next().map(|bad| {
-                let start = end + rest.find(bad).unwrap_or(0);
-                SourceLoc {
-                    start,
-                    end: start + bad.len(),
-                }
+            let mut rest = self.buf[end..].trim_start();
+            // Lines which start with this aren't read as tokens.
+            while rest.starts_with('#') {
+                rest = rest.split_once('\n').map_or("", |(_, rest)| rest);
+                rest = rest.trim_start();
+            }
+
+            let start = self.buf.len() - rest.len();
+            rest.split_whitespace().next().map(|bad| SourceLoc {
+                start,
+                end: start + bad.len(),
             })
         } else {
             next.as_ref().or(last.as_ref()).map(|token| token.loc)

@@ -53,7 +53,9 @@ pub enum PreprocessingError {
     UnterminatedArguments(String),
     MacroRedefined(String),
     InvalidPragmaOperator,
-    UnsupportedPragma(String),
+    InvalidPack,
+    InvalidPackLimit(String),
+    PopWithoutPush,
     InvalidDirective(String),
     ExpectedHeader,
     FileNotFound(String),
@@ -287,8 +289,15 @@ impl PreprocessingError {
             PreprocessingError::InvalidPragmaOperator => {
                 "_Pragma needs a string in parentheses".to_string()
             }
-            PreprocessingError::UnsupportedPragma(name) => {
-                format!("unsupported pragma '{}'", name)
+            PreprocessingError::InvalidPack => {
+                "expected 'pack(<alignment>)', 'pack(push)' or 'pack(pop)'"
+                    .to_string()
+            }
+            PreprocessingError::InvalidPackLimit(limit) => {
+                format!("alignment must be 1, 2, 4, 8 or 16, not '{}'", limit)
+            }
+            PreprocessingError::PopWithoutPush => {
+                "nothing has been pushed for this 'pop'".to_string()
             }
             PreprocessingError::InvalidDirective(name) => {
                 format!("invalid directive '#{}'", name)

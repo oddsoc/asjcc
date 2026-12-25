@@ -99,6 +99,21 @@ impl Output {
         self.line = line;
     }
 
+    // Writes a #pragma pack on a line of its own, and returns where it ends.
+    pub fn write_pack(
+        &mut self,
+        limit: Option<u8>,
+        place: Origin,
+        sources: &Sources,
+    ) -> usize {
+        self.end_line();
+        self.go_to(place, sources);
+        let limit = limit.map_or(String::new(), |n| n.to_string());
+        self.text.push_str(&format!("#pragma pack({limit})\n"));
+        self.line += 1;
+        self.text.len()
+    }
+
     // Takes the text, but keeps the map of where it came from.
     pub fn finish(&mut self) -> String {
         self.end_line();

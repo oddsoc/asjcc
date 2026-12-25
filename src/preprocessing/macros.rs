@@ -398,6 +398,13 @@ impl Preprocessor {
         definition: &Rc<Macro>,
         name: &Token,
     ) -> Result<bool> {
+        // A pragma has to wait until what's before it has been written.
+        if let MacroKind::Builtin(Builtin::Pragma) = definition.kind
+            && self.is_expanding_alone()
+        {
+            return Ok(false);
+        }
+
         let mut arguments = Arguments::default();
         if let MacroKind::Function(parameters, _) = &definition.kind {
             if !self.take_opening()? {
@@ -467,7 +474,7 @@ impl Preprocessor {
             Builtin::Date => (Kind::String, quote(&self.date_and_time().0)),
             Builtin::Time => (Kind::String, quote(&self.date_and_time().1)),
             Builtin::Pragma => {
-                self.pragma_operator(name)?;
+                self.pragma_operator(name, context)?;
                 return Ok(None);
             }
             _ => number(self.has(builtin, name)?),
@@ -743,6 +750,13 @@ impl Preprocessor {
 
         self.layers.pop();
         Ok(expanded)
+    }
+
+    // Whether some tokens are being expanded before they're put where they belong.
+    fn is_expanding_alone(&self) -> bool {
+        self.layers
+            .iter()
+            .any(|layer| matches!(layer.kind, LayerKind::Alone))
     }
 
     fn stringise(&mut self, tokens: &[Token], operator: &Token) -> Token {

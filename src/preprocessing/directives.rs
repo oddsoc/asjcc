@@ -21,8 +21,11 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
+use std::path::Path;
+
 use super::scanner::{Kind, Scanner, Token};
-use super::{Preprocessor, Result};
+use super::source::ContextId;
+use super::{OpenFile, Preprocessor, Result};
 use crate::errors::PreprocessingError::*;
 
 // An #if which hasn't been ended yet.
@@ -280,9 +283,7 @@ impl Preprocessor {
             return Ok(());
         };
         match self.text(name) {
-            "pack" => {
-                Err(self.error(name, UnsupportedPragma("pack".to_string())))
-            }
+            "pack" => self.pack(name, &line[1..]),
             "once" => {
                 let identity = self.current_file().scanner.file.identity;
                 self.once.extend(identity);
@@ -292,7 +293,12 @@ impl Preprocessor {
         }
     }
 
-    pub(super) fn pragma_operator(&mut self, name: &Token) -> Result<()> {
+    // The string is read as though it was a file with a pragma in it.
+    pub(super) fn pragma_operator(
+        &mut self,
+        name: &Token,
+        context: ContextId,
+    ) -> Result<()> {
         let invalid = |this: &Self| this.error(name, InvalidPragmaOperator);
 
         if !self.take_opening()? {
@@ -305,11 +311,18 @@ impl Preprocessor {
         }
 
         let text = self.text(&string);
-        let content = &text[text.find('"').unwrap() + 1..];
-        if content.trim_start().starts_with("pack") {
-            return Err(self.error(name, UnsupportedPragma("pack".to_string())));
-        }
-        Ok(())
+        let content = &text[text.find('"').unwrap() + 1..text.len() - 1];
+        let content = content.replace("\\\"", "\"").replace("\\\\", "\\");
+
+        let file = self.sources.add(Path::new("<_Pragma>"), content.into());
+        self.files.push(OpenFile {
+            scanner: Scanner::new(file, Some(context)),
+            conditions: Vec::new(),
+            directory: None,
+        });
+        let line = self.rest_of_line();
+        self.files.pop();
+        self.pragma(&line?)
     }
 
     // The next token which isn't padding or a new line, without expanding macros.
@@ -421,6 +434,5 @@ __LINE__ __FILE__";
         check_error("#line 0x10", "expected a line number");
         check_error("#line 1 a", "expected the name of a file in quotes");
         check_error("#line 1 \"a", "expected the name of a file in quotes");
-        check_error("#pragma pack(1)", "unsupported pragma 'pack'");
     }
 }
