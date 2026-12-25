@@ -52,6 +52,10 @@ run_tests() {
         tests/options.c && target/options \
         || echo "FAILED: tests/options.c ($?)"
 
+    $cc -E -D OPTION=42 -DREMOVED -U REMOVED -o target/macros.c tests/macros.c \
+        && $cc -o target/macros target/macros.c && target/macros \
+        || echo "FAILED: tests/macros.c ($?)"
+
     $cc -Iinclude -o target/own_headers tests/own_headers.c && target/own_headers \
         || echo "FAILED: tests/own_headers.c ($?)"
 

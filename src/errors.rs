@@ -59,10 +59,12 @@ impl<'buf> LineIndex<'buf> {
             });
             start += line.len() + 1;
 
-            if line.starts_with("# ") {
-                file = marker_file(line);
+            if let Some(marked) = marker_line_number(line) {
+                file = marker_file(line).or(file);
+                number = marked;
+            } else {
+                number += 1;
             }
-            number = marker_line_number(line).unwrap_or(number + 1);
         }
 
         LineIndex { lines }
@@ -94,6 +96,39 @@ fn marker_line_number(line: &str) -> Option<usize> {
 pub struct Error {
     pub loc: Option<SourceLoc>,
     pub class: ErrorClass,
+}
+
+#[derive(Debug, Clone)]
+pub enum PreprocessingError {
+    ExpectedMacroName(String),
+    InvalidMacroName(String),
+    ExpectedMacroParameter(String),
+    DuplicateMacroParameter(String),
+    UnterminatedParameterList,
+    StringiseNeedsParameter,
+    PasteAtEnd,
+    UnterminatedVaOpt,
+    InvalidPaste(String, String),
+    WrongNumberOfArguments(String, usize, usize),
+    UnterminatedArguments(String),
+    MacroRedefined(String),
+    InvalidPragmaOperator,
+    UnsupportedPragma(String),
+    InvalidDirective(String),
+    UnsupportedDirective(String),
+    ErrorDirective(String),
+    WithoutIf(String),
+    AfterElse(String),
+    UnterminatedIf,
+    EmptyCondition,
+    ExpectedOperand(String),
+    InvalidOperand(String),
+    ExpectedOperator(String),
+    ExpectedInCondition(String),
+    DefinedNeedsName,
+    FloatInCondition,
+    DivisionByZero,
+    InvalidUtf8,
 }
 
 #[derive(Debug, Clone)]
@@ -240,11 +275,119 @@ pub enum SymbolError {
 #[derive(Debug, Clone)]
 #[allow(unused)]
 pub enum ErrorClass {
+    Preprocessing(PreprocessingError),
     Tokenising(TokenisingError),
     Parsing(ParsingError),
     TypeChecking(TypeCheckingError),
     Semantic(SemanticError),
     Symbolic(SymbolError),
+}
+
+impl From<PreprocessingError> for ErrorClass {
+    fn from(error: PreprocessingError) -> Self {
+        ErrorClass::Preprocessing(error)
+    }
+}
+
+impl PreprocessingError {
+    pub fn message(&self) -> String {
+        match self {
+            PreprocessingError::ExpectedMacroName(directive) => {
+                format!("#{} needs the name of a macro", directive)
+            }
+            PreprocessingError::InvalidMacroName(name) => {
+                format!("'{}' can't be the name of a macro", name)
+            }
+            PreprocessingError::ExpectedMacroParameter(got) => {
+                format!("expected a macro parameter but got '{}'", got)
+            }
+            PreprocessingError::DuplicateMacroParameter(name) => {
+                format!("duplicate macro parameter '{}'", name)
+            }
+            PreprocessingError::UnterminatedParameterList => {
+                "expected ')' after the macro's parameters".to_string()
+            }
+            PreprocessingError::StringiseNeedsParameter => {
+                "'#' must be followed by a macro parameter".to_string()
+            }
+            PreprocessingError::PasteAtEnd => {
+                "'##' can't be at either end of a macro".to_string()
+            }
+            PreprocessingError::UnterminatedVaOpt => {
+                "expected '(' and ')' after __VA_OPT__".to_string()
+            }
+            PreprocessingError::InvalidPaste(left, right) => {
+                format!("'{}' and '{}' can't be joined by '##'", left, right)
+            }
+            PreprocessingError::WrongNumberOfArguments(name, needs, got) => {
+                format!(
+                    "macro '{}' needs {} arguments but got {}",
+                    name, needs, got
+                )
+            }
+            PreprocessingError::UnterminatedArguments(name) => {
+                format!("expected ')' after the arguments of macro '{}'", name)
+            }
+            PreprocessingError::MacroRedefined(name) => {
+                format!("macro '{}' has been redefined", name)
+            }
+            PreprocessingError::InvalidPragmaOperator => {
+                "_Pragma needs a string in parentheses".to_string()
+            }
+            PreprocessingError::UnsupportedPragma(name) => {
+                format!("unsupported pragma '{}'", name)
+            }
+            PreprocessingError::InvalidDirective(name) => {
+                format!("invalid directive '#{}'", name)
+            }
+            PreprocessingError::UnsupportedDirective(name) => {
+                format!("unsupported directive '#{}'", name)
+            }
+            PreprocessingError::ErrorDirective(text) => {
+                format!("#error {}", text)
+            }
+            PreprocessingError::WithoutIf(directive) => {
+                format!("#{} without #if", directive)
+            }
+            PreprocessingError::AfterElse(directive) => {
+                format!("#{} after #else", directive)
+            }
+            PreprocessingError::UnterminatedIf => {
+                "expected #endif for this".to_string()
+            }
+            PreprocessingError::EmptyCondition => {
+                "expected an expression".to_string()
+            }
+            PreprocessingError::ExpectedOperand(operator) => {
+                format!("expected an operand after '{}'", operator)
+            }
+            PreprocessingError::InvalidOperand(token) => {
+                format!(
+                    "'{}' can't be used in a preprocessor expression",
+                    token
+                )
+            }
+            PreprocessingError::ExpectedOperator(token) => {
+                format!("expected an operator before '{}'", token)
+            }
+            PreprocessingError::ExpectedInCondition(token) => {
+                format!("expected '{}' in the expression", token)
+            }
+            PreprocessingError::DefinedNeedsName => {
+                "'defined' needs a name".to_string()
+            }
+            PreprocessingError::FloatInCondition => {
+                "a preprocessor expression can't have floating point constants"
+                    .to_string()
+            }
+            PreprocessingError::DivisionByZero => {
+                "division by zero in a preprocessor expression".to_string()
+            }
+            PreprocessingError::InvalidUtf8 => {
+                "this isn't valid UTF-8".to_string()
+            }
+        }
+    }
 }
 
 impl TokenisingError {
@@ -632,6 +775,7 @@ impl SymbolError {
 impl ErrorClass {
     pub fn message(&self) -> String {
         match self {
+            ErrorClass::Preprocessing(code) => code.message(),
             ErrorClass::Tokenising(code) => code.message(),
             ErrorClass::Parsing(code) => code.message(),
             ErrorClass::TypeChecking(code) => code.message(),
@@ -655,6 +799,14 @@ pub fn report_error(error: &Error, buf: &str, filename: &str) {
 }
 
 pub fn report_errors(errors: &[Error], buf: &str, filename: &str) {
+    report(errors, "error", buf, filename);
+}
+
+pub fn report_warning(warning: &Error, buf: &str, filename: &str) {
+    report(std::slice::from_ref(warning), "warning", buf, filename);
+}
+
+fn report(errors: &[Error], severity: &str, buf: &str, filename: &str) {
     let shown = &errors[..errors.len().min(MAX_ERRORS)];
     let index = LineIndex::new(buf);
     let line_width = shown
@@ -678,10 +830,11 @@ pub fn report_errors(errors: &[Error], buf: &str, filename: &str) {
             let token_len = buf[loc.start..loc.end].chars().count().max(1);
 
             eprintln!(
-                "{}:{}:{}: error: {}",
+                "{}:{}:{}: {}: {}",
                 filename,
                 line,
                 col,
+                severity,
                 error.class.message(),
             );
             for ctx in (1..=2).rev() {
@@ -710,7 +863,7 @@ pub fn report_errors(errors: &[Error], buf: &str, filename: &str) {
                 width = line_width,
             );
         } else {
-            eprintln!("{}: error: {}", filename, error.class.message());
+            eprintln!("{}: {}: {}", filename, severity, error.class.message());
         }
     }
 

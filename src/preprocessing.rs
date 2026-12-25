@@ -21,12 +21,347 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
+mod condition;
+mod directives;
+mod macros;
+mod output;
 pub mod scanner;
 pub mod source;
 
+use std::collections::HashMap;
+use std::path::Path;
+use std::rc::Rc;
 #[cfg(feature = "simd")]
 use std::simd::prelude::*;
 use std::string::FromUtf8Error;
+use std::{io, mem};
+
+use crate::errors::{
+    Error, ErrorClass, PreprocessingError, SourceLoc, error_at, report_error,
+    report_warning,
+};
+use directives::Condition;
+use macros::{BUILTINS, Macro, MacroKind};
+use output::Output;
+use scanner::{Kind, Scanner, Token, token_end};
+use source::{ContextId, FileId, Origin, Sources};
+
+// An error, and the file it's in.
+#[derive(Debug)]
+pub struct Failure {
+    file: FileId,
+    error: Error,
+}
+
+type Result<T, E = Failure> = std::result::Result<T, E>;
+
+#[derive(Debug)]
+struct OpenFile {
+    scanner: Scanner,
+    conditions: Vec<Condition>,
+}
+
+// Tokens which are read before any more of the file.
+#[derive(Debug)]
+struct Layer {
+    tokens: Vec<Token>,
+    pos: usize,
+    kind: LayerKind,
+}
+
+#[derive(Debug)]
+enum LayerKind {
+    // What a macro became. It's disabled until all of this has been read.
+    Macro(Rc<Macro>),
+    // Nothing past the end of these can be read until they've been removed.
+    Alone,
+    // Some which were put back.
+    Returned,
+}
+
+#[derive(Debug, Default)]
+pub struct Preprocessor {
+    sources: Sources,
+    macros: HashMap<Box<str>, Rc<Macro>>,
+    files: Vec<OpenFile>,
+    layers: Vec<Layer>,
+    output: Output,
+    // The next value of __COUNTER__.
+    counter: usize,
+}
+
+impl Preprocessor {
+    pub fn new() -> Self {
+        let mut preprocessor = Self::default();
+        for (name, builtin) in BUILTINS {
+            preprocessor.add_macro(name, MacroKind::Builtin(builtin));
+        }
+        preprocessor
+    }
+
+    // Takes the -D and -U options, each followed by its value.
+    pub fn add_options(&mut self, options: &[String]) -> Result<()> {
+        let mut text = String::new();
+
+        for [option, value] in options.as_chunks().0 {
+            text += &match (option.as_str(), value.split_once('=')) {
+                ("-D", Some((name, body))) => {
+                    format!("#define {name} {body}\n")
+                }
+                ("-D", None) => format!("#define {value} 1\n"),
+                ("-U", _) => format!("#undef {value}\n"),
+                _ => continue,
+            };
+        }
+
+        let path = Path::new("<command line>");
+        let file = self.sources.add(path, text.into());
+        self.process(Scanner::new(file, None))
+    }
+
+    pub fn run(&mut self, path: &Path) -> io::Result<Result<String>> {
+        let file = self.sources.load(path)?;
+        let result = self.process(Scanner::new(file, None));
+        Ok(result.map(|()| mem::take(&mut self.output).finish()))
+    }
+
+    fn process(&mut self, scanner: Scanner) -> Result<()> {
+        self.files.push(OpenFile {
+            scanner,
+            conditions: Vec::new(),
+        });
+
+        loop {
+            let token = self.next_token()?;
+            match token.kind {
+                Kind::End => break,
+                Kind::Newline => self.output.end_line(),
+                Kind::Padding | Kind::Separator => self.output.pad(&token),
+                _ => self.write(&token)?,
+            }
+        }
+
+        let file = self.files.pop().unwrap();
+        match file.conditions.last() {
+            Some(condition) => Err(self.error(
+                &condition.directive,
+                PreprocessingError::UnterminatedIf,
+            )),
+            None => Ok(()),
+        }
+    }
+
+    fn write(&mut self, token: &Token) -> Result<()> {
+        if token.file != source::SCRATCH
+            && !self.sources.get(token.file).is_valid(token)
+        {
+            return Err(self.error(token, PreprocessingError::InvalidUtf8));
+        }
+
+        let place = self.place(token);
+        self.output.write(token, place, &self.sources);
+        Ok(())
+    }
+
+    // The next token, once any macros have been expanded.
+    fn next_token(&mut self) -> Result<Token> {
+        loop {
+            let mut token = self.next_unexpanded()?;
+            if token.kind != Kind::Name || token.no_expand {
+                return Ok(token);
+            }
+
+            let Some(definition) = self.find_macro(&token) else {
+                return Ok(token);
+            };
+            if definition.disabled.get() {
+                token.no_expand = true;
+                return Ok(token);
+            }
+
+            let definition = definition.clone();
+            if !self.expand(&definition, &token)? {
+                return Ok(token);
+            }
+        }
+    }
+
+    fn next_unexpanded(&mut self) -> Result<Token> {
+        let Some(layer) = self.layers.last_mut() else {
+            return self.next_from_file();
+        };
+        if let Some(token) = layer.tokens.get(layer.pos) {
+            layer.pos += 1;
+            return Ok(*token);
+        }
+
+        // Every layer has had a token from somewhere.
+        let mut token = *layer.tokens.last().unwrap();
+        if let LayerKind::Alone = layer.kind {
+            token.kind = Kind::End;
+        } else {
+            token.kind = Kind::Separator;
+            self.leave_layer();
+        }
+        Ok(token)
+    }
+
+    fn next_from_file(&mut self) -> Result<Token> {
+        loop {
+            let token = self.scan()?;
+            if !token.first || !self.is_hash(&token) {
+                return Ok(token);
+            }
+            self.directive()?;
+        }
+    }
+
+    fn scan(&mut self) -> Result<Token> {
+        let scanner = &mut self.files.last_mut().unwrap().scanner;
+        scanner.next_token().map_err(|error| Failure {
+            file: scanner.file.id,
+            error,
+        })
+    }
+
+    fn leave_layer(&mut self) {
+        if let Some(Layer {
+            kind: LayerKind::Macro(definition),
+            ..
+        }) = self.layers.pop()
+        {
+            definition.disabled.set(false);
+        }
+    }
+
+    // Takes a ( if it's next, which it can be after the end of a macro or on another
+    // line.
+    fn take_opening(&mut self) -> Result<bool> {
+        let mut last_padding = None;
+
+        while let Some(layer) = self.layers.last_mut() {
+            if let Some(&token) = layer.tokens.get(layer.pos) {
+                if !token.is_padding() {
+                    let found = self.is(&token, "(");
+                    if found {
+                        self.layers.last_mut().unwrap().pos += 1;
+                    } else {
+                        self.return_padding(last_padding);
+                    }
+                    return Ok(found);
+                }
+                layer.pos += 1;
+                last_padding = combine_padding(last_padding, token);
+            } else if let LayerKind::Alone = layer.kind {
+                self.return_padding(last_padding);
+                return Ok(false);
+            } else {
+                let token = self.next_unexpanded()?;
+                last_padding = combine_padding(last_padding, token);
+            }
+        }
+
+        let start = self.files.last().unwrap().scanner.clone();
+        let mut token = self.scan()?;
+        while token.kind == Kind::Newline {
+            token = self.scan()?;
+        }
+
+        let found = self.is(&token, "(");
+        if !found {
+            self.files.last_mut().unwrap().scanner = start;
+            self.return_padding(last_padding);
+        }
+        Ok(found)
+    }
+
+    fn return_padding(&mut self, padding: Option<Token>) {
+        if let Some(token) = padding {
+            self.layers.push(Layer {
+                tokens: vec![token],
+                pos: 0,
+                kind: LayerKind::Returned,
+            });
+        }
+    }
+
+    fn find_macro(&self, name: &Token) -> Option<&Rc<Macro>> {
+        self.macros.get(self.text(name))
+    }
+
+    fn text(&self, token: &Token) -> &str {
+        self.sources.text(token)
+    }
+
+    fn is(&self, token: &Token, text: &str) -> bool {
+        token.kind == Kind::Punctuator && self.text(token) == text
+    }
+
+    fn is_hash(&self, token: &Token) -> bool {
+        self.is(token, "#") || self.is(token, "%:")
+    }
+
+    fn is_paste(&self, token: &Token) -> bool {
+        self.is(token, "##") || self.is(token, "%:%:")
+    }
+
+    // Where a token came from, or the macro which led to it.
+    fn place(&self, token: &Token) -> Origin {
+        self.output.map.expanded_from(token.origin())
+    }
+
+    fn error(&self, token: &Token, class: impl Into<ErrorClass>) -> Failure {
+        let place = self.place(token);
+        self.error_at(&place, class)
+    }
+
+    fn error_at(
+        &self,
+        place: &Origin,
+        class: impl Into<ErrorClass>,
+    ) -> Failure {
+        let text = &self.sources.get(place.file).text;
+        let start = place.offset as usize;
+        let loc = SourceLoc {
+            start,
+            end: token_end(text, start),
+        };
+        Failure {
+            file: place.file,
+            error: error_at(loc, class.into()),
+        }
+    }
+
+    fn expansion_place(&self, context: ContextId) -> Origin {
+        self.output.map.context_origin(context)
+    }
+
+    fn warn(&self, token: &Token, class: PreprocessingError) {
+        self.show(&self.error(token, class), report_warning);
+    }
+
+    pub fn report(&self, failure: &Failure) {
+        self.show(failure, report_error);
+    }
+
+    fn show(&self, failure: &Failure, report: fn(&Error, &str, &str)) {
+        let file = self.sources.get(failure.file);
+        let mut error = failure.error.clone();
+        error.loc =
+            error.loc.map(|loc| file.original_range(loc.start, loc.end));
+        report(&error, &file.original_text(), &file.path.to_string_lossy());
+    }
+}
+
+fn combine_padding(last: Option<Token>, token: Token) -> Option<Token> {
+    match last {
+        Some(last) if last.kind == Kind::Padding => {
+            let replaced = !last.spaced && token.kind == Kind::Separator;
+            Some(if replaced { token } else { last })
+        }
+        _ => Some(token),
+    }
+}
 
 // The tokeniser can look past the end, so there are a few zeros there.
 pub fn decode(mut buf: Vec<u8>) -> Result<String, FromUtf8Error> {
@@ -126,4 +461,22 @@ fn decode_and_strip_continuations_simd(
 
     buf.truncate(o);
     decode(buf)
+}
+
+// Returns the lines of the output which aren't blank, or the first error.
+#[cfg(test)]
+fn preprocess_text(text: &str) -> std::result::Result<Vec<String>, String> {
+    let mut preprocessor = Preprocessor::new();
+    let file = preprocessor.sources.add(Path::new("a.c"), text.into());
+
+    match preprocessor.process(Scanner::new(file, None)) {
+        Ok(()) => Ok(preprocessor
+            .output
+            .finish()
+            .lines()
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .map(str::to_string)
+            .collect()),
+        Err(failure) => Err(failure.error.class.message()),
+    }
 }

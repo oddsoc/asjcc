@@ -23,7 +23,7 @@
 
 use std::env;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
@@ -42,6 +42,7 @@ use crate::{ast::*, parsing::Parser, semantics::*, symtab::SymTab, types::*};
 
 #[derive(Debug, Default, Clone)]
 pub struct Config {
+    pub preprocess: bool,
     pub tokenise: bool,
     pub parse: bool,
     pub validate: bool,
@@ -58,6 +59,7 @@ fn usage(program: &str) {
     eprintln!("Usage: {} [options] <c-file> [<c-file> ...]", program);
     eprintln!();
     eprintln!("Options:");
+    eprintln!("  -E                 Only preprocess the input file(s)");
     eprintln!("  --lex              Only lex the input file(s)");
     eprintln!("  --parse            Only parse the input file(s)");
     eprintln!("  --validate         Parse and validate the input file(s)");
@@ -111,6 +113,7 @@ pub fn parse_args(args: &[String]) -> (Vec<Translation>, Config) {
     while i < args.len() {
         let arg = args[i].as_str();
         match arg {
+            "-E" => config.preprocess = true,
             "-S" => config.output_asm = true,
             "-c" => config.no_link = true,
             "--lex" => config.tokenise = true,
@@ -163,7 +166,11 @@ pub fn parse_args(args: &[String]) -> (Vec<Translation>, Config) {
         std::process::exit(1);
     }
 
-    if config.output_dir.is_none() && !config.codegen && !config.output_asm {
+    if config.output_dir.is_none()
+        && !config.preprocess
+        && !config.codegen
+        && !config.output_asm
+    {
         let default = if files.len() == 1 {
             let c_file = &files[0];
             let parent = c_file.parent().unwrap_or_else(|| {
@@ -254,6 +261,39 @@ fn verify(stage: &mut AstStage, filename: &str) {
     let ((annotator, _), _) = passes;
     if let Err(e) = annotator.verify_decls(stage) {
         report_error(&e, stage.arena.source, filename);
+        std::process::exit(1);
+    }
+}
+
+// Prints the preprocessed files, or writes them to the output file.
+fn preprocess_only(translations: &[Translation], config: &Config) {
+    let mut output = String::new();
+
+    for translation in translations {
+        let path = &translation.c_file;
+        let mut preprocessor = Preprocessor::new();
+        let result = match preprocessor.add_options(&config.preprocessor_args) {
+            Ok(()) => preprocessor.run(path).unwrap_or_else(|e| {
+                eprintln!("failed to read {}: {}", path.display(), e);
+                std::process::exit(1);
+            }),
+            Err(failure) => Err(failure),
+        };
+        match result {
+            Ok(text) => output.push_str(&text),
+            Err(failure) => {
+                preprocessor.report(&failure);
+                std::process::exit(1);
+            }
+        }
+    }
+
+    let written = match &config.output_dir {
+        Some(path) => fs::write(path, output),
+        None => std::io::stdout().write_all(output.as_bytes()),
+    };
+    if let Err(e) = written {
+        eprintln!("failed to write the output: {}", e);
         std::process::exit(1);
     }
 }
@@ -422,7 +462,9 @@ fn assemble_cc(
 pub fn run(translations: &[Translation], config: &Config) {
     set_abi(&SysvAbi);
 
-    if config.codegen {
+    if config.preprocess {
+        preprocess_only(translations, config);
+    } else if config.codegen {
         codegen(translations, config);
     } else if config.validate || config.parse {
         parse(translations, config);

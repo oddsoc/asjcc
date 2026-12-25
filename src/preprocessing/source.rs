@@ -23,17 +23,23 @@
 
 use std::cell::OnceCell;
 use std::collections::HashMap;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::{fs, io, str};
 
 use super::preprocess;
+use super::scanner::Token;
+use crate::errors::SourceLoc;
 
 // Takes the place of any byte which isn't valid UTF-8.
 const INVALID_BYTE: u8 = 0x1A;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FileId(u32);
+
+// Text which macros have made, rather than being in a file.
+pub const SCRATCH: FileId = FileId(u32::MAX);
 
 // A place where a continued line was joined to the next one.
 #[derive(Debug, PartialEq)]
@@ -58,6 +64,8 @@ pub struct SourceFile {
     pub path: PathBuf,
     // This has had its continued lines joined.
     pub text: String,
+    // Whether some of it wasn't valid UTF-8.
+    invalid: bool,
     original: Vec<u8>,
     joins: Vec<Join>,
     line_starts: OnceCell<Vec<usize>>,
@@ -65,19 +73,46 @@ pub struct SourceFile {
 
 impl SourceFile {
     fn new(id: FileId, path: &Path, original: Vec<u8>) -> Self {
-        let text = match preprocess(original.clone()) {
-            Ok(text) => text,
-            Err(e) => replace_invalid(e.into_bytes()),
+        let (text, invalid) = match preprocess(original.clone()) {
+            Ok(text) => (text, false),
+            Err(e) => (replace_invalid(e.into_bytes()), true),
         };
 
         Self {
             id,
             path: path.to_path_buf(),
             text,
+            invalid,
             joins: find_joins(&original),
             original,
             line_starts: OnceCell::new(),
         }
+    }
+
+    pub fn text_of(&self, token: &Token) -> &str {
+        &self.text[token.start as usize..token.end as usize]
+    }
+
+    pub fn is_valid(&self, token: &Token) -> bool {
+        !self.invalid || !self.text_of(token).contains(INVALID_BYTE as char)
+    }
+
+    pub fn original_text(&self) -> std::borrow::Cow<'_, str> {
+        String::from_utf8_lossy(&self.original)
+    }
+
+    pub fn original_range(&self, start: usize, end: usize) -> SourceLoc {
+        // The end could be just before a join.
+        let last = end.saturating_sub(1).max(start);
+        SourceLoc {
+            start: self.original_offset(start),
+            end: self.original_offset(last) + (end - last),
+        }
+    }
+
+    pub fn line(&self, offset: usize) -> usize {
+        let offset = self.original_offset(offset);
+        self.line_starts().partition_point(|&start| start <= offset)
     }
 
     // Finds the original line and column of an offset into the text.
@@ -164,6 +199,7 @@ fn replace_invalid(mut bytes: Vec<u8>) -> String {
 pub struct Sources {
     files: Vec<Rc<SourceFile>>,
     by_path: HashMap<PathBuf, FileId>,
+    scratch: String,
 }
 
 impl Sources {
@@ -195,10 +231,25 @@ impl Sources {
     pub fn get(&self, id: FileId) -> &Rc<SourceFile> {
         &self.files[id.0 as usize]
     }
+
+    pub fn text(&self, token: &Token) -> &str {
+        if token.file == SCRATCH {
+            &self.scratch[token.start as usize..token.end as usize]
+        } else {
+            self.get(token.file).text_of(token)
+        }
+    }
+
+    // Returns where the text starts and ends in the scratch text.
+    pub fn add_scratch(&mut self, text: &str) -> (u32, u32) {
+        let start = self.scratch.len() as u32;
+        self.scratch.push_str(text);
+        (start, self.scratch.len() as u32)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ContextId(u32);
+pub struct ContextId(NonZeroU32);
 
 // Where some of the output came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -236,11 +287,28 @@ impl SourceMap {
 
     pub fn add_context(&mut self, context: Context) -> ContextId {
         self.contexts.push(context);
-        ContextId(self.contexts.len() as u32 - 1)
+        ContextId(NonZeroU32::new(self.contexts.len() as u32).unwrap())
     }
 
     pub fn context(&self, id: ContextId) -> Context {
-        self.contexts[id.0 as usize]
+        self.contexts[id.0.get() as usize - 1]
+    }
+
+    // The place in a file which led to a context.
+    pub fn context_origin(&self, id: ContextId) -> Origin {
+        let (Context::IncludedFrom(origin) | Context::ExpandedFrom(origin)) =
+            self.context(id);
+        self.expanded_from(origin)
+    }
+
+    // The place in a file which led to this, if that's inside a macro.
+    pub fn expanded_from(&self, mut origin: Origin) -> Origin {
+        while let Some(id) = origin.context
+            && let Context::ExpandedFrom(outer) = self.context(id)
+        {
+            origin = outer;
+        }
+        origin
     }
 
     // Records where the output comes from, from this offset on. Offsets must be
