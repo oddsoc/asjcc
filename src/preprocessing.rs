@@ -21,6 +21,9 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
+pub mod scanner;
+pub mod source;
+
 #[cfg(feature = "simd")]
 use std::simd::prelude::*;
 use std::string::FromUtf8Error;

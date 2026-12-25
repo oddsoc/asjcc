@@ -1,0 +1,444 @@
+//  SPDX-License-Identifier: MIT
+/*
+ *  Copyright (c) 2025 Andrew Scott-Jones
+ *
+ *  Permission is hereby granted, free of charge, to any person obtaining a
+ *  copy of this software and associated documentation files (the "Software"),
+ *  to deal in the Software without restriction, including without limitation
+ *  the rights to use, copy, modify, merge, publish, distribute, sublicense,
+ *  and/or sell copies of the Software, and to permit persons to whom the
+ *  Software is furnished to do so, subject to the following conditions:
+ *
+ *  The above copyright notice and this permission notice shall be included in
+ *  all copies or substantial portions of the Software.
+ *
+ *  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+ *  OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ *  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ *  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ *  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+ *  FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+ *  DEALINGS IN THE SOFTWARE.
+ */
+
+use std::rc::Rc;
+
+use unicode_ident::{is_xid_continue, is_xid_start};
+
+use super::source::{FileId, SourceFile};
+use crate::errors::{
+    Error, ErrorClass::Tokenising, SourceLoc, TokenisingError, error_at,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Name,
+    Number,
+    Char,
+    String,
+    Punctuator,
+    // Anything else, such as a quote without a partner.
+    Other,
+    Newline,
+    End,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Token {
+    pub kind: Kind,
+    // Whether there's a space or a comment before it.
+    pub spaced: bool,
+    // Whether it's the first on its line.
+    pub first: bool,
+    pub file: FileId,
+    pub start: u32,
+    pub end: u32,
+}
+
+impl Token {
+    pub fn as_str<'a>(&self, file: &'a SourceFile) -> &'a str {
+        &file.text[self.start as usize..self.end as usize]
+    }
+}
+
+// Splits a file into just enough for directives and macros to work with. The
+// tokeniser is what checks that literals are valid and finds their values.
+#[derive(Debug)]
+pub struct Scanner {
+    file: Rc<SourceFile>,
+    pos: usize,
+    first: bool,
+}
+
+impl Scanner {
+    pub fn new(file: Rc<SourceFile>) -> Self {
+        let pos = if file.text.starts_with('\u{feff}') {
+            3
+        } else {
+            0
+        };
+        Self {
+            file,
+            pos,
+            first: true,
+        }
+    }
+
+    pub fn next_token(&mut self) -> Result<Token, Error> {
+        let spaced = self.skip_space()?;
+        let start = self.pos;
+        let kind = self.scan();
+        let first = self.first;
+        self.first = kind == Kind::Newline;
+
+        Ok(Token {
+            kind,
+            spaced,
+            first,
+            file: self.file.id,
+            start: start as u32,
+            end: self.pos as u32,
+        })
+    }
+
+    // There are always a few zeros after the end of a file.
+    #[inline(always)]
+    fn peek(&self, n: usize) -> u8 {
+        self.file.text.as_bytes()[self.pos + n]
+    }
+
+    fn at_end(&self) -> bool {
+        self.pos + 4 == self.file.text.len()
+    }
+
+    fn peek_char(&self) -> char {
+        self.file.text[self.pos..].chars().next().unwrap()
+    }
+
+    fn skip_space(&mut self) -> Result<bool, Error> {
+        let start = self.pos;
+
+        loop {
+            match (self.peek(0), self.peek(1)) {
+                (b' ' | b'\t' | b'\r' | b'\x0B' | b'\x0C', _) => self.pos += 1,
+                (b'/', b'/') => self.skip_line(),
+                (b'/', b'*') => self.skip_block_comment()?,
+                _ => return Ok(self.pos != start),
+            }
+        }
+    }
+
+    fn skip_line(&mut self) {
+        while self.peek(0) != b'\n' && !self.at_end() {
+            self.pos += 1;
+        }
+    }
+
+    fn skip_block_comment(&mut self) -> Result<(), Error> {
+        let start = self.pos;
+        self.pos += 2;
+
+        while (self.peek(0), self.peek(1)) != (b'*', b'/') {
+            if self.at_end() {
+                let loc = SourceLoc {
+                    start,
+                    end: start + 2,
+                };
+                return Err(error_at(
+                    loc,
+                    Tokenising(TokenisingError::UnterminatedBlockComment),
+                ));
+            }
+            self.pos += 1;
+        }
+
+        self.pos += 2;
+        Ok(())
+    }
+
+    fn scan(&mut self) -> Kind {
+        match self.peek(0) {
+            0 if self.at_end() => Kind::End,
+            b'\n' => {
+                self.pos += 1;
+                Kind::Newline
+            }
+            b'0'..=b'9' => self.number(),
+            b'.' if self.peek(1).is_ascii_digit() => self.number(),
+            quote @ (b'"' | b'\'') => self.literal(0, quote),
+            b'L' | b'u' | b'U' => self.name_or_literal(),
+            _ => {
+                if self.take_name_char(is_name_start) {
+                    self.name()
+                } else {
+                    self.punctuator()
+                }
+            }
+        }
+    }
+
+    fn name_or_literal(&mut self) -> Kind {
+        let prefix = match (self.peek(0), self.peek(1), self.peek(2)) {
+            (_, b'"' | b'\'', _) => 1,
+            (b'u', b'8', b'"') => 2,
+            _ => return self.name(),
+        };
+
+        match self.literal(prefix, self.peek(prefix)) {
+            Kind::Other => self.name(),
+            kind => kind,
+        }
+    }
+
+    fn name(&mut self) -> Kind {
+        while self.take_name_char(is_name_continue) {}
+        Kind::Name
+    }
+
+    fn number(&mut self) -> Kind {
+        loop {
+            match (self.peek(0), self.peek(1)) {
+                (b'e' | b'E' | b'p' | b'P', b'+' | b'-') => self.pos += 2,
+                (b'\'', next)
+                    if next == b'_' || next.is_ascii_alphanumeric() =>
+                {
+                    self.pos += 2;
+                }
+                (b'.', _) => self.pos += 1,
+                _ if self.take_name_char(is_name_continue) => {}
+                _ => return Kind::Number,
+            }
+        }
+    }
+
+    // Takes a character if it can be in a name, including one such as \u00e9.
+    #[inline(always)]
+    fn take_name_char(&mut self, allowed: fn(char) -> bool) -> bool {
+        let len = match self.peek(0) {
+            b'\\' => self.escaped_char_len(allowed),
+            b if b.is_ascii() => allowed(b as char) as usize,
+            _ => match self.peek_char() {
+                ch if allowed(ch) => ch.len_utf8(),
+                _ => 0,
+            },
+        };
+        self.pos += len;
+        len > 0
+    }
+
+    fn escaped_char_len(&self, allowed: fn(char) -> bool) -> usize {
+        let nr_digits = match self.peek(1) {
+            b'u' => 4,
+            b'U' => 8,
+            _ => return 0,
+        };
+        let start = self.pos + 2;
+
+        self.file
+            .text
+            .get(start..start + nr_digits)
+            .filter(|digits| digits.bytes().all(|b| b.is_ascii_hexdigit()))
+            .and_then(|digits| u32::from_str_radix(digits, 16).ok())
+            .and_then(char::from_u32)
+            .filter(|&ch| allowed(ch))
+            .map_or(0, |_| 2 + nr_digits)
+    }
+
+    // A quote without a partner isn't an error here, as it could be in the text
+    // of an #error.
+    fn literal(&mut self, prefix: usize, quote: u8) -> Kind {
+        let bytes = &self.file.text.as_bytes()[..self.file.text.len() - 4];
+        let start = self.pos + prefix + 1;
+        let mut end = start;
+
+        loop {
+            match bytes.get(end) {
+                None | Some(b'\n') => {
+                    if prefix == 0 {
+                        self.pos += 1;
+                    }
+                    return Kind::Other;
+                }
+                Some(b'\\') if bytes.get(end + 1) != Some(&b'\n') => end += 2,
+                Some(&b) if b == quote => break,
+                Some(_) => end += 1,
+            }
+        }
+
+        self.pos = end + 1;
+        if quote == b'"' {
+            Kind::String
+        } else {
+            Kind::Char
+        }
+    }
+
+    fn punctuator(&mut self) -> Kind {
+        let next = [self.peek(0), self.peek(1), self.peek(2), self.peek(3)];
+        let len = match next {
+            [b'%', b':', b'%', b':'] => 4,
+            [b'.', b'.', b'.', _]
+            | [b'<', b'<', b'=', _]
+            | [b'>', b'>', b'=', _] => 3,
+            [b'-', b'>' | b'-' | b'=', ..]
+            | [b'+', b'+' | b'=', ..]
+            | [b'&', b'&' | b'=', ..]
+            | [b'|', b'|' | b'=', ..]
+            | [b'<', b'<' | b'=' | b':' | b'%', ..]
+            | [b'>', b'>' | b'=', ..]
+            | [b'%', b'=' | b'>' | b':', ..]
+            | [b'*' | b'/' | b'^' | b'=' | b'!', b'=', ..]
+            | [b':', b'>', ..]
+            | [b'#', b'#', ..] => 2,
+            [
+                b'[' | b']' | b'(' | b')' | b'{' | b'}' | b'.' | b'&' | b'*'
+                | b'+' | b'-' | b'~' | b'!' | b'/' | b'%' | b'<' | b'>' | b'^'
+                | b'|' | b'?' | b':' | b';' | b'=' | b',' | b'#',
+                ..,
+            ] => 1,
+            _ => {
+                self.pos += self.peek_char().len_utf8();
+                return Kind::Other;
+            }
+        };
+        self.pos += len;
+        Kind::Punctuator
+    }
+}
+
+fn is_name_start(ch: char) -> bool {
+    match ch {
+        'a'..='z' | 'A'..='Z' | '_' | '$' => true,
+        _ => !ch.is_ascii() && is_xid_start(ch),
+    }
+}
+
+fn is_name_continue(ch: char) -> bool {
+    match ch {
+        'a'..='z' | 'A'..='Z' | '0'..='9' | '_' | '$' => true,
+        _ => !ch.is_ascii() && is_xid_continue(ch),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::source::Sources;
+    use super::*;
+    use Kind::*;
+    use std::path::Path;
+
+    fn file(text: &str) -> Rc<SourceFile> {
+        Sources::new().add(Path::new("test.c"), text.into())
+    }
+
+    fn scan(text: &str) -> Vec<(Kind, std::string::String, Token)> {
+        let file = file(text);
+        let mut scanner = Scanner::new(file.clone());
+        std::iter::from_fn(|| {
+            let token = scanner.next_token().unwrap();
+            (token.kind != End)
+                .then(|| (token.kind, token.as_str(&file).to_string(), token))
+        })
+        .collect()
+    }
+
+    fn check(text: &str, expected: &[(Kind, &str)]) {
+        let tokens = scan(text);
+        let tokens: Vec<_> = tokens
+            .iter()
+            .map(|(kind, s, _)| (*kind, s.as_str()))
+            .collect();
+        assert_eq!(tokens, expected, "{text}");
+    }
+
+    #[test]
+    fn scans_names() {
+        check("int x1 _y", &[(Name, "int"), (Name, "x1"), (Name, "_y")]);
+        check("L u8 U", &[(Name, "L"), (Name, "u8"), (Name, "U")]);
+        check(
+            "\u{e9}t\u{e9} a$b",
+            &[(Name, "\u{e9}t\u{e9}"), (Name, "a$b")],
+        );
+        check(r"a\u00e9b", &[(Name, r"a\u00e9b")]);
+        check(r"a\u00e", &[(Name, "a"), (Other, r"\"), (Name, "u00e")]);
+    }
+
+    #[test]
+    fn scans_numbers() {
+        for number in [
+            "0", "1.5e+3", ".5", "0x1.fp-2", "0x1e+2", "1..2", "1'000", "3llu",
+        ] {
+            check(number, &[(Number, number)]);
+        }
+        check("1+2", &[(Number, "1"), (Punctuator, "+"), (Number, "2")]);
+        check("1'", &[(Number, "1"), (Other, "'")]);
+    }
+
+    #[test]
+    fn scans_literals() {
+        for string in [r#""a\"b""#, r#"L"a""#, r#"u8"a""#, r#""/*a//""#] {
+            check(string, &[(String, string)]);
+        }
+        for ch in ["'a'", r"'\''", r"L'\\'", "U'a'"] {
+            check(ch, &[(Char, ch)]);
+        }
+        check("don't", &[(Name, "don"), (Other, "'"), (Name, "t")]);
+        check(
+            "L\"a\n",
+            &[(Name, "L"), (Other, "\""), (Name, "a"), (Newline, "\n")],
+        );
+        check("\"a\\", &[(Other, "\""), (Name, "a"), (Other, "\\")]);
+    }
+
+    #[test]
+    fn scans_punctuators() {
+        for p in [
+            "...", "<<=", ">>=", "->", "++", "--", "<<", ">>", "<=", ">=",
+            "==", "!=", "&&", "||", "*=", "/=", "%=", "+=", "-=", "&=", "^=",
+            "|=", "##", "<:", ":>", "<%", "%>", "%:", "%:%:", "#", "(", "/",
+        ] {
+            check(p, &[(Punctuator, p)]);
+        }
+        check(
+            "a+++b",
+            &[
+                (Name, "a"),
+                (Punctuator, "++"),
+                (Punctuator, "+"),
+                (Name, "b"),
+            ],
+        );
+        check("..", &[(Punctuator, "."), (Punctuator, ".")]);
+        check("@`\0", &[(Other, "@"), (Other, "`"), (Other, "\0")]);
+    }
+
+    #[test]
+    fn notes_spaces_and_lines() {
+        let tokens = scan("a b/**/c // d\n #e\\\nf /*\n*/g");
+        let tokens: Vec<_> = tokens
+            .iter()
+            .map(|(_, s, token)| (s.as_str(), token.spaced, token.first))
+            .collect();
+        assert_eq!(
+            tokens,
+            [
+                ("a", false, true),
+                ("b", true, false),
+                ("c", true, false),
+                ("\n", true, false),
+                ("#", true, true),
+                ("ef", false, false),
+                ("g", true, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn needs_comments_to_end() {
+        for text in ["/*", "/*/", "/* *"] {
+            let error = Scanner::new(file(text)).next_token().unwrap_err();
+            assert_eq!(error.loc, Some(SourceLoc { start: 0, end: 2 }));
+        }
+        check("/**/ // a", &[]);
+    }
+}

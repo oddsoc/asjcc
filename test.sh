@@ -74,6 +74,7 @@ if [ ! -f $CC ]; then
 else
     build_release ""
 fi
+cargo test -q --lib 2>&1
 run_tests $CC
 
 echo
@@ -85,4 +86,5 @@ else
     build_release "simd"
     CC_SIMD=target/release/asjcc
 fi
+cargo test -q --lib --features simd 2>&1
 run_tests $CC_SIMD
