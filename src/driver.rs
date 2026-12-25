@@ -212,19 +212,9 @@ fn create_temp_dir() -> PathBuf {
 }
 
 fn load_source(c_file: &PathBuf, config: &Config) -> String {
-    let mut bytes = fs::read(c_file).unwrap();
-
-    if has_directives(&bytes) || !config.preprocessor_args.is_empty() {
-        bytes = preprocess_cc(c_file, config);
-    }
-
-    preprocess(bytes).unwrap()
-}
-
-fn has_directives(bytes: &[u8]) -> bool {
-    bytes
-        .split(|b| *b == b'\n')
-        .any(|line| line.trim_ascii_start().starts_with(b"#"))
+    // Continued lines have already been joined, so a backslash which is still at
+    // the end of one is an error.
+    decode(preprocess_cc(c_file, config)).unwrap()
 }
 
 fn parse_source<'src>(

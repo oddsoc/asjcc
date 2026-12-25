@@ -25,6 +25,12 @@
 use std::simd::prelude::*;
 use std::string::FromUtf8Error;
 
+// The tokeniser can look past the end, so there are a few zeros there.
+pub fn decode(mut buf: Vec<u8>) -> Result<String, FromUtf8Error> {
+    buf.extend_from_slice(&[0u8; 4]);
+    String::from_utf8(buf)
+}
+
 #[cfg(feature = "simd")]
 pub fn preprocess(buf: Vec<u8>) -> Result<String, FromUtf8Error> {
     decode_and_strip_continuations_simd(buf)
@@ -60,8 +66,7 @@ fn decode_and_strip_continuations(
     }
 
     buf.truncate(o);
-    buf.extend_from_slice(&[0u8; 4]);
-    String::from_utf8(buf)
+    decode(buf)
 }
 
 #[cfg(feature = "simd")]
@@ -117,6 +122,5 @@ fn decode_and_strip_continuations_simd(
     }
 
     buf.truncate(o);
-    buf.extend_from_slice(&[0u8; 4]);
-    String::from_utf8(buf)
+    decode(buf)
 }
