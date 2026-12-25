@@ -1,0 +1,126 @@
+//  SPDX-License-Identifier: MIT
+/*
+ *  Copyright (c) 2025 Andrew Scott-Jones
+ *
+ *  Permission is hereby granted, free of charge, to any person obtaining a
+ *  copy of this software and associated documentation files (the "Software"),
+ *  to deal in the Software without restriction, including without limitation
+ *  the rights to use, copy, modify, merge, publish, distribute, sublicense,
+ *  and/or sell copies of the Software, and to permit persons to whom the
+ *  Software is furnished to do so, subject to the following conditions:
+ *
+ *  The above copyright notice and this permission notice shall be included in
+ *  all copies or substantial portions of the Software.
+ *
+ *  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+ *  OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ *  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ *  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ *  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+ *  FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+ *  DEALINGS IN THE SOFTWARE.
+ */
+
+use std::collections::{HashMap, HashSet};
+
+use crate::air::tac::{Op, Operand, Tac, TacArena, TacId};
+
+// An address which has been worked out, but is still to be used.
+struct Address<'a> {
+    // Changing any of these would change the address.
+    vars: Vec<&'a str>,
+    uses_left: usize,
+}
+
+pub fn pseudo_name(tac: &TacArena, id: TacId) -> Option<&str> {
+    match &tac[id] {
+        Tac::Operand(Operand::Pseudo(_, name)) => Some(name),
+        _ => None,
+    }
+}
+
+// The pointer which an instruction reads or writes through, or adds to.
+fn address_used(op: &Op) -> Option<TacId> {
+    match op {
+        Op::Load { src, .. } => Some(*src),
+        Op::Store { dst, .. } => Some(*dst),
+        Op::AddPtr { lhs, .. } => Some(*lhs),
+        _ => None,
+    }
+}
+
+// Finds the addresses which can be part of the instructions which use them,
+// rather than being put in a register first. All of those have to come before
+// the end of the block, and before what the address is made from is changed.
+pub fn find_foldable(
+    tac: &TacArena,
+    body: &[TacId],
+    nr_uses: &HashMap<String, usize>,
+    aliased: &HashSet<String>,
+) -> HashSet<String> {
+    let mut foldable = HashSet::new();
+    let mut addresses: HashMap<&str, Address> = HashMap::new();
+    let mut nr_address_uses: HashMap<&str, usize> = HashMap::new();
+
+    let ops = || {
+        body.iter().map(|id| match &tac[*id] {
+            Tac::Op(op) => Some(op),
+            _ => None,
+        })
+    };
+
+    for op in ops().flatten() {
+        if let Some(name) = address_used(op).and_then(|p| pseudo_name(tac, p)) {
+            *nr_address_uses.entry(name).or_insert(0) += 1;
+        }
+    }
+
+    for op in ops() {
+        let Some(op) = op else {
+            // This is a label, so could be reached from somewhere else.
+            addresses.clear();
+            continue;
+        };
+
+        let mut vars = Vec::new();
+        if let Op::AddPtr { lhs, rhs, .. } = op {
+            vars.extend(pseudo_name(tac, *lhs));
+            vars.extend(pseudo_name(tac, *rhs));
+        }
+
+        if let Some(name) = address_used(op).and_then(|p| pseudo_name(tac, p))
+            && let Some(address) = addresses.get_mut(name)
+        {
+            vars.extend(&address.vars);
+            address.uses_left -= 1;
+            if address.uses_left == 0 {
+                addresses.remove(name);
+                foldable.insert(name.to_string());
+            }
+        }
+
+        let Some(dst) = op.target().and_then(|dst| pseudo_name(tac, dst))
+        else {
+            if !op.jump_labels().is_empty() {
+                addresses.clear();
+            }
+            continue;
+        };
+
+        addresses.retain(|name, address| {
+            *name != dst && !address.vars.contains(&dst)
+        });
+
+        if matches!(op, Op::AddPtr { .. } | Op::GetAddr { .. })
+            && !aliased.contains(dst)
+            && !vars.contains(&dst)
+            && let Some(uses) = nr_address_uses.get(dst)
+            && nr_uses.get(dst) == Some(uses)
+        {
+            let uses_left = *uses;
+            addresses.insert(dst, Address { vars, uses_left });
+        }
+    }
+
+    foldable
+}

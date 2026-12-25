@@ -33,7 +33,6 @@ pub struct Fixup {
     saved: Vec<Register>,
 }
 
-const GP_SCRATCH: [Register; 2] = [Register::R10, Register::R11];
 const XMM_SCRATCH: [Register; 2] = [Register::Xmm14, Register::Xmm15];
 
 impl Fixup {
@@ -86,24 +85,39 @@ impl Fixup {
                 Operand::Mem(self.load(stage, base, scratch), off)
             }
             Operand::Idx {
-                mut base,
-                mut index,
+                base,
+                index,
                 scale,
                 off,
-            } => {
-                if is_memory(&stage.mir[base]) {
-                    base = self.load(stage, base, GP_SCRATCH[0]);
-                }
-                if is_memory(&stage.mir[index]) {
-                    index = self.load(stage, index, GP_SCRATCH[1]);
-                }
-                Operand::Idx {
-                    base,
+            } => match (
+                is_memory(&stage.mir[base]),
+                is_memory(&stage.mir[index]),
+            ) {
+                (false, false) => return operand,
+                (true, false) => Operand::Idx {
+                    base: self.load(stage, base, scratch),
                     index,
                     scale,
                     off,
+                },
+                (false, true) => Operand::Idx {
+                    base,
+                    index: self.load(stage, index, scratch),
+                    scale,
+                    off,
+                },
+                // These are added together, to only need one register.
+                (true, true) => {
+                    let sum = self.load(stage, index, scratch);
+                    let shift = alloc_mir(
+                        &mut stage.mir.arena,
+                        Mir::Operand(Operand::Imm(scale.ilog2() as u64), 1),
+                    );
+                    self.emit(stage, Op::Shl(shift, sum, 8));
+                    self.emit(stage, Op::Add(base, sum, 8));
+                    Operand::Mem(sum, off)
                 }
-            }
+            },
             _ => return operand,
         };
 

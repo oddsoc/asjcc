@@ -24,6 +24,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::abi::SysvAbi;
+use super::addressing::{find_foldable, pseudo_name};
 use super::fixup::Fixup;
 use super::regalloc::RegisterAllocator;
 use crate::air::tac::{self, AirStage, Tac, TacArena, TacId};
@@ -513,6 +514,10 @@ pub struct MirGenerator {
     aliased: HashSet<String>,
     // How many times each variable is read.
     nr_uses: HashMap<String, usize>,
+    // The variables which are only used as addresses by instructions which can
+    // include them, and once they've been set, what they point at.
+    foldable: HashSet<String>,
+    pointees: HashMap<String, MirId>,
     var_args: Option<VarArgs>,
     pseudos: Vec<Pseudo>,
     // The initialiser of each floating point constant, and its size.
@@ -644,9 +649,32 @@ impl MirGenerator {
     }
 
     fn pointee(&mut self, ptr: TacId, size: usize) -> MirId {
+        if let Some(pointee) = pseudo_name(&self.tac_arena, ptr)
+            .and_then(|name| self.pointees.get(name))
+        {
+            return self.low_bytes(*pointee, size);
+        }
+
         let ptr = self.operand(ptr);
         let base = self.address_in_reg(ptr);
         self.alloc(Mir::Operand(Operand::Mem(base, 0), size))
+    }
+
+    // Points a variable at something in memory.
+    fn set_pointee(&mut self, ptr: TacId, pointee: MirId) {
+        if let Some(name) = pseudo_name(&self.tac_arena, ptr)
+            && self.foldable.contains(name)
+        {
+            self.pointees.insert(name.to_string(), pointee);
+            return;
+        }
+
+        let ptr = self.operand(ptr);
+        if let Mir::Operand(Operand::Mem(base, 0), _) = &self.arena[pointee.0] {
+            self.mov(*base, ptr);
+        } else {
+            self.emit_op(Op::Lea(pointee, ptr, 8));
+        }
     }
 
     fn stack_slot(&mut self, size: usize, align: usize) -> MirId {
@@ -999,45 +1027,46 @@ impl MirGenerator {
     }
 
     fn add_ptr(&mut self, lhs: TacId, rhs: TacId, scale: usize, dst: TacId) {
-        let v0 = self.operand(lhs);
-        let v1 = self.operand(rhs);
-        let v2 = self.operand(dst);
+        let object = self.pointee(lhs, 8);
+        let index = self.operand(rhs);
 
-        if let Mir::Operand(Operand::Imm(index), _) = &self.arena[v1.0]
+        if let Mir::Operand(Operand::Imm(index), _) = &self.arena[index.0]
             && let Some(off) = (*index as i64).checked_mul(scale as i64)
-            && let Ok(off) = i32::try_from(off)
+            && let Some(elem) = self.displaced(object, off, 8)
         {
-            if off == 0 {
-                self.mov(v0, v2);
-            } else {
-                let base = self.address_in_reg(v0);
-                let v3 = self.alloc(Mir::Operand(Operand::Mem(base, off), 8));
-                self.emit_op(Op::Lea(v3, v2, 8));
-            }
+            self.set_pointee(dst, elem);
             return;
         }
 
-        let base = self.address_in_reg(v0);
+        // Only something with neither an index nor a name can be given one.
+        let (base, off) = match &self.arena[object.0] {
+            Mir::Operand(Operand::Mem(base, off), _) => (*base, *off),
+            _ => {
+                let base = self.pseudo(8, false);
+                self.emit_op(Op::Lea(object, base, 8));
+                (base, 0)
+            }
+        };
         let (index, scale) = if matches!(scale, 1 | 2 | 4 | 8) {
-            (self.address_in_reg(v1), scale)
+            (self.address_in_reg(index), scale)
         } else {
             let scaled = self.pseudo(8, false);
-            self.mov(v1, scaled);
+            self.mov(index, scaled);
             let size = self.imm(scale as u64, 8);
             self.emit_op(Op::Imul(size, scaled, 8));
             (scaled, 1)
         };
 
-        let v3 = self.alloc(Mir::Operand(
+        let elem = self.alloc(Mir::Operand(
             Operand::Idx {
                 base,
                 index,
                 scale,
-                off: 0,
+                off,
             },
             8,
         ));
-        self.emit_op(Op::Lea(v3, v2, 8));
+        self.set_pointee(dst, elem);
     }
 
     fn setcc(&mut self, cond: CondCode, dst: MirId) {
@@ -1340,8 +1369,8 @@ impl MirGenerator {
         };
         let is_only_use = is_comparison(op)
             && op.target().is_some_and(|dst| {
-                self.pseudo_name(dst).is_some_and(|name| {
-                    self.pseudo_name(expr) == Some(name)
+                pseudo_name(&self.tac_arena, dst).is_some_and(|name| {
+                    pseudo_name(&self.tac_arena, expr) == Some(name)
                         && self.nr_uses.get(name) == Some(&1)
                 })
             });
@@ -1356,19 +1385,31 @@ impl MirGenerator {
         true
     }
 
+    // Refers to what's some distance from an object in memory, unless that's
+    // too far for an instruction.
+    fn displaced(
+        &mut self,
+        object: MirId,
+        distance: i64,
+        size: usize,
+    ) -> Option<MirId> {
+        let Mir::Operand(mut operand, _) = self.arena[object.0].clone() else {
+            unreachable!()
+        };
+        let (Operand::Mem(_, off)
+        | Operand::Sym(_, off)
+        | Operand::Idx { off, .. }) = &mut operand
+        else {
+            unreachable!()
+        };
+
+        *off = i32::try_from(distance.checked_add(*off as i64)?).ok()?;
+        Some(self.alloc(Mir::Operand(operand, size)))
+    }
+
     // Refers to part of an object in memory.
     fn part_of(&mut self, object: MirId, off: usize, size: usize) -> MirId {
-        let off = off as i32;
-        let part = match &self.arena[object.0] {
-            Mir::Operand(Operand::Mem(base, base_off), _) => {
-                Operand::Mem(*base, base_off + off)
-            }
-            Mir::Operand(Operand::Sym(name, base_off), _) => {
-                Operand::Sym(name.clone(), base_off + off)
-            }
-            _ => unreachable!(),
-        };
-        self.alloc(Mir::Operand(part, size))
+        self.displaced(object, off as i64, size).unwrap()
     }
 
     // Copies exactly this many bytes, as what follows may not be accessible.
@@ -1790,8 +1831,7 @@ impl MirGenerator {
             }
             tac::Op::GetAddr { src, dst, .. } => {
                 let v0 = self.operand(*src);
-                let v1 = self.operand(*dst);
-                self.emit_op(Op::Lea(v0, v1, 8));
+                self.set_pointee(*dst, v0);
             }
             tac::Op::Truncate { src, dst, .. }
             | tac::Op::ZeroExt { src, dst, .. } => {
@@ -2026,13 +2066,6 @@ impl MirGenerator {
     }
 
     // Variables which have to stay in memory as they're used by address.
-    fn pseudo_name(&self, id: TacId) -> Option<&str> {
-        match &self.tac_arena[id] {
-            Tac::Operand(tac::Operand::Pseudo(_, name)) => Some(name),
-            _ => None,
-        }
-    }
-
     fn count_uses(&self, body: &[TacId]) -> HashMap<String, usize> {
         let mut nr_uses = HashMap::new();
         for id in body {
@@ -2040,7 +2073,7 @@ impl MirGenerator {
                 continue;
             };
             for src in op.clone().sources_mut() {
-                if let Some(name) = self.pseudo_name(*src) {
+                if let Some(name) = pseudo_name(&self.tac_arena, *src) {
                     *nr_uses.entry(name.to_string()).or_insert(0) += 1;
                 }
             }
@@ -2075,6 +2108,9 @@ impl MirGenerator {
         self.label_map.clear();
         self.aliased = self.aliased_variables(body);
         self.nr_uses = self.count_uses(body);
+        self.foldable =
+            find_foldable(&self.tac_arena, body, &self.nr_uses, &self.aliased);
+        self.pointees.clear();
         self.stack_top = 0;
         let saved_mir_len = self.mir_ids.len();
 
@@ -2268,6 +2304,8 @@ impl AbstractMirGenerator for MirGenerator {
             next_label: 0,
             aliased: HashSet::new(),
             nr_uses: HashMap::new(),
+            foldable: HashSet::new(),
+            pointees: HashMap::new(),
             pseudos: Vec::new(),
             var_args: None,
             fp_consts: Vec::new(),

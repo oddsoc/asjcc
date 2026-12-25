@@ -112,16 +112,19 @@ impl<'a> Display for AsmMir<'a> {
             }
             Mir::Operand(
                 Operand::Idx {
-                    base, index, scale, ..
+                    base,
+                    index,
+                    scale,
+                    off,
                 },
                 _,
             ) => {
                 let base_str = AsmMir { arena, id: *base }.to_string();
                 if let Mir::Operand(Operand::Imm(0), _) = &arena[*index] {
-                    write!(f, "0({})", base_str)
+                    write!(f, "{}({})", off, base_str)
                 } else {
                     let index_str = AsmMir { arena, id: *index }.to_string();
-                    write!(f, "0({}, {}, {})", base_str, index_str, scale)
+                    write!(f, "{}({}, {}, {})", off, base_str, index_str, scale)
                 }
             }
             Mir::Operand(Operand::Reg(reg), size) => {
