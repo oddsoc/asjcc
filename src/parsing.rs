@@ -326,30 +326,12 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             undeclared: HashMap::new(),
         };
 
-        parser.predefine_bool();
-
         parser.preload().map_err(|mut e| {
             parser.locate(&mut e);
             e
         })?;
 
         Ok(parser)
-    }
-
-    // These aren't keywords, so that older programs can still declare their own.
-    fn predefine_bool(&mut self) {
-        let bool_node = self.alloc(AstKind::Int);
-        self.arena[bool_node].ty = bool_type();
-        self.symtab.predefine("bool", SymKind::Typedef, bool_node);
-
-        for (name, value) in [("false", 0), ("true", 1)] {
-            let expr = self.alloc(AstKind::ConstInt(value));
-            let node = self.alloc(AstKind::Cast {
-                type_spec: Some(bool_node),
-                expr,
-            });
-            self.symtab.predefine(name, SymKind::Enumerator, node);
-        }
     }
 
     fn open_scope(&mut self, tag: ScopeKind) {
@@ -3566,6 +3548,10 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             self.const_char()?
         } else if peek!(self, Tag::ConstString, _) {
             self.const_string()?
+        } else if accept!(self, Tag::False) {
+            self.const_bool(false)
+        } else if accept!(self, Tag::True) {
+            self.const_bool(true)
         } else if accept!(self, Tag::Tilde) {
             let subexpr = self.factor()?;
             return Ok(self.alloc(AstKind::Complement { expr: subexpr }));
@@ -3931,6 +3917,17 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         self.arena[node].ty = long_double_type();
 
         Ok(node)
+    }
+
+    // There aren't any constants with this type, so it's converted from an int.
+    fn const_bool(&mut self, value: bool) -> AstId {
+        let type_spec = self.alloc(AstKind::Int);
+        self.arena[type_spec].ty = bool_type();
+        let expr = self.alloc(AstKind::ConstInt(value as i32));
+        self.alloc(AstKind::Cast {
+            type_spec: Some(type_spec),
+            expr,
+        })
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]

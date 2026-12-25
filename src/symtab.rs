@@ -44,8 +44,6 @@ pub struct SymTab {
     pub arena: Vec<Symbol>,
     pub entries: HashMap<String, Vec<SymId>>,
     pub scopes: ScopeArena,
-    // What some names mean if the program doesn't declare them.
-    predefined: Vec<(&'static str, SymId)>,
 }
 
 #[derive(Debug, Clone)]
@@ -65,7 +63,6 @@ impl SymTab {
             arena: Vec::new(),
             entries: HashMap::new(),
             scopes: ScopeArena::new(),
-            predefined: Vec::new(),
         }
     }
 
@@ -686,25 +683,6 @@ impl SymTab {
                 .all(|&decl| self[decl].is_inline)
     }
 
-    pub fn predefine(
-        &mut self,
-        name: &'static str,
-        kind: SymKind,
-        node: AstId,
-    ) {
-        self.predefined.push((name, SymId(self.arena.len())));
-        self.arena.push(Symbol {
-            at_scope: ScopeId(0),
-            kind,
-            name: name.to_string(),
-            node: Some(node),
-            linkage: None,
-            storage_class: None,
-            definition: None,
-            is_inline: false,
-        });
-    }
-
     pub fn update_sym(
         &mut self,
         id: ScopeId,
@@ -854,10 +832,7 @@ impl SymTab {
             }
         }
 
-        self.predefined
-            .iter()
-            .find(|(predefined, _)| *predefined == name)
-            .map(|(_, sym)| *sym)
+        None
     }
 
     pub fn get_all_named_sym_decls(
