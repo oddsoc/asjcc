@@ -110,9 +110,10 @@ asjcc -lm -o math_app main.c
 | `-c` | Compile only — produce `.o` object files without linking. |
 | `-S` | Produce assembly (`.s`) files next to the source files instead of a final executable. |
 | `-l <lib>` | Link against library `<lib>`. Can be specified multiple times. Passed through to `cc` as `-l<lib>`. |
-| `-D <name>[=<value>]` | Define a macro. Can be specified multiple times. Passed through to `cc -E`, as are `-U` and `-I`. |
+| `-D <name>[=<value>]` | Define a macro. Can be specified multiple times. |
 | `-U <name>` | Undefine a macro. Can be specified multiple times. |
 | `-I <dir>` | Search `<dir>` for headers. Can be specified multiple times. |
+| `-E` | Stop after preprocessing — print the result, or write it to the `-o` path. |
 | `--lex` | Stop after tokenisation — print the token stream and exit. |
 | `--parse` | Stop after parsing — run the tokeniser and parser, then exit. |
 | `--validate` | Run the parser and full semantic analysis (type checking, etc.) without generating code. |

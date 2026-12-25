@@ -43,7 +43,7 @@ run_tests() {
     $cc --validate tests/array_decls.c
 
     # Each of these returns the number of the failed check.
-    for name in int_literals unary_plus comma for_decls const_exprs enums declarators typedefs qualifiers function_pointers address_consts redeclarations shorts floats variadic_calls variadic_defs bit_fields anonymous_members flexible_arrays array_params attributes headers bools offsets atomics string_labels struct_cycles long_doubles fp_literals designators switches conditions addressing predefined_macros; do
+    for name in int_literals unary_plus comma for_decls const_exprs enums declarators typedefs qualifiers function_pointers address_consts redeclarations shorts floats variadic_calls variadic_defs bit_fields anonymous_members flexible_arrays array_params attributes headers bools offsets atomics string_labels struct_cycles long_doubles fp_literals designators switches conditions addressing predefined_macros own_headers; do
         $cc -o target/$name tests/$name.c && target/$name \
             || echo "FAILED: tests/$name.c ($?)"
     done
@@ -52,17 +52,19 @@ run_tests() {
         tests/options.c && target/options \
         || echo "FAILED: tests/options.c ($?)"
 
-    $cc -E -D OPTION=42 -DREMOVED -U REMOVED -o target/macros.c tests/macros.c \
-        && $cc -o target/macros target/macros.c && target/macros \
+    $cc -D OPTION=42 -DREMOVED -U REMOVED -o target/macros tests/macros.c \
+        && target/macros \
         || echo "FAILED: tests/macros.c ($?)"
 
+    $cc -Itests/include -Itests/include/other -o target/includes \
+        tests/includes.c && target/includes \
+        || echo "FAILED: tests/includes.c ($?)"
+
+    # What -E writes should compile to the same thing.
     $cc -E -Itests/include -Itests/include/other -o target/includes.c \
         tests/includes.c \
         && $cc -o target/includes target/includes.c && target/includes \
-        || echo "FAILED: tests/includes.c ($?)"
-
-    $cc -Iinclude -o target/own_headers tests/own_headers.c && target/own_headers \
-        || echo "FAILED: tests/own_headers.c ($?)"
+        || echo "FAILED: tests/includes.c with -E ($?)"
 
     $cc -o target/inline tests/inline.c tests/inline_other.c && target/inline \
         || echo "FAILED: tests/inline.c ($?)"

@@ -26,6 +26,7 @@ mod directives;
 mod include;
 mod macros;
 mod output;
+mod predefined;
 pub mod scanner;
 pub mod source;
 
@@ -35,6 +36,7 @@ use std::rc::Rc;
 #[cfg(feature = "simd")]
 use std::simd::prelude::*;
 use std::string::FromUtf8Error;
+use std::time::SystemTime;
 use std::{io, mem};
 
 use crate::errors::{
@@ -96,6 +98,8 @@ pub struct Preprocessor {
     output: Output,
     // The next value of __COUNTER__.
     counter: usize,
+    // When __DATE__ or __TIME__ was first used.
+    time: Option<SystemTime>,
     in_condition: bool,
 }
 

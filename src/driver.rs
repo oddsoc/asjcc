@@ -24,12 +24,12 @@
 use std::env;
 use std::fs;
 use std::io::{ErrorKind, Write};
-use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use crate::errors::{report_error, report_errors};
 use crate::expr::Folder;
-use crate::preprocessing::*;
+use crate::preprocessing::{Preprocessor, decode};
 use crate::tokenising::*;
 use crate::walk::Pass;
 use crate::{
@@ -218,10 +218,26 @@ fn create_temp_dir() -> PathBuf {
     }
 }
 
-fn load_source(c_file: &PathBuf, config: &Config) -> String {
-    // Continued lines have already been joined, so a backslash which is still at
-    // the end of one is an error.
-    decode(preprocess_cc(c_file, config)).unwrap()
+fn preprocess(c_file: &Path, config: &Config) -> String {
+    let mut preprocessor = Preprocessor::new();
+    let result = preprocessor
+        .add_predefined()
+        .and_then(|()| preprocessor.add_options(&config.preprocessor_args))
+        .and_then(|()| {
+            preprocessor.run(c_file).unwrap_or_else(|e| {
+                eprintln!("failed to read {}: {}", c_file.display(), e);
+                std::process::exit(1);
+            })
+        });
+
+    result.unwrap_or_else(|failure| {
+        preprocessor.report(&failure);
+        std::process::exit(1);
+    })
+}
+
+fn load_source(c_file: &Path, config: &Config) -> String {
+    decode(preprocess(c_file, config).into_bytes()).unwrap()
 }
 
 fn parse_source<'src>(
@@ -270,22 +286,7 @@ fn preprocess_only(translations: &[Translation], config: &Config) {
     let mut output = String::new();
 
     for translation in translations {
-        let path = &translation.c_file;
-        let mut preprocessor = Preprocessor::new();
-        let result = match preprocessor.add_options(&config.preprocessor_args) {
-            Ok(()) => preprocessor.run(path).unwrap_or_else(|e| {
-                eprintln!("failed to read {}: {}", path.display(), e);
-                std::process::exit(1);
-            }),
-            Err(failure) => Err(failure),
-        };
-        match result {
-            Ok(text) => output.push_str(&text),
-            Err(failure) => {
-                preprocessor.report(&failure);
-                std::process::exit(1);
-            }
-        }
+        output.push_str(&preprocess(&translation.c_file, config));
     }
 
     let written = match &config.output_dir {
@@ -400,36 +401,6 @@ fn codegen(translations: &[Translation], config: &Config) {
     if !assembled {
         std::process::exit(1);
     }
-}
-
-// System headers use plain C if they don't see a compiler which has the GNU
-// extensions. Without __TINYC__ they would also remove every attribute.
-const PREDEFINES: [&str; 6] = [
-    "-U__GNUC__",
-    "-U__SIZEOF_INT128__",
-    "-D__TINYC__",
-    "-D__STDC_NO_ATOMICS__",
-    "-D__STDC_NO_COMPLEX__",
-    "-D__STDC_NO_VLA__",
-];
-
-fn preprocess_cc(c_file: &PathBuf, config: &Config) -> Vec<u8> {
-    let output = Command::new("cc")
-        .args(["-E", "-std=c17"])
-        .args(PREDEFINES)
-        .args(&config.preprocessor_args)
-        .arg(c_file)
-        .stderr(Stdio::inherit())
-        .output()
-        .unwrap_or_else(|_| {
-            panic!("failed to preprocess {}", c_file.display())
-        });
-
-    if !output.status.success() {
-        std::process::exit(1);
-    }
-
-    output.stdout
 }
 
 fn assemble_cc(

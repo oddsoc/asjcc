@@ -1,5 +1,5 @@
-/* Checks asjcc's own headers, which are found with -Iinclude. Returns the
- * number of the failed check. */
+/* Checks the headers which are part of asjcc. Returns the number of the failed
+ * check. */
 #include <float.h>
 #include <iso646.h>
 #include <stdalign.h>

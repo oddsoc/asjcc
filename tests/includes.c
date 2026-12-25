@@ -1,6 +1,6 @@
-/* Checks #include and the directives which go with it, using -E with
- * -Itests/include and -Itests/include/other. Returns the number of the failed
- * check. */
+/* Checks #include and the directives which go with it, using -Itests/include
+ * and -Itests/include/other. Returns the number of the failed check.
+ */
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdio.h>

@@ -38,6 +38,8 @@ pub enum Builtin {
     BaseFile,
     IncludeLevel,
     Counter,
+    Date,
+    Time,
     Pragma,
     HasInclude,
     HasIncludeNext,
@@ -45,14 +47,17 @@ pub enum Builtin {
     HasAttribute,
     HasBuiltinFunction,
     HasCAttribute,
+    HasExtension,
 }
 
-pub const BUILTINS: [(&str, Builtin); 12] = [
+pub const BUILTINS: [(&str, Builtin); 15] = [
     ("__LINE__", Builtin::Line),
     ("__FILE__", Builtin::File),
     ("__BASE_FILE__", Builtin::BaseFile),
     ("__INCLUDE_LEVEL__", Builtin::IncludeLevel),
     ("__COUNTER__", Builtin::Counter),
+    ("__DATE__", Builtin::Date),
+    ("__TIME__", Builtin::Time),
     ("_Pragma", Builtin::Pragma),
     ("__has_include", Builtin::HasInclude),
     ("__has_include_next", Builtin::HasIncludeNext),
@@ -60,6 +65,7 @@ pub const BUILTINS: [(&str, Builtin); 12] = [
     ("__has_attribute", Builtin::HasAttribute),
     ("__has_builtin", Builtin::HasBuiltinFunction),
     ("__has_c_attribute", Builtin::HasCAttribute),
+    ("__has_extension", Builtin::HasExtension),
 ];
 
 #[derive(Debug)]
@@ -458,6 +464,8 @@ impl Preprocessor {
                 self.counter += 1;
                 number(self.counter - 1)
             }
+            Builtin::Date => (Kind::String, quote(&self.date_and_time().0)),
+            Builtin::Time => (Kind::String, quote(&self.date_and_time().1)),
             Builtin::Pragma => {
                 self.pragma_operator(name)?;
                 return Ok(None);

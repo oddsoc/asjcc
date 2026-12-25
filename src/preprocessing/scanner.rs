@@ -225,6 +225,13 @@ impl<'a> Cursor<'a> {
                 (b' ' | b'\t' | b'\r' | b'\x0B' | b'\x0C', _) => self.pos += 1,
                 (b'/', b'/') => self.skip_line(),
                 (b'/', b'*') => self.skip_block_comment()?,
+                // There are spaces after a \ which continues the line.
+                (b'\\', b' ' | b'\t' | b'\x0B' | b'\x0C')
+                    if self.is_blank_to_end(1) =>
+                {
+                    self.skip_line();
+                    self.pos += 1;
+                }
                 _ => return Ok(self.pos != start),
             }
         }
@@ -263,6 +270,15 @@ impl<'a> Cursor<'a> {
             }
             _ => false,
         }
+    }
+
+    // Whether there's only space from here to the end of the line.
+    fn is_blank_to_end(&self, start: usize) -> bool {
+        let rest = &self.text.as_bytes()[self.pos + start..];
+        let next = rest
+            .iter()
+            .find(|&&b| b == b'\n' || !b.is_ascii_whitespace());
+        next == Some(&b'\n')
     }
 
     fn skip_line(&mut self) {
@@ -584,5 +600,11 @@ mod tests {
             assert_eq!(error.loc, Some(SourceLoc { start: 0, end: 2 }));
         }
         check("/**/ // a", &[]);
+    }
+
+    #[test]
+    fn continues_lines_which_end_in_spaces() {
+        check("a \\ \t\nb", &[(Name, "a"), (Name, "b")]);
+        check("a \\ b", &[(Name, "a"), (Other, "\\"), (Name, "b")]);
     }
 }

@@ -88,7 +88,7 @@ impl SourceFile {
     ) -> Self {
         let (text, invalid) = match preprocess(original.clone()) {
             Ok(text) => (text, false),
-            Err(e) => (replace_invalid(e.into_bytes()), true),
+            Err(e) => (replace_invalid(e.into_bytes(), INVALID_BYTE), true),
         };
 
         Self {
@@ -112,8 +112,9 @@ impl SourceFile {
         !self.invalid || !self.text_of(token).contains(INVALID_BYTE as char)
     }
 
-    pub fn original_text(&self) -> std::borrow::Cow<'_, str> {
-        String::from_utf8_lossy(&self.original)
+    // The text to show in errors, with everything at its original offset.
+    pub fn original_text(&self) -> String {
+        replace_invalid(self.original.clone(), b'?')
     }
 
     pub fn original_range(&self, start: usize, end: usize) -> SourceLoc {
@@ -197,13 +198,13 @@ fn find_joins(original: &[u8]) -> Vec<Join> {
 }
 
 // Comments can be in other encodings. This keeps everything at the same offset.
-fn replace_invalid(mut bytes: Vec<u8>) -> String {
+fn replace_invalid(mut bytes: Vec<u8>, replacement: u8) -> String {
     let mut pos = 0;
 
     while let Err(e) = str::from_utf8(&bytes[pos..]) {
         let start = pos + e.valid_up_to();
         pos = e.error_len().map_or(bytes.len(), |len| start + len);
-        bytes[start..pos].fill(INVALID_BYTE);
+        bytes[start..pos].fill(replacement);
     }
 
     String::from_utf8(bytes).unwrap()
@@ -541,5 +542,17 @@ mod tests {
             map.context(context),
             Context::ExpandedFrom(origin(20, None))
         );
+    }
+
+    #[test]
+    fn shows_invalid_text_at_the_same_offset() {
+        let file = SourceFile::new(
+            FileId(0),
+            Path::new("test.c"),
+            b"\\\n\"\xe9\" x".to_vec(),
+            None,
+        );
+        let loc = file.original_range(0, 3);
+        assert_eq!(file.original_text()[loc.start..loc.end], *"\"?\"");
     }
 }

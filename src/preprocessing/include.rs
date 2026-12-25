@@ -471,7 +471,9 @@ impl Preprocessor {
                     let tag = self.constant(operand, self.text(operand));
                     matches!(tag, Ok(TokenTag::Builtin(_)))
                 }
-                // There aren't any of these before C23.
+                // There isn't an _Atomic, but there are atomic loads and stores.
+                Builtin::HasExtension => self.text(operand) == "c_atomic",
+                // There aren't any attributes like this before C23.
                 _ => false,
             } as usize);
         };
@@ -611,7 +613,8 @@ mod tests {
             #endif
             #if __has_attribute(__packed__) && !__has_attribute(cleanup) \\
                 && __has_builtin(__builtin_offsetof) \\
-                && !__has_builtin(offsetof) && !__has_c_attribute(gnu::packed)
+                && !__has_builtin(offsetof) && !__has_c_attribute(gnu::packed) \\
+                && __has_extension(c_atomic) && !__has_extension(other)
             b
             #endif";
         let lines = preprocess_files(&[("a.c", text), ("b.h", "")]).unwrap();
