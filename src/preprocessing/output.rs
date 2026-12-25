@@ -21,7 +21,9 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
-use super::macros::{Spacing, quote};
+use std::rc::Rc;
+
+use super::macros::Spacing;
 use super::scanner::{Kind, Token};
 use super::source::{FileId, Origin, SCRATCH, SourceMap, Sources};
 
@@ -35,7 +37,7 @@ pub struct Output {
     pub map: SourceMap,
     // The line this is up to, and the file which it's in.
     line: usize,
-    file: Option<FileId>,
+    file: Option<(FileId, Option<Rc<str>>)>,
     last: Option<Token>,
     spacing: Spacing,
 }
@@ -80,19 +82,19 @@ impl Output {
 
     // Makes the next line the same one as it is in the file.
     fn go_to(&mut self, place: Origin, sources: &Sources) {
-        let file = sources.get(place.file);
-        let line = file.line(place.offset as usize);
+        let (line, name) = self.map.line(&place, sources);
+        let file = Some((place.file, name.cloned()));
         let nr_blank = line.wrapping_sub(self.line);
 
-        if self.file == Some(place.file) && nr_blank <= MAX_BLANK_LINES {
+        if self.file == file && nr_blank <= MAX_BLANK_LINES {
             for _ in 0..nr_blank {
                 self.text.push('\n');
             }
         } else {
-            let name = quote(&file.path.to_string_lossy());
+            let name = self.map.file_name(&place, sources);
             self.text.push_str(&format!("# {line} {name}\n"));
         }
-        self.file = Some(place.file);
+        self.file = file;
         self.line = line;
     }
 

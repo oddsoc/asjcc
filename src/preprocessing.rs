@@ -23,12 +23,13 @@
 
 mod condition;
 mod directives;
+mod include;
 mod macros;
 mod output;
 pub mod scanner;
 pub mod source;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
 #[cfg(feature = "simd")]
@@ -41,6 +42,7 @@ use crate::errors::{
     report_warning,
 };
 use directives::Condition;
+use include::Directories;
 use macros::{BUILTINS, Macro, MacroKind};
 use output::Output;
 use scanner::{Kind, Scanner, Token, token_end};
@@ -59,6 +61,9 @@ type Result<T, E = Failure> = std::result::Result<T, E>;
 struct OpenFile {
     scanner: Scanner,
     conditions: Vec<Condition>,
+    // Which of the directories it was found in, if it was one of those.
+    directory: Option<usize>,
+    in_system_header: bool,
 }
 
 // Tokens which are read before any more of the file.
@@ -84,22 +89,30 @@ pub struct Preprocessor {
     sources: Sources,
     macros: HashMap<Box<str>, Rc<Macro>>,
     files: Vec<OpenFile>,
+    directories: Directories,
+    // The files which have a #pragma once.
+    once: HashSet<(u64, u64)>,
     layers: Vec<Layer>,
     output: Output,
     // The next value of __COUNTER__.
     counter: usize,
+    in_condition: bool,
 }
 
 impl Preprocessor {
     pub fn new() -> Self {
-        let mut preprocessor = Self::default();
+        let mut preprocessor = Self {
+            directories: Directories::new(),
+            ..Self::default()
+        };
+        preprocessor.add_own_headers();
         for (name, builtin) in BUILTINS {
             preprocessor.add_macro(name, MacroKind::Builtin(builtin));
         }
         preprocessor
     }
 
-    // Takes the -D and -U options, each followed by its value.
+    // Takes the -D, -U and -I options, each followed by its value.
     pub fn add_options(&mut self, options: &[String]) -> Result<()> {
         let mut text = String::new();
 
@@ -110,7 +123,10 @@ impl Preprocessor {
                 }
                 ("-D", None) => format!("#define {value} 1\n"),
                 ("-U", _) => format!("#undef {value}\n"),
-                _ => continue,
+                _ => {
+                    self.directories.add(Path::new(value));
+                    continue;
+                }
             };
         }
 
@@ -129,18 +145,28 @@ impl Preprocessor {
         self.files.push(OpenFile {
             scanner,
             conditions: Vec::new(),
+            directory: None,
+            in_system_header: false,
         });
 
         loop {
             let token = self.next_token()?;
             match token.kind {
-                Kind::End => break,
+                Kind::End => {
+                    self.output.end_line();
+                    self.close_file()?;
+                    if self.files.is_empty() {
+                        return Ok(());
+                    }
+                }
                 Kind::Newline => self.output.end_line(),
                 Kind::Padding | Kind::Separator => self.output.pad(&token),
                 _ => self.write(&token)?,
             }
         }
+    }
 
+    fn close_file(&mut self) -> Result<()> {
         let file = self.files.pop().unwrap();
         match file.conditions.last() {
             Some(condition) => Err(self.error(
@@ -213,15 +239,30 @@ impl Preprocessor {
                 return Ok(token);
             }
             self.directive()?;
+            // An #embed is replaced by some tokens.
+            if !self.layers.is_empty() {
+                return self.next_unexpanded();
+            }
         }
     }
 
     fn scan(&mut self) -> Result<Token> {
+        self.scan_with(Scanner::next_token)
+    }
+
+    fn scan_with<T>(
+        &mut self,
+        scan: impl FnOnce(&mut Scanner) -> std::result::Result<T, Error>,
+    ) -> Result<T> {
         let scanner = &mut self.files.last_mut().unwrap().scanner;
-        scanner.next_token().map_err(|error| Failure {
+        scan(scanner).map_err(|error| Failure {
             file: scanner.file.id,
             error,
         })
+    }
+
+    fn current_file(&self) -> &OpenFile {
+        self.files.last().unwrap()
     }
 
     fn leave_layer(&mut self) {
@@ -312,7 +353,13 @@ impl Preprocessor {
 
     fn error(&self, token: &Token, class: impl Into<ErrorClass>) -> Failure {
         let place = self.place(token);
-        self.error_at(&place, class)
+        let mut failure = self.error_at(&place, class);
+        if place == token.origin()
+            && let Some(loc) = &mut failure.error.loc
+        {
+            loc.end = token.end as usize;
+        }
+        failure
     }
 
     fn error_at(
@@ -466,13 +513,21 @@ fn decode_and_strip_continuations_simd(
 // Returns the lines of the output which aren't blank, or the first error.
 #[cfg(test)]
 fn preprocess_text(text: &str) -> std::result::Result<Vec<String>, String> {
-    let mut preprocessor = Preprocessor::new();
-    let file = preprocessor.sources.add(Path::new("a.c"), text.into());
+    preprocess_files(&[("a.c", text)])
+}
 
-    match preprocessor.process(Scanner::new(file, None)) {
-        Ok(()) => Ok(preprocessor
-            .output
-            .finish()
+// The first file is the main one, and the others can be included.
+#[cfg(test)]
+fn preprocess_files(
+    files: &[(&str, &str)],
+) -> std::result::Result<Vec<String>, String> {
+    let mut preprocessor = Preprocessor::new();
+    for (path, text) in files {
+        preprocessor.sources.add(Path::new(path), (*text).into());
+    }
+
+    match preprocessor.run(Path::new(files[0].0)).unwrap() {
+        Ok(text) => Ok(text
             .lines()
             .filter(|line| !line.is_empty() && !line.starts_with('#'))
             .map(str::to_string)

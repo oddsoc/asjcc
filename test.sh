@@ -56,6 +56,11 @@ run_tests() {
         && $cc -o target/macros target/macros.c && target/macros \
         || echo "FAILED: tests/macros.c ($?)"
 
+    $cc -E -Itests/include -Itests/include/other -o target/includes.c \
+        tests/includes.c \
+        && $cc -o target/includes target/includes.c && target/includes \
+        || echo "FAILED: tests/includes.c ($?)"
+
     $cc -Iinclude -o target/own_headers tests/own_headers.c && target/own_headers \
         || echo "FAILED: tests/own_headers.c ($?)"
 

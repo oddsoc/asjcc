@@ -39,15 +39,27 @@ pub enum Builtin {
     IncludeLevel,
     Counter,
     Pragma,
+    HasInclude,
+    HasIncludeNext,
+    HasEmbed,
+    HasAttribute,
+    HasBuiltinFunction,
+    HasCAttribute,
 }
 
-pub const BUILTINS: [(&str, Builtin); 6] = [
+pub const BUILTINS: [(&str, Builtin); 12] = [
     ("__LINE__", Builtin::Line),
     ("__FILE__", Builtin::File),
     ("__BASE_FILE__", Builtin::BaseFile),
     ("__INCLUDE_LEVEL__", Builtin::IncludeLevel),
     ("__COUNTER__", Builtin::Counter),
     ("_Pragma", Builtin::Pragma),
+    ("__has_include", Builtin::HasInclude),
+    ("__has_include_next", Builtin::HasIncludeNext),
+    ("__has_embed", Builtin::HasEmbed),
+    ("__has_attribute", Builtin::HasAttribute),
+    ("__has_builtin", Builtin::HasBuiltinFunction),
+    ("__has_c_attribute", Builtin::HasCAttribute),
 ];
 
 #[derive(Debug)]
@@ -168,6 +180,7 @@ impl Preprocessor {
 
         if let Some(old) = self.macros.get(name.as_str())
             && !self.is_same_macro(&old.kind, &kind)
+            && !self.current_file().in_system_header
         {
             self.warn(&name_token, MacroRedefined(name.clone()));
         }
@@ -335,7 +348,10 @@ impl Preprocessor {
         Ok(Some(PartKind::VaOpt(parts)))
     }
 
-    fn parenthesised(&self, tokens: &mut Tokens) -> Option<Vec<Token>> {
+    pub(super) fn parenthesised(
+        &self,
+        tokens: &mut Tokens,
+    ) -> Option<Vec<Token>> {
         tokens.next_if(|token| self.is(token, "("))?;
         let mut content = Vec::new();
         let mut depth = 0;
@@ -424,17 +440,19 @@ impl Preprocessor {
     ) -> Result<Option<Token>> {
         let place = self.place(name);
         let number = |n: usize| (Kind::Number, n.to_string());
-        let string = |path: &std::path::Path| {
-            (Kind::String, quote(&path.to_string_lossy()))
-        };
 
         let (kind, text) = match builtin {
             Builtin::Line => {
-                let file = self.sources.get(place.file);
-                number(file.line(place.offset as usize))
+                number(self.output.map.line(&place, &self.sources).0)
             }
-            Builtin::File => string(&self.sources.get(place.file).path),
-            Builtin::BaseFile => string(&self.files[0].scanner.file.path),
+            Builtin::File => {
+                let name = self.output.map.file_name(&place, &self.sources);
+                (Kind::String, name.to_string())
+            }
+            Builtin::BaseFile => {
+                let path = &self.files[0].scanner.file.path;
+                (Kind::String, quote(&path.to_string_lossy()))
+            }
             Builtin::IncludeLevel => number(self.files.len() - 1),
             Builtin::Counter => {
                 self.counter += 1;
@@ -444,11 +462,12 @@ impl Preprocessor {
                 self.pragma_operator(name)?;
                 return Ok(None);
             }
+            _ => number(self.has(builtin, name)?),
         };
         Ok(Some(self.new_token(kind, &text, false, context)))
     }
 
-    fn new_token(
+    pub(super) fn new_token(
         &mut self,
         kind: Kind,
         text: &str,
@@ -691,7 +710,10 @@ impl Preprocessor {
         Ok(argument.expanded.as_ref().unwrap())
     }
 
-    fn expand_tokens(&mut self, tokens: Vec<Token>) -> Result<Vec<Token>> {
+    pub(super) fn expand_tokens(
+        &mut self,
+        tokens: Vec<Token>,
+    ) -> Result<Vec<Token>> {
         let mut expanded = Vec::with_capacity(tokens.len());
         if tokens.is_empty() {
             return Ok(expanded);

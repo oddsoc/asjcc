@@ -115,7 +115,20 @@ pub enum PreprocessingError {
     InvalidPragmaOperator,
     UnsupportedPragma(String),
     InvalidDirective(String),
-    UnsupportedDirective(String),
+    ExpectedHeader,
+    FileNotFound(String),
+    UnreadableFile(String, String),
+    IncludeTooDeep,
+    InvalidLineNumber,
+    InvalidFileName,
+    ExpectedEmbedParameter,
+    UnknownEmbedParameter(String),
+    DuplicateEmbedParameter(String),
+    NegativeEmbedParameter,
+    OnlyInCondition(String),
+    UnterminatedOperand,
+    ExpectedOperandName,
+    WarningDirective(String),
     ErrorDirective(String),
     WithoutIf(String),
     AfterElse(String),
@@ -340,8 +353,47 @@ impl PreprocessingError {
             PreprocessingError::InvalidDirective(name) => {
                 format!("invalid directive '#{}'", name)
             }
-            PreprocessingError::UnsupportedDirective(name) => {
-                format!("unsupported directive '#{}'", name)
+            PreprocessingError::ExpectedHeader => {
+                "expected \"file\" or <file>".to_string()
+            }
+            PreprocessingError::FileNotFound(name) => {
+                format!("can't find '{}'", name)
+            }
+            PreprocessingError::UnreadableFile(path, reason) => {
+                format!("can't read '{}': {}", path, reason)
+            }
+            PreprocessingError::IncludeTooDeep => {
+                "too many files are inside each other".to_string()
+            }
+            PreprocessingError::InvalidLineNumber => {
+                "expected a line number".to_string()
+            }
+            PreprocessingError::InvalidFileName => {
+                "expected the name of a file in quotes".to_string()
+            }
+            PreprocessingError::ExpectedEmbedParameter => {
+                "expected the name of an #embed parameter".to_string()
+            }
+            PreprocessingError::UnknownEmbedParameter(name) => {
+                format!("unknown #embed parameter '{}'", name)
+            }
+            PreprocessingError::DuplicateEmbedParameter(name) => {
+                format!("duplicate #embed parameter '{}'", name)
+            }
+            PreprocessingError::NegativeEmbedParameter => {
+                "this #embed parameter can't be negative".to_string()
+            }
+            PreprocessingError::OnlyInCondition(name) => {
+                format!("'{}' can only be used in #if and #elif", name)
+            }
+            PreprocessingError::UnterminatedOperand => {
+                "expected '(' and ')' after this".to_string()
+            }
+            PreprocessingError::ExpectedOperandName => {
+                "this needs a name in the parentheses".to_string()
+            }
+            PreprocessingError::WarningDirective(text) => {
+                format!("#warning {}", text)
             }
             PreprocessingError::ErrorDirective(text) => {
                 format!("#error {}", text)

@@ -37,6 +37,8 @@ pub enum Kind {
     Char,
     String,
     Punctuator,
+    // The name of a file, such as <stdio.h>, where a directive allows one.
+    Header,
     // Anything else. A quote without a partner takes the rest of its line.
     Other,
     Newline,
@@ -123,6 +125,46 @@ impl Scanner {
         })
     }
 
+    // Takes a name such as <stdio.h> or "file.h" if it's next. Nothing in it is
+    // escaped.
+    pub fn header_name(&mut self) -> Result<Option<Token>, Error> {
+        let mut cursor = Cursor::new(&self.file.text, self.pos);
+        let spaced = cursor.skip_space()?;
+        let start = cursor.pos;
+        if !cursor.take_header_name() {
+            return Ok(None);
+        }
+        self.pos = cursor.pos;
+
+        Ok(Some(Token {
+            kind: Kind::Header,
+            spaced,
+            first: false,
+            no_expand: false,
+            file: self.file.id,
+            start: start as u32,
+            end: self.pos as u32,
+            context: self.context,
+        }))
+    }
+
+    // The line which will be read next, if the last one has been finished.
+    pub fn line(&self) -> usize {
+        self.file.line(self.pos)
+    }
+
+    // Whether there's nothing left but blank lines and comments.
+    pub fn is_finished(&self) -> bool {
+        let mut rest = self.clone();
+        loop {
+            match rest.next_token() {
+                Ok(token) if token.kind == Kind::Newline => {}
+                Ok(token) => return token.kind == Kind::End,
+                Err(_) => return false,
+            }
+        }
+    }
+
     // Goes to the next directive, passing over what's left of this line.
     pub fn skip_to_directive(&mut self) -> Result<(), Error> {
         let mut cursor = Cursor::new(&self.file.text, self.pos);
@@ -202,6 +244,24 @@ impl<'a> Cursor<'a> {
                 _ => self.pos += 1,
             }
             first = next.0 == b'\n';
+        }
+    }
+
+    fn take_header_name(&mut self) -> bool {
+        let closing = match self.peek(0) {
+            b'<' => b'>',
+            b'"' => b'"',
+            _ => return false,
+        };
+        let rest = &self.text.as_bytes()[self.pos + 1..];
+        let len = rest.iter().position(|&b| b == closing || b == b'\n');
+
+        match len {
+            Some(len) if rest[len] == closing => {
+                self.pos += len + 2;
+                true
+            }
+            _ => false,
         }
     }
 

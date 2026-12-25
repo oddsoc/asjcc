@@ -21,6 +21,8 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
+use std::mem;
+
 use super::scanner::{Kind, Token};
 use super::{Failure, Layer, LayerKind, Preprocessor, Result};
 use crate::errors::PreprocessingError::*;
@@ -63,9 +65,25 @@ impl Preprocessor {
         directive: &Token,
         line: &[Token],
     ) -> Result<bool> {
+        self.value(directive, line).map(Value::is_true)
+    }
+
+    // Finds the value of an expression, or nothing if it's negative.
+    pub(super) fn evaluate_unsigned(
+        &mut self,
+        directive: &Token,
+        line: &[Token],
+    ) -> Result<Option<u64>> {
+        let value = self.value(directive, line)?;
+        Ok((!value.is_negative()).then_some(value.bits))
+    }
+
+    fn value(&mut self, directive: &Token, line: &[Token]) -> Result<Value> {
         if line.is_empty() {
             return Err(self.error(directive, EmptyCondition));
         }
+
+        let was_in_condition = mem::replace(&mut self.in_condition, true);
 
         self.layers.push(Layer {
             tokens: line.to_vec(),
@@ -91,7 +109,24 @@ impl Preprocessor {
         }
 
         self.layers.pop();
-        Ok(value.is_true())
+        self.in_condition = was_in_condition;
+        Ok(value)
+    }
+
+    // Finds the value of a constant, which has to be all of the text.
+    pub(super) fn constant(
+        &self,
+        token: &Token,
+        text: &str,
+    ) -> Result<TokenTag> {
+        let padded = format!("{text}\0\0\0\0");
+        let mut tokeniser = Tokeniser::new(&padded);
+
+        match tokeniser.iter().next() {
+            Some(Ok(found)) if found.loc.end == text.len() => Ok(found.tag),
+            Some(Err(error)) => Err(self.error(token, error.class)),
+            _ => Err(self.error(token, InvalidOperand(text.to_string()))),
+        }
     }
 }
 
@@ -306,7 +341,7 @@ impl Evaluator<'_> {
 
     fn number(&mut self) -> Result<Value> {
         let text = self.text().to_string();
-        let bits = match self.constant(&text)? {
+        let bits = match self.preprocessor.constant(&self.token, &text)? {
             TokenTag::ConstInt(value)
             | TokenTag::ConstLong(value)
             | TokenTag::ConstLongLong(value) => value as u64,
@@ -335,7 +370,9 @@ impl Evaluator<'_> {
             return Err(self.invalid_operand());
         }
 
-        let TokenTag::ConstChar(value) = self.constant(&literal)? else {
+        let TokenTag::ConstChar(value) =
+            self.preprocessor.constant(&self.token, &literal)?
+        else {
             return Err(self.invalid_operand());
         };
         self.advance()?;
@@ -344,20 +381,6 @@ impl Evaluator<'_> {
             0x80..=0xFF if !has_prefix => value as i8 as i64,
             _ => value as i64,
         }))
-    }
-
-    // Finds the value of a constant, which has to be all of the text.
-    fn constant(&self, text: &str) -> Result<TokenTag> {
-        let padded = format!("{text}\0\0\0\0");
-        let mut tokeniser = Tokeniser::new(&padded);
-
-        match tokeniser.iter().next() {
-            Some(Ok(token)) if token.loc.end == text.len() => Ok(token.tag),
-            Some(Err(error)) => {
-                Err(self.preprocessor.error(&self.token, error.class))
-            }
-            _ => Err(self.invalid_operand()),
-        }
     }
 }
 

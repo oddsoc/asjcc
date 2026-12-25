@@ -21,8 +21,8 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
-use super::scanner::{Kind, Token};
-use super::{Failure, Preprocessor, Result};
+use super::scanner::{Kind, Scanner, Token};
+use super::{Preprocessor, Result};
 use crate::errors::PreprocessingError::*;
 
 // An #if which hasn't been ended yet.
@@ -34,16 +34,25 @@ pub struct Condition {
     // Whether it's inside a group which is being skipped.
     skipped: bool,
     has_else: bool,
+    // The macro of an #ifndef which could be around all of the file.
+    guard: Option<Token>,
 }
 
 impl Preprocessor {
     // Carries out a directive, once its # has been read.
     pub(super) fn directive(&mut self) -> Result<()> {
-        let line = self.rest_of_line()?;
+        let name = &self.scan()?;
         // It's fine for there to be nothing after the #.
-        let Some((name, rest)) = line.split_first() else {
+        if matches!(name.kind, Kind::Newline | Kind::End) {
             return Ok(());
-        };
+        }
+
+        let mut line = Vec::new();
+        if matches!(self.text(name), "include" | "include_next" | "embed") {
+            line.extend(self.scan_with(Scanner::header_name)?);
+        }
+        line.append(&mut self.rest_of_line()?);
+        let rest = line.as_slice();
 
         match self.text(name) {
             "define" => self.define(name, rest),
@@ -55,11 +64,16 @@ impl Preprocessor {
             }
             "if" | "ifdef" | "ifndef" => {
                 let used = self.is_true(name, rest)?;
+                let could_be_guard = self.text(name) == "ifndef"
+                    && self.conditions().is_empty()
+                    && self.starts_file(name);
+                let guard = rest.first().filter(|_| could_be_guard).copied();
                 self.conditions().push(Condition {
                     directive: *name,
                     used,
                     skipped: false,
                     has_else: false,
+                    guard,
                 });
                 if used { Ok(()) } else { self.skip_groups() }
             }
@@ -68,13 +82,33 @@ impl Preprocessor {
                 self.next_group(name)?;
                 self.skip_groups()
             }
-            "endif" => self.end_condition(name).map(|_| ()),
-            "error" => Err(self.error_directive(name, rest)),
-            "pragma" => self.pragma(rest),
-            "include" | "include_next" | "embed" | "line" | "warning" => {
-                let class = UnsupportedDirective(self.text(name).to_string());
-                Err(self.error(name, class))
+            "endif" => {
+                let condition = self.end_condition(name)?;
+                let scanner = &self.current_file().scanner;
+                if let Some(guard) = condition.guard
+                    && scanner.is_finished()
+                {
+                    let _ = scanner.file.guard.set(self.text(&guard).into());
+                }
+                Ok(())
             }
+            "include" => self.include(name, line, false),
+            "include_next" => self.include(name, line, true),
+            "embed" => self.embed(name, line),
+            "line" => self.line_directive(name, line),
+            // This is how the output of a preprocessor has them.
+            _ if name.kind == Kind::Number => {
+                line.insert(0, *name);
+                self.line_directive(name, line)
+            }
+            "error" => {
+                Err(self.error(name, ErrorDirective(self.line_text(rest))))
+            }
+            "warning" => {
+                self.warn(name, WarningDirective(self.line_text(rest)));
+                Ok(())
+            }
+            "pragma" => self.pragma(rest),
             text => {
                 let class = InvalidDirective(text.to_string());
                 Err(self.error(name, class))
@@ -83,13 +117,23 @@ impl Preprocessor {
     }
 
     fn rest_of_line(&mut self) -> Result<Vec<Token>> {
-        let mut line = Vec::new();
+        let mut line: Vec<Token> = Vec::new();
         loop {
             let token = self.scan()?;
             if matches!(token.kind, Kind::Newline | Kind::End) {
                 return Ok(line);
             }
+            let takes_header = self.is(&token, "(")
+                && line.last().is_some_and(|name| {
+                    matches!(
+                        self.text(name),
+                        "__has_include" | "__has_include_next" | "__has_embed"
+                    )
+                });
             line.push(token);
+            if takes_header {
+                line.extend(self.scan_with(Scanner::header_name)?);
+            }
         }
     }
 
@@ -100,11 +144,7 @@ impl Preprocessor {
     // Skips to the next group which should be used, or the end of the condition.
     fn skip_groups(&mut self) -> Result<()> {
         loop {
-            let scanner = &mut self.files.last_mut().unwrap().scanner;
-            scanner.skip_to_directive().map_err(|error| Failure {
-                file: scanner.file.id,
-                error,
-            })?;
+            self.scan_with(Scanner::skip_to_directive)?;
             // Files which end too early are found by whatever opened them.
             if self.scan()?.kind == Kind::End {
                 return Ok(());
@@ -118,6 +158,7 @@ impl Preprocessor {
                         used: true,
                         skipped: true,
                         has_else: false,
+                        guard: None,
                     });
                 }
                 "elif" | "elifdef" | "elifndef" | "else" => {
@@ -155,6 +196,7 @@ impl Preprocessor {
             }
             Some(condition) => {
                 condition.has_else = is_else;
+                condition.guard = None;
                 Ok(condition.used)
             }
         }
@@ -184,7 +226,41 @@ impl Preprocessor {
         self.find_macro(name).is_some()
     }
 
-    fn error_directive(&self, directive: &Token, line: &[Token]) -> Failure {
+    // Changes the line number, and maybe the name, of the lines after this one.
+    fn line_directive(
+        &mut self,
+        directive: &Token,
+        line: Vec<Token>,
+    ) -> Result<()> {
+        let line = self.expand_tokens(line)?;
+        let mut line = line.iter().filter(|token| !token.is_padding());
+
+        let number = line.next().unwrap_or(directive);
+        let text = self.text(number);
+        let new_line = Some(text)
+            .filter(|text| text.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|text| text.parse::<u32>().ok())
+            .ok_or_else(|| self.error(number, InvalidLineNumber))?;
+
+        let name = match line.next() {
+            Some(token) if self.text(token).starts_with('"') => {
+                Some(self.text(token).into())
+            }
+            Some(token) => return Err(self.error(token, InvalidFileName)),
+            None => None,
+        };
+
+        let next_line = self.current_file().scanner.line();
+        self.output.map.change_line(
+            directive.origin(),
+            next_line,
+            new_line as usize,
+            name,
+        );
+        Ok(())
+    }
+
+    fn line_text(&self, line: &[Token]) -> String {
         let mut text = String::new();
         for token in line {
             if token.spaced && !text.is_empty() {
@@ -192,14 +268,22 @@ impl Preprocessor {
             }
             text.push_str(self.text(token));
         }
-        self.error(directive, ErrorDirective(text))
+        text
     }
 
     // Pragmas are ignored, other than those which change what a program does.
-    fn pragma(&self, line: &[Token]) -> Result<()> {
-        match line.first() {
-            Some(name) if self.text(name) == "pack" => {
+    fn pragma(&mut self, line: &[Token]) -> Result<()> {
+        let Some(name) = line.first() else {
+            return Ok(());
+        };
+        match self.text(name) {
+            "pack" => {
                 Err(self.error(name, UnsupportedPragma("pack".to_string())))
+            }
+            "once" => {
+                let identity = self.current_file().scanner.file.identity;
+                self.once.extend(identity);
+                Ok(())
             }
             _ => Ok(()),
         }
@@ -304,6 +388,23 @@ mod tests {
     }
 
     #[test]
+    fn changes_lines() {
+        let text = "#define N 5
+#line N \"b.c\"
+__LINE__ __FILE__
+#line \\
+ 9
+__LINE__ __FILE__
+
+# 20 \"c.c\" 1 3
+__LINE__ __FILE__";
+        assert_eq!(
+            preprocess_text(text).unwrap(),
+            ["5 \"b.c\"", "9 \"b.c\"", "20 \"c.c\""]
+        );
+    }
+
+    #[test]
     fn rejects_invalid_directives() {
         check_error("#if 1", "expected #endif for this");
         check_error("#if 0\n#else", "expected #endif for this");
@@ -313,6 +414,9 @@ mod tests {
         check_error("#ifdef 1", "'1' can't be the name of a macro");
         check_error("#nothing", "invalid directive '#nothing'");
         check_error("#error  don't  stop", "#error don't  stop");
+        check_error("#line", "expected a line number");
+        check_error("#line 0x10", "expected a line number");
+        check_error("#line 1 a", "expected the name of a file in quotes");
         check_error("#pragma pack(1)", "unsupported pragma 'pack'");
     }
 }

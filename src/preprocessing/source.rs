@@ -23,11 +23,15 @@
 
 use std::cell::OnceCell;
 use std::collections::HashMap;
+use std::fs::File;
+use std::io::Read;
 use std::num::NonZeroU32;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::{fs, io, str};
+use std::{io, str};
 
+use super::macros::quote;
 use super::preprocess;
 use super::scanner::Token;
 use crate::errors::SourceLoc;
@@ -35,7 +39,7 @@ use crate::errors::SourceLoc;
 // Takes the place of any byte which isn't valid UTF-8.
 const INVALID_BYTE: u8 = 0x1A;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FileId(u32);
 
 // Text which macros have made, rather than being in a file.
@@ -69,10 +73,19 @@ pub struct SourceFile {
     original: Vec<u8>,
     joins: Vec<Join>,
     line_starts: OnceCell<Vec<usize>>,
+    // The device and inode, which are the same for every path to a file.
+    pub identity: Option<(u64, u64)>,
+    // If this macro is defined, there's nothing in the file which would be used.
+    pub guard: OnceCell<Box<str>>,
 }
 
 impl SourceFile {
-    fn new(id: FileId, path: &Path, original: Vec<u8>) -> Self {
+    fn new(
+        id: FileId,
+        path: &Path,
+        original: Vec<u8>,
+        identity: Option<(u64, u64)>,
+    ) -> Self {
         let (text, invalid) = match preprocess(original.clone()) {
             Ok(text) => (text, false),
             Err(e) => (replace_invalid(e.into_bytes()), true),
@@ -86,6 +99,8 @@ impl SourceFile {
             joins: find_joins(&original),
             original,
             line_starts: OnceCell::new(),
+            identity,
+            guard: OnceCell::new(),
         }
     }
 
@@ -212,20 +227,38 @@ impl Sources {
             return Ok(self.get(id).clone());
         }
 
-        let original = fs::read(path)?;
+        let mut file = File::open(path)?;
+        let metadata = file.metadata()?;
+        let mut original = Vec::with_capacity(metadata.len() as usize);
+        file.read_to_end(&mut original)?;
         // Offsets into files are kept as 32 bits.
         if u32::try_from(original.len()).is_err() {
             return Err(io::ErrorKind::FileTooLarge.into());
         }
-        Ok(self.add(path, original))
+        let identity = (metadata.dev(), metadata.ino());
+        Ok(self.add_file(path, original, Some(identity)))
     }
 
+    // Adds a file which isn't on the disk.
     pub fn add(&mut self, path: &Path, original: Vec<u8>) -> Rc<SourceFile> {
+        self.add_file(path, original, None)
+    }
+
+    fn add_file(
+        &mut self,
+        path: &Path,
+        original: Vec<u8>,
+        identity: Option<(u64, u64)>,
+    ) -> Rc<SourceFile> {
         let id = FileId(self.files.len() as u32);
-        let file = Rc::new(SourceFile::new(id, path, original));
+        let file = Rc::new(SourceFile::new(id, path, original, identity));
         self.files.push(file.clone());
         self.by_path.insert(path.to_path_buf(), id);
         file
+    }
+
+    pub fn exists(&self, path: &Path) -> bool {
+        self.by_path.contains_key(path) || path.is_file()
     }
 
     pub fn get(&self, id: FileId) -> &Rc<SourceFile> {
@@ -248,7 +281,7 @@ impl Sources {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ContextId(NonZeroU32);
 
 // Where some of the output came from.
@@ -266,6 +299,17 @@ pub enum Context {
     ExpandedFrom(Origin),
 }
 
+// Where a #line says that the lines after it came from.
+#[derive(Debug)]
+struct LineChange {
+    offset: u32,
+    // The line after it, and what that should be instead.
+    line: usize,
+    new_line: usize,
+    // The new name of the file if there is one, in quotes.
+    name: Option<Rc<str>>,
+}
+
 #[derive(Debug)]
 struct Run {
     output: u32,
@@ -278,6 +322,8 @@ struct Run {
 pub struct SourceMap {
     runs: Vec<Run>,
     contexts: Vec<Context>,
+    // These are separate for each time that a file is included.
+    line_changes: HashMap<(FileId, Option<ContextId>), Vec<LineChange>>,
 }
 
 impl SourceMap {
@@ -309,6 +355,63 @@ impl SourceMap {
             origin = outer;
         }
         origin
+    }
+
+    // Changes the number of a line, and maybe the name of its file, from there on.
+    pub fn change_line(
+        &mut self,
+        directive: Origin,
+        line: usize,
+        new_line: usize,
+        name: Option<Rc<str>>,
+    ) {
+        let changes = self
+            .line_changes
+            .entry((directive.file, directive.context))
+            .or_default();
+        let name = name.or_else(|| changes.last()?.name.clone());
+        changes.push(LineChange {
+            offset: directive.offset,
+            line,
+            new_line,
+            name,
+        });
+    }
+
+    fn line_change(&self, place: &Origin) -> Option<&LineChange> {
+        let changes = self.line_changes.get(&(place.file, place.context))?;
+        let n = changes.partition_point(|c| c.offset <= place.offset);
+        changes[..n].last()
+    }
+
+    // The line of a place in a file, and the file's name if #line has changed it.
+    pub fn line(
+        &self,
+        place: &Origin,
+        sources: &Sources,
+    ) -> (usize, Option<&Rc<str>>) {
+        let line = sources.get(place.file).line(place.offset as usize);
+        match self.line_change(place) {
+            // The directive itself can be over a few lines.
+            Some(change) => (
+                (line + change.new_line).saturating_sub(change.line),
+                change.name.as_ref(),
+            ),
+            None => (line, None),
+        }
+    }
+
+    // The name of the file which a place is in, in quotes.
+    pub fn file_name(&self, place: &Origin, sources: &Sources) -> Rc<str> {
+        match self.line_change(place) {
+            Some(LineChange {
+                name: Some(name), ..
+            }) => name.clone(),
+            _ => {
+                let path = &sources.get(place.file).path;
+                quote(&path.to_string_lossy()).into()
+            }
+        }
     }
 
     // Records where the output comes from, from this offset on. Offsets must be
@@ -347,7 +450,7 @@ mod tests {
     use super::*;
 
     fn file(text: &[u8]) -> SourceFile {
-        SourceFile::new(FileId(0), Path::new("test.c"), text.to_vec())
+        SourceFile::new(FileId(0), Path::new("test.c"), text.to_vec(), None)
     }
 
     fn origin(offset: u32, context: Option<ContextId>) -> Origin {

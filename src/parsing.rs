@@ -251,10 +251,15 @@ enum MemoryOrder {
 const MAX_ALIGNMENT: i64 = 16;
 
 // Attributes can also be spelled with underscores around them.
-fn attribute_name(name: &str) -> &str {
+pub fn attribute_name(name: &str) -> &str {
     name.strip_prefix("__")
         .and_then(|name| name.strip_suffix("__"))
         .unwrap_or(name)
+}
+
+// Whether an attribute does something, rather than being ignored.
+pub fn supports_attribute(name: &str) -> bool {
+    matches!(attribute_name(name), "aligned" | "packed")
 }
 
 fn precedence_of(tag: &Tag) -> i32 {
