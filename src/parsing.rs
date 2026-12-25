@@ -22,14 +22,14 @@
  */
 
 use std::cell::Cell;
+use std::collections::HashMap;
 
 use crate::abi::abi;
 use crate::ast::*;
 use crate::errors::{
     Error,
-    ErrorClass::{Parsing, Semantic, Tokenising, TypeChecking},
-    MAX_ERRORS, ParsingError, SemanticError, TypeCheckingError, error,
-    error_at,
+    ErrorClass::{Parsing, Semantic, TypeChecking},
+    ParsingError, SemanticError, TypeCheckingError, error, error_at,
 };
 use crate::expr::*;
 use crate::long_double::LongDouble;
@@ -188,6 +188,8 @@ macro_rules! yank {
     };
 }
 
+mod recovery;
+
 #[derive(Clone)]
 struct ParserState<'buf> {
     tokeniser: Tokeniser<'buf>,
@@ -196,9 +198,11 @@ struct ParserState<'buf> {
     backtracking: bool,
     scope: ScopeId,
     cases: Vec<Vec<AstId>>,
+    // How many of these have been opened but not closed.
+    braces: usize,
+    parens: usize,
     // The name of the function whose body this is.
     function: Option<Token>,
-    errors: Vec<Error>,
 }
 
 pub struct Parser<'buf, 'sym> {
@@ -206,6 +210,10 @@ pub struct Parser<'buf, 'sym> {
     state: ParserState<'buf>,
     arena: AstArena<'buf>,
     symtab: &'sym mut SymTab,
+    errors: Vec<Error>,
+    // The undeclared names which don't need to be reported again, and whether that's
+    // so for the rest of the file rather than only for this declaration.
+    undeclared: HashMap<String, bool>,
 }
 
 // Attributes which change what a program does.
@@ -304,14 +312,20 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 backtracking: false,
                 scope: ScopeId(0),
                 cases: vec![],
+                braces: 0,
+                parens: 0,
                 function: None,
-                errors: vec![],
             },
             arena: AstArena::new(buf),
             symtab,
+            errors: vec![],
+            undeclared: HashMap::new(),
         };
 
-        parser.preload()?;
+        parser.preload().map_err(|mut e| {
+            parser.locate(&mut e);
+            e
+        })?;
 
         Ok(parser)
     }
@@ -332,13 +346,11 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     pub fn parse(
         &mut self,
     ) -> Result<(AstArena<'buf>, Vec<AstId>), Vec<Error>> {
-        let top = self.translation_unit().map_err(|e| {
-            let mut errors = self.state.errors.clone();
-            if errors.is_empty() {
-                errors.push(e);
-            }
-            errors
-        })?;
+        let top = self.translation_unit();
+        if !self.errors.is_empty() {
+            return Err(std::mem::take(&mut self.errors));
+        }
+
         self.symtab.reset_struct_tags();
         let buf = self.buf;
         let arena = std::mem::replace(&mut self.arena, AstArena::new(buf));
@@ -346,61 +358,43 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-    fn translation_unit(&mut self) -> Result<Vec<AstId>, Error> {
+    fn translation_unit(&mut self) -> Vec<AstId> {
         let mut prog: Vec<AstId> = vec![];
 
         while !self.eof() {
-            // Macros can leave these behind.
-            if peek!(self, Tag::Semicolon) {
-                self.advance()?;
-                continue;
-            }
-
-            self.skip_extension()?;
-
-            match self.declaration() {
-                Ok(decls) => prog.extend(decls),
-                Err(e) => {
-                    if matches!(e.class, Tokenising(_)) {
-                        return Err(e);
-                    }
-                    self.state.errors.push(e);
-                    // One more than is shown, so that the report can say so.
-                    if self.state.errors.len() > MAX_ERRORS {
-                        break;
-                    }
-                    self.state.scope = ScopeId(0);
-                    self.state.fn_param = false;
-                    self.state.backtracking = false;
-                    self.skip_to_semicolon();
+            self.undeclared.retain(|_, is_global| *is_global);
+            let start = self.start();
+            let result = match self.external_declaration() {
+                Ok(decls) => {
+                    prog.extend(decls);
+                    Ok(())
                 }
+                Err(e) => self.recover(e, &start),
+            };
+
+            if let Err(mut e) = result {
+                self.locate(&mut e);
+                self.errors.push(e);
+                break;
             }
         }
 
-        if let Some(e) = self.state.errors.first().cloned() {
-            return Err(e);
-        }
-
-        Ok(prog)
+        prog
     }
 
-    fn skip_to_semicolon(&mut self) {
-        while !self.eof() {
-            if let Some(token) = &self.state.tokens[1]
-                && matches!(token.tag, Tag::Semicolon)
-            {
-                let _ = self.advance();
-                return;
-            }
-            if self.advance().is_err() {
-                return;
-            }
+    fn external_declaration(&mut self) -> Result<Vec<AstId>, Error> {
+        // Macros can leave these behind.
+        if accept!(self, Tag::Semicolon) {
+            return Ok(vec![]);
         }
+
+        self.skip_extension()?;
+        self.declaration()
     }
 
     #[allow(unused)]
     pub fn errors(&self) -> &[Error] {
-        &self.state.errors
+        &self.errors
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
@@ -1050,28 +1044,9 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 let initialiser = self.build_initialiser_for(ts);
 
                 if accept!(self, Tag::Assign) {
-                    if matches!(
-                        &self.arena[initialiser].kind,
-                        AstKind::CompoundInitialiser(_)
-                    ) {
-                        if self.string_initialiser(initialiser, ts)? {
-                        } else if peek!(self, Tag::ConstString, _)
-                            || (self.is_struct(ts)
-                                && !peek!(self, Tag::LeftBrace))
-                        {
-                            // A string which can't initialise this is left to
-                            // the type checker to reject.
-                            let value = Some(self.assignment_expr()?);
-                            self.arena[initialiser].kind =
-                                AstKind::Initialiser {
-                                    type_spec: ts,
-                                    value,
-                                };
-                        } else {
-                            self.aggregate_initialiser_braced(initialiser)?;
-                        }
-                    } else {
-                        self.initialiser(initialiser, ts)?;
+                    let start = self.start();
+                    if let Err(e) = self.variable_initialiser(initialiser, ts) {
+                        self.recover_initialiser(e, &start)?;
                     }
                     if let AstKind::Variable { init, .. } =
                         &mut self.arena[decl].kind
@@ -1084,6 +1059,35 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         }
 
         Ok(decl)
+    }
+
+    fn variable_initialiser(
+        &mut self,
+        initialiser: AstId,
+        ts: AstId,
+    ) -> Result<(), Error> {
+        if matches!(
+            &self.arena[initialiser].kind,
+            AstKind::CompoundInitialiser(_)
+        ) {
+            if self.string_initialiser(initialiser, ts)? {
+            } else if peek!(self, Tag::ConstString, _)
+                || (self.is_struct(ts) && !peek!(self, Tag::LeftBrace))
+            {
+                // A string which can't initialise this is left to
+                // the type checker to reject.
+                let value = Some(self.assignment_expr()?);
+                self.arena[initialiser].kind = AstKind::Initialiser {
+                    type_spec: ts,
+                    value,
+                };
+            } else {
+                self.aggregate_initialiser_braced(initialiser)?;
+            }
+        } else {
+            self.initialiser(initialiser, ts)?;
+        }
+        Ok(())
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
@@ -1136,7 +1140,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         self.init_declarator_list(&specs)
     }
 
-    fn is_storage_class(&mut self) -> bool {
+    fn is_storage_class(&self) -> bool {
         peek!(self, Tag::Static)
             || peek!(self, Tag::Extern)
             || peek!(self, Tag::Auto)
@@ -1144,7 +1148,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             || peek!(self, Tag::TypeDef)
     }
 
-    fn is_declspec(&mut self) -> bool {
+    fn is_declspec(&self) -> bool {
         self.is_type_spec()
             || self.is_type_qualifier()
             || self.is_storage_class()
@@ -1519,8 +1523,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             let members = self.member_list()?;
             attributes.merge(self.attributes()?);
 
-            let nodes: Vec<AstId> = members.iter().map(|m| m.node).collect();
-            if def.member_nodes.set(nodes.clone()).is_err()
+            if def.member_nodes.get().is_some()
                 && let Some(tag) = &tag
             {
                 return Err(error_at(
@@ -1535,6 +1538,9 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 &members,
                 attributes,
             )?;
+            // A struct with a mistake in it stays incomplete.
+            let nodes: Vec<AstId> = members.iter().map(|m| m.node).collect();
+            def.member_nodes.get_or_init(|| nodes.clone());
             Some(nodes)
         } else {
             None
@@ -1858,49 +1864,60 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         }
 
         while !accept!(self, Tag::RightBrace) {
-            self.skip_extension()?;
-            let specs = self.object_specifiers()?;
-            let type_spec = specs.type_spec;
-
-            if specs.storage_class.is_some() {
-                return Err(
-                    self.error_at_next(ParsingError::InvalidStorageClass)
-                );
+            let start = self.start();
+            if let Err(e) = self.member_declaration(&mut members) {
+                self.recover(e, &start)?;
             }
-
-            if self.is_anonymous_member(&specs) {
-                expect!(self, Tag::Semicolon);
-                members.push(MemberDecl {
-                    node: type_spec,
-                    attributes: Attributes::default(),
-                });
-                continue;
-            }
-
-            loop {
-                let member = if peek!(self, Tag::Colon) {
-                    None
-                } else {
-                    Some(self.member_declarator(type_spec)?)
-                };
-
-                let node = if accept!(self, Tag::Colon) {
-                    self.bit_field(type_spec, member)?
-                } else {
-                    member.unwrap()
-                };
-                let attributes = self.attributes()?;
-                members.push(MemberDecl { node, attributes });
-
-                if !accept!(self, Tag::Comma) {
-                    break;
-                }
-            }
-
-            expect!(self, Tag::Semicolon);
         }
 
         Ok(members)
+    }
+
+    // Reads one or more members of the same type.
+    fn member_declaration(
+        &mut self,
+        members: &mut Vec<MemberDecl>,
+    ) -> Result<(), Error> {
+        self.skip_extension()?;
+        let specs = self.object_specifiers()?;
+        let type_spec = specs.type_spec;
+
+        if specs.storage_class.is_some() {
+            return Err(self.error_at_next(ParsingError::InvalidStorageClass));
+        }
+
+        if self.is_anonymous_member(&specs) {
+            expect!(self, Tag::Semicolon);
+            members.push(MemberDecl {
+                node: type_spec,
+                attributes: Attributes::default(),
+            });
+            return Ok(());
+        }
+
+        loop {
+            let member = if peek!(self, Tag::Colon) {
+                None
+            } else {
+                Some(self.member_declarator(type_spec)?)
+            };
+
+            let node = if accept!(self, Tag::Colon) {
+                self.bit_field(type_spec, member)?
+            } else {
+                member.unwrap()
+            };
+            let attributes = self.attributes()?;
+            members.push(MemberDecl { node, attributes });
+
+            if !accept!(self, Tag::Comma) {
+                break;
+            }
+        }
+
+        expect!(self, Tag::Semicolon);
+
+        Ok(())
     }
 
     // Whether these are all there is of a member, which is a struct or union
@@ -2755,6 +2772,17 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
     fn statement(&mut self) -> Result<AstId, Error> {
+        let start = self.start();
+        match self.any_statement() {
+            Err(e) => {
+                self.recover(e, &start)?;
+                Ok(self.alloc(AstKind::EmptyStmt))
+            }
+            stmt => stmt,
+        }
+    }
+
+    fn any_statement(&mut self) -> Result<AstId, Error> {
         if peek!(self, Tag::LeftBrace) {
             self.block()
         } else if (peek!(self, Tag::Identifier) && peek2!(self, Tag::Colon))
@@ -2791,12 +2819,29 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         }
     }
 
+    // The expression in parentheses which decides what a statement does.
+    fn condition(&mut self) -> Result<AstId, Error> {
+        let start = self.start();
+        match self.parenthesised_expr() {
+            Err(e) => {
+                self.recover_header(e, &start, false)?;
+                Ok(self.alloc(AstKind::EmptyStmt))
+            }
+            cond => cond,
+        }
+    }
+
+    fn parenthesised_expr(&mut self) -> Result<AstId, Error> {
+        expect!(self, Tag::LeftParen);
+        let expr = self.expr(0)?;
+        expect!(self, Tag::RightParen);
+        Ok(expr)
+    }
+
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
     fn while_stmt(&mut self) -> Result<AstId, Error> {
         expect!(self, Tag::While);
-        expect!(self, Tag::LeftParen);
-        let cond = self.expr(0)?;
-        expect!(self, Tag::RightParen);
+        let cond = self.condition()?;
         self.open_scope(ScopeKind::Loop);
         let body = self.statement()?;
         self.close_scope();
@@ -2811,9 +2856,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         let body = self.statement()?;
         self.close_scope();
         expect!(self, Tag::While);
-        expect!(self, Tag::LeftParen);
-        let cond = self.expr(0)?;
-        expect!(self, Tag::RightParen);
+        let cond = self.condition()?;
         expect!(self, Tag::Semicolon);
 
         Ok(self.alloc(AstKind::DoWhile { cond, body }))
@@ -2858,9 +2901,34 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
     fn for_stmt(&mut self) -> Result<AstId, Error> {
         expect!(self, Tag::For);
-        expect!(self, Tag::LeftParen);
-
+        let start = self.start();
         self.open_scope(ScopeKind::Loop);
+
+        let loop_scope = self.state.scope;
+        let [init, cond, post] = match self.for_header() {
+            Ok(header) => header,
+            Err(e) => {
+                self.recover_header(e, &start, true)?;
+                self.state.scope = loop_scope;
+                [None; 3]
+            }
+        };
+
+        let body = self.statement()?;
+
+        self.close_scope();
+
+        Ok(self.alloc(AstKind::For {
+            init,
+            cond,
+            post,
+            body,
+        }))
+    }
+
+    // The three parts between the parentheses of a for loop.
+    fn for_header(&mut self) -> Result<[Option<AstId>; 3], Error> {
+        expect!(self, Tag::LeftParen);
 
         let init: Option<AstId> = if accept!(self, Tag::Semicolon) {
             None
@@ -2885,24 +2953,13 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
         expect!(self, Tag::RightParen);
 
-        let body = self.statement()?;
-
-        self.close_scope();
-
-        Ok(self.alloc(AstKind::For {
-            init,
-            cond,
-            post,
-            body,
-        }))
+        Ok([init, cond, post])
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
     fn switch_stmt(&mut self) -> Result<AstId, Error> {
         expect!(self, Tag::Switch);
-        expect!(self, Tag::LeftParen);
-        let expr = self.expr(0)?;
-        expect!(self, Tag::RightParen);
+        let expr = self.condition()?;
 
         self.state.cases.push(vec![]);
         self.open_scope(ScopeKind::Switch);
@@ -2973,20 +3030,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
     fn block(&mut self) -> Result<AstId, Error> {
-        let mut body: Vec<AstId> = vec![];
         self.open_scope(ScopeKind::Block);
-
-        expect!(self, Tag::LeftBrace);
-
-        while !accept!(self, Tag::RightBrace) {
-            self.skip_extension()?;
-            if self.is_declaration()? {
-                body.extend(self.declaration()?);
-            } else {
-                body.push(self.statement()?);
-            }
-        }
-
+        let body = self.block_items()?;
         self.close_scope();
 
         Ok(self.alloc(AstKind::Block { body }))
@@ -2994,28 +3039,44 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
     fn function_body(&mut self) -> Result<AstId, Error> {
+        let body = self.block_items()?;
+
+        Ok(self.alloc(AstKind::Block { body }))
+    }
+
+    fn block_items(&mut self) -> Result<Vec<AstId>, Error> {
         let mut body: Vec<AstId> = vec![];
 
         expect!(self, Tag::LeftBrace);
 
         while !accept!(self, Tag::RightBrace) {
-            self.skip_extension()?;
-            if self.is_declaration()? {
-                body.extend(self.declaration()?);
-            } else {
-                body.push(self.statement()?);
+            if self.eof() {
+                return Err(error(Parsing(ParsingError::UnexpectedEof)));
+            }
+
+            let start = self.start();
+            match self.block_item() {
+                Ok(items) => body.extend(items),
+                Err(e) => self.recover(e, &start)?,
             }
         }
 
-        Ok(self.alloc(AstKind::Block { body }))
+        Ok(body)
+    }
+
+    fn block_item(&mut self) -> Result<Vec<AstId>, Error> {
+        self.skip_extension()?;
+        if self.is_declaration()? {
+            self.declaration()
+        } else {
+            Ok(vec![self.statement()?])
+        }
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
     fn if_stmt(&mut self) -> Result<AstId, Error> {
         expect!(self, Tag::If);
-        expect!(self, Tag::LeftParen);
-        let cond = self.expr(0)?;
-        expect!(self, Tag::RightParen);
+        let cond = self.condition()?;
         let then = self.statement()?;
         let otherwise = if accept!(self, Tag::Else) {
             Some(self.statement()?)
@@ -3927,6 +3988,22 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         Ok(())
     }
 
+    fn count_brackets(&mut self) {
+        let ParserState {
+            tokens,
+            braces,
+            parens,
+            ..
+        } = &mut self.state;
+        match tokens[1].as_ref().map(|token| &token.tag) {
+            Some(Tag::LeftBrace) => *braces += 1,
+            Some(Tag::RightBrace) => *braces = braces.saturating_sub(1),
+            Some(Tag::LeftParen) => *parens += 1,
+            Some(Tag::RightParen) => *parens = parens.saturating_sub(1),
+            _ => {}
+        }
+    }
+
     fn pull_token(&mut self) -> Result<(), Error> {
         match self.state.tokeniser.iter().next() {
             Some(res) => match res {
@@ -3950,6 +4027,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         if self.state.tokens[1].is_none() {
             panic!("attempt to read past end of file");
         }
+        self.count_brackets();
 
         for i in 0..2 {
             self.state.tokens[i] = self.state.tokens[i + 1];

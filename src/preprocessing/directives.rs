@@ -243,7 +243,10 @@ impl Preprocessor {
             .ok_or_else(|| self.error(number, InvalidLineNumber))?;
 
         let name = match line.next() {
-            Some(token) if self.text(token).starts_with('"') => {
+            Some(token)
+                if token.kind == Kind::String
+                    && self.text(token).starts_with('"') =>
+            {
                 Some(self.text(token).into())
             }
             Some(token) => return Err(self.error(token, InvalidFileName)),
@@ -417,6 +420,7 @@ __LINE__ __FILE__";
         check_error("#line", "expected a line number");
         check_error("#line 0x10", "expected a line number");
         check_error("#line 1 a", "expected the name of a file in quotes");
+        check_error("#line 1 \"a", "expected the name of a file in quotes");
         check_error("#pragma pack(1)", "unsupported pragma 'pack'");
     }
 }

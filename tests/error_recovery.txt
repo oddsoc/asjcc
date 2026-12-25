@@ -1,0 +1,100 @@
+tests/error_recovery.c:4:40: error: unexpected token 'identifier'
+  2 │   * The expected errors are in error_recovery.txt. */
+  3 │  
+  4 │  struct members { int first; int second third; int fourth; };
+    │                                         ~~~~^
+tests/error_recovery.c:6:45: error: member 'first' has an incomplete or function type
+  4 │  struct members { int first; int second third; int fourth; };
+  5 │  
+  6 │  struct inside_itself { struct inside_itself first; };
+    │                                              ~~~~^
+tests/error_recovery.c:8:35: error: cannot initialise a variable of incomplete type
+  6 │  struct inside_itself { struct inside_itself first; };
+  7 │  
+  8 │  struct inside_itself endless = {1};
+    │                                    ^
+tests/error_recovery.c:11:13: error: malformed expression
+  9 │  
+ 10 │  int initialiser(int n) {
+ 11 │      int x = ;
+    │              ^
+tests/error_recovery.c:12:20: error: 'q' undeclared
+ 10 │  int initialiser(int n) {
+ 11 │      int x = ;
+ 12 │      int y = 2, z = q + 1, w = 3;
+    │                     ^
+tests/error_recovery.c:19:15: error: unexpected token 'identifier'
+ 17 │  
+ 18 │  int missing_semicolon(int n) {
+ 19 │      n = n + 1 n
+    │                ^
+tests/error_recovery.c:25:13: error: malformed expression
+ 23 │  
+ 24 │  int headers(int n) {
+ 25 │      if (n > ) { n = 3; } else { n = 4; }
+    │              ^
+tests/error_recovery.c:26:25: error: malformed expression
+ 24 │  int headers(int n) {
+ 25 │      if (n > ) { n = 3; } else { n = 4; }
+ 26 │      for (int i = 0; i < ; i++) { n += i; }
+    │                          ^
+tests/error_recovery.c:27:15: error: malformed expression
+ 25 │      if (n > ) { n = 3; } else { n = 4; }
+ 26 │      for (int i = 0; i < ; i++) { n += i; }
+ 27 │      while (n +) n--;
+    │                ^
+tests/error_recovery.c:28:13: error: malformed expression
+ 26 │      for (int i = 0; i < ; i++) { n += i; }
+ 27 │      while (n +) n--;
+ 28 │      switch () { case 1: n = 1; break; default: n = 2; }
+    │              ^
+tests/error_recovery.c:29:17: error: malformed expression
+ 27 │      while (n +) n--;
+ 28 │      switch () { case 1: n = 1; break; default: n = 2; }
+ 29 │      do { n = 1 -; } while (n < 2);
+    │                  ^
+tests/error_recovery.c:35:9: error: 'missing' undeclared
+ 33 │  /* A missing name is only reported once in each function. */
+ 34 │  int repeated_name(int n) {
+ 35 │      n = missing;
+    │          ~~~~~~^
+tests/error_recovery.c:40:40: error: 'missing' undeclared
+ 38 │  }
+ 39 │  
+ 40 │  int repeated_name_again(void) { return missing; }
+    │                                         ~~~~~~^
+tests/error_recovery.c:43:1: error: invalid type specifier
+ 41 │  
+ 42 │  /* Using a variable whose declaration is wrong isn't another mistake. */
+ 43 │  unknown global;
+    │  ~~~~~~^
+tests/error_recovery.c:46:14: error: invalid type specifier
+ 44 │  
+ 45 │  int bad_declarations(void) {
+ 46 │      int char local;
+    │               ~~~~^
+tests/error_recovery.c:52:23: error: malformed expression
+ 50 │  
+ 51 │  int braces(void) {
+ 52 │      int a[3] = {1, 2, , 3};
+    │                        ^
+tests/error_recovery.c:53:12: error: malformed expression
+ 51 │  int braces(void) {
+ 52 │      int a[3] = {1, 2, , 3};
+ 53 │      a[0] = {1};
+    │             ^
+tests/error_recovery.c:54:17: error: unexpected token 'identifier'
+ 52 │      int a[3] = {1, 2, , 3};
+ 53 │      a[0] = {1};
+ 54 │      return a[0] a[1];
+    │                  ^
+tests/error_recovery.c:63:5: error: invalid storage class for function 'extern definition of after_unclosed not allowed here'
+ 61 │  }
+ 62 │  
+ 63 │  int after_unclosed(int n) { return n; }
+    │      ~~~~~~~~~~~~~^
+tests/error_recovery.c:67:30: error: malformed expression
+ 65 │  static int also_after_unclosed(int n) { return n; }
+ 66 │  
+ 67 │  int last(int n) { return n + ; }
+    │                               ^
