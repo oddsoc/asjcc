@@ -326,12 +326,30 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             undeclared: HashMap::new(),
         };
 
+        parser.predefine_bool();
+
         parser.preload().map_err(|mut e| {
             parser.locate(&mut e);
             e
         })?;
 
         Ok(parser)
+    }
+
+    // These aren't keywords, so that older programs can still declare their own.
+    fn predefine_bool(&mut self) {
+        let bool_node = self.alloc(AstKind::Int);
+        self.arena[bool_node].ty = bool_type();
+        self.symtab.predefine("bool", SymKind::Typedef, bool_node);
+
+        for (name, value) in [("false", 0), ("true", 1)] {
+            let expr = self.alloc(AstKind::ConstInt(value));
+            let node = self.alloc(AstKind::Cast {
+                type_spec: Some(bool_node),
+                expr,
+            });
+            self.symtab.predefine(name, SymKind::Enumerator, node);
+        }
     }
 
     fn open_scope(&mut self, tag: ScopeKind) {

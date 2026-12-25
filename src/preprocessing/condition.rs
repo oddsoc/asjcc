@@ -275,10 +275,11 @@ impl Evaluator<'_> {
             Kind::Number => self.number(),
             Kind::Char => self.character(),
             Kind::Name if self.text() == "defined" => self.defined(),
-            // Any name which isn't a macro is zero.
+            // Any other name which isn't a macro is zero.
             Kind::Name => {
+                let is_true = self.text() == "true";
                 self.advance()?;
-                Ok(Value::signed(0))
+                Ok(is_true.into())
             }
             Kind::Punctuator => {
                 let text = self.text().to_string();
