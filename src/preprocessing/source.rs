@@ -21,7 +21,7 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
@@ -59,7 +59,6 @@ struct Join {
 pub struct Location {
     pub line: usize,
     pub column: usize,
-    pub text: String,
 }
 
 #[derive(Debug)]
@@ -77,6 +76,7 @@ pub struct SourceFile {
     pub identity: Option<(u64, u64)>,
     // If this macro is defined, there's nothing in the file which would be used.
     pub guard: OnceCell<Box<str>>,
+    pub is_system: Cell<bool>,
 }
 
 impl SourceFile {
@@ -101,6 +101,7 @@ impl SourceFile {
             line_starts: OnceCell::new(),
             identity,
             guard: OnceCell::new(),
+            is_system: Cell::new(false),
         }
     }
 
@@ -110,11 +111,6 @@ impl SourceFile {
 
     pub fn is_valid(&self, token: &Token) -> bool {
         !self.invalid || !self.text_of(token).contains(INVALID_BYTE as char)
-    }
-
-    // The text to show in errors, with everything at its original offset.
-    pub fn original_text(&self) -> String {
-        replace_invalid(self.original.clone(), b'?')
     }
 
     pub fn original_range(&self, start: usize, end: usize) -> SourceLoc {
@@ -136,18 +132,25 @@ impl SourceFile {
         let offset = self.original_offset(offset);
         let line_starts = self.line_starts();
         let line = line_starts.partition_point(|&start| start <= offset);
-        let start = line_starts[line - 1];
-        let end = line_starts
-            .get(line)
-            .map_or(self.original.len(), |&next| next - 1);
-        let text = String::from_utf8_lossy(&self.original[start..end]);
-        let before = String::from_utf8_lossy(&self.original[start..offset]);
+        let before = &self.original[line_starts[line - 1]..offset];
+        let before = replace_invalid(before.to_vec(), b'?');
 
         Location {
             line,
             column: before.chars().count() + 1,
-            text: text.trim_end_matches('\r').to_string(),
         }
+    }
+
+    // The text of a line as it was written, other than any bytes which aren't
+    // valid.
+    pub fn line_text(&self, line: usize) -> String {
+        let line_starts = self.line_starts();
+        let end = line_starts
+            .get(line)
+            .map_or(self.original.len(), |&next| next - 1);
+        let text = &self.original[line_starts[line - 1]..end];
+        let text = text.strip_suffix(b"\r").unwrap_or(text);
+        replace_invalid(text.to_vec(), b'?')
     }
 
     fn original_offset(&self, offset: usize) -> usize {
@@ -315,6 +318,8 @@ struct LineChange {
 struct Run {
     output: u32,
     origin: Origin,
+    // Whether it was made by whatever is at the origin, instead of copied.
+    is_made: bool,
 }
 
 // Finds where each part of the output came from. The output is made of runs,
@@ -341,11 +346,25 @@ impl SourceMap {
         self.contexts[id.0.get() as usize - 1]
     }
 
-    // The place in a file which led to a context.
+    pub fn context_of(&self, place: &Origin) -> Option<Context> {
+        place.context.map(|id| self.context(id))
+    }
+
+    // The place which led to a context.
     pub fn context_origin(&self, id: ContextId) -> Origin {
         let (Context::IncludedFrom(origin) | Context::ExpandedFrom(origin)) =
             self.context(id);
-        self.expanded_from(origin)
+        origin
+    }
+
+    // The place in a file which led to this, if it's text that macros have made.
+    pub fn in_file(&self, mut origin: Origin) -> Origin {
+        while origin.file == SCRATCH
+            && let Some(id) = origin.context
+        {
+            origin = self.context_origin(id);
+        }
+        origin
     }
 
     // The place in a file which led to this, if that's inside a macro.
@@ -422,11 +441,24 @@ impl SourceMap {
 
         if let Some(last) = self.runs.last() {
             debug_assert!(last.output <= output);
-            if last.origin_at(output) == origin {
+            if !last.is_made && last.origin_at(output) == origin {
                 return;
             }
         }
-        self.runs.push(Run { output, origin });
+        self.runs.push(Run {
+            output,
+            origin,
+            is_made: false,
+        });
+    }
+
+    // Records what made the output from this offset on.
+    pub fn add_made(&mut self, output: usize, origin: Origin) {
+        self.runs.push(Run {
+            output: output as u32,
+            origin,
+            is_made: true,
+        });
     }
 
     pub fn find(&self, output: usize) -> Option<Origin> {
@@ -439,8 +471,13 @@ impl SourceMap {
 
 impl Run {
     fn origin_at(&self, output: u32) -> Origin {
+        let copied = if self.is_made {
+            0
+        } else {
+            output - self.output
+        };
         Origin {
-            offset: self.origin.offset + (output - self.output),
+            offset: self.origin.offset + copied,
             ..self.origin
         }
     }
@@ -468,7 +505,7 @@ mod tests {
         let b = file.text.find('b').unwrap();
         let location = file.locate(b);
         assert_eq!((location.line, location.column), (2, 11));
-        assert_eq!(location.text, "  int \u{e9} = b;");
+        assert_eq!(file.line_text(2), "  int \u{e9} = b;");
     }
 
     #[test]
@@ -485,8 +522,8 @@ mod tests {
         ];
         for (name, line, column, text) in places {
             let location = file.locate(file.text.find(name).unwrap());
-            let text = text.to_string();
-            assert_eq!(location, Location { line, column, text });
+            assert_eq!(location, Location { line, column });
+            assert_eq!(file.line_text(line), text);
         }
     }
 
@@ -519,7 +556,8 @@ mod tests {
     fn keeps_offsets_with_invalid_utf8() {
         let file = file(b"/* \xE9t\xE9 */ \xF0\x9F a");
         assert!(file.text.starts_with("/* \x1At\x1A */ \x1A\x1A a"));
-        assert_eq!(file.locate(13).text, "/* \u{fffd}t\u{fffd} */ \u{fffd} a");
+        assert_eq!(file.locate(12).column, 13);
+        assert_eq!(file.line_text(1), "/* ?t? */ ?? a");
     }
 
     #[test]
@@ -542,17 +580,5 @@ mod tests {
             map.context(context),
             Context::ExpandedFrom(origin(20, None))
         );
-    }
-
-    #[test]
-    fn shows_invalid_text_at_the_same_offset() {
-        let file = SourceFile::new(
-            FileId(0),
-            Path::new("test.c"),
-            b"\\\n\"\xe9\" x".to_vec(),
-            None,
-        );
-        let loc = file.original_range(0, 3);
-        assert_eq!(file.original_text()[loc.start..loc.end], *"\"?\"");
     }
 }

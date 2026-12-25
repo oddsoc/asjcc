@@ -27,34 +27,33 @@ mod include;
 mod macros;
 mod output;
 mod predefined;
+mod report;
 pub mod scanner;
 pub mod source;
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 #[cfg(feature = "simd")]
 use std::simd::prelude::*;
 use std::string::FromUtf8Error;
 use std::time::SystemTime;
-use std::{io, mem};
 
-use crate::errors::{
-    Error, ErrorClass, PreprocessingError, SourceLoc, error_at, report_error,
-    report_warning,
-};
+use crate::errors::{Error, ErrorClass, PreprocessingError};
 use directives::Condition;
 use include::Directories;
 use macros::{BUILTINS, Macro, MacroKind};
 use output::Output;
-use scanner::{Kind, Scanner, Token, token_end};
-use source::{ContextId, FileId, Origin, Sources};
+use scanner::{Kind, Scanner, Token};
+use source::{Origin, Sources};
 
-// An error, and the file it's in.
+// An error, and where it is.
 #[derive(Debug)]
 pub struct Failure {
-    file: FileId,
-    error: Error,
+    origin: Origin,
+    end: Option<u32>,
+    class: ErrorClass,
 }
 
 type Result<T, E = Failure> = std::result::Result<T, E>;
@@ -65,7 +64,6 @@ struct OpenFile {
     conditions: Vec<Condition>,
     // Which of the directories it was found in, if it was one of those.
     directory: Option<usize>,
-    in_system_header: bool,
 }
 
 // Tokens which are read before any more of the file.
@@ -90,6 +88,7 @@ enum LayerKind {
 pub struct Preprocessor {
     sources: Sources,
     macros: HashMap<Box<str>, Rc<Macro>>,
+    main_path: PathBuf,
     files: Vec<OpenFile>,
     directories: Directories,
     // The files which have a #pragma once.
@@ -140,9 +139,10 @@ impl Preprocessor {
     }
 
     pub fn run(&mut self, path: &Path) -> io::Result<Result<String>> {
+        self.main_path = path.to_path_buf();
         let file = self.sources.load(path)?;
         let result = self.process(Scanner::new(file, None));
-        Ok(result.map(|()| mem::take(&mut self.output).finish()))
+        Ok(result.map(|()| self.output.finish()))
     }
 
     fn process(&mut self, scanner: Scanner) -> Result<()> {
@@ -150,7 +150,6 @@ impl Preprocessor {
             scanner,
             conditions: Vec::new(),
             directory: None,
-            in_system_header: false,
         });
 
         loop {
@@ -259,9 +258,13 @@ impl Preprocessor {
         scan: impl FnOnce(&mut Scanner) -> std::result::Result<T, Error>,
     ) -> Result<T> {
         let scanner = &mut self.files.last_mut().unwrap().scanner;
-        scan(scanner).map_err(|error| Failure {
-            file: scanner.file.id,
-            error,
+        scan(scanner).map_err(|error| {
+            let loc = error.loc.unwrap();
+            Failure {
+                origin: scanner.origin(loc.start),
+                end: Some(loc.end as u32),
+                class: error.class,
+            }
         })
     }
 
@@ -356,51 +359,15 @@ impl Preprocessor {
     }
 
     fn error(&self, token: &Token, class: impl Into<ErrorClass>) -> Failure {
-        let place = self.place(token);
-        let mut failure = self.error_at(&place, class);
-        if place == token.origin()
-            && let Some(loc) = &mut failure.error.loc
-        {
-            loc.end = token.end as usize;
-        }
-        failure
-    }
-
-    fn error_at(
-        &self,
-        place: &Origin,
-        class: impl Into<ErrorClass>,
-    ) -> Failure {
-        let text = &self.sources.get(place.file).text;
-        let start = place.offset as usize;
-        let loc = SourceLoc {
-            start,
-            end: token_end(text, start),
-        };
         Failure {
-            file: place.file,
-            error: error_at(loc, class.into()),
+            origin: token.origin(),
+            end: Some(token.end),
+            class: class.into(),
         }
-    }
-
-    fn expansion_place(&self, context: ContextId) -> Origin {
-        self.output.map.context_origin(context)
     }
 
     fn warn(&self, token: &Token, class: PreprocessingError) {
-        self.show(&self.error(token, class), report_warning);
-    }
-
-    pub fn report(&self, failure: &Failure) {
-        self.show(failure, report_error);
-    }
-
-    fn show(&self, failure: &Failure, report: fn(&Error, &str, &str)) {
-        let file = self.sources.get(failure.file);
-        let mut error = failure.error.clone();
-        error.loc =
-            error.loc.map(|loc| file.original_range(loc.start, loc.end));
-        report(&error, &file.original_text(), &file.path.to_string_lossy());
+        self.report_warning(&self.error(token, class));
     }
 }
 
@@ -536,6 +503,6 @@ fn preprocess_files(
             .filter(|line| !line.is_empty() && !line.starts_with('#'))
             .map(str::to_string)
             .collect()),
-        Err(failure) => Err(failure.error.class.message()),
+        Err(failure) => Err(failure.class.message()),
     }
 }

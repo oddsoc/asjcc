@@ -73,6 +73,10 @@ run_tests() {
     [ "$($cc --parse tests/many_errors.c 2>&1 | grep -c ' error: ')" == 20 ] \
         || echo "FAILED: tests/many_errors.c"
 
+    $cc --validate tests/error_places.c 2>&1 | sed 's/\x1b\[[0-9]*m//g' \
+        | diff tests/error_places.txt - \
+        || echo "FAILED: tests/error_places.c"
+
     # A failed link must be reported.
     $cc -o target/undefined_symbol tests/undefined_symbol.c 2>/dev/null \
         && echo "FAILED: tests/undefined_symbol.c linked"

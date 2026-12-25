@@ -27,7 +27,7 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::errors::{report_error, report_errors};
+use crate::errors::Error;
 use crate::expr::Folder;
 use crate::preprocessing::{Preprocessor, decode};
 use crate::tokenising::*;
@@ -218,66 +218,72 @@ fn create_temp_dir() -> PathBuf {
     }
 }
 
-fn preprocess(c_file: &Path, config: &Config) -> String {
-    let mut preprocessor = Preprocessor::new();
-    let result = preprocessor
-        .add_predefined()
-        .and_then(|()| preprocessor.add_options(&config.preprocessor_args))
-        .and_then(|()| {
-            preprocessor.run(c_file).unwrap_or_else(|e| {
-                eprintln!("failed to read {}: {}", c_file.display(), e);
-                std::process::exit(1);
-            })
-        });
-
-    result.unwrap_or_else(|failure| {
-        preprocessor.report(&failure);
-        std::process::exit(1);
-    })
+// The text of a file, and what's needed to show errors in it.
+struct Source {
+    text: String,
+    preprocessor: Preprocessor,
 }
 
-fn load_source(c_file: &Path, config: &Config) -> String {
-    decode(preprocess(c_file, config).into_bytes()).unwrap()
-}
+impl Source {
+    fn load(c_file: &Path, config: &Config) -> Self {
+        let mut preprocessor = Preprocessor::new();
+        let result = preprocessor
+            .add_predefined()
+            .and_then(|()| preprocessor.add_options(&config.preprocessor_args))
+            .and_then(|()| {
+                preprocessor.run(c_file).unwrap_or_else(|e| {
+                    eprintln!("failed to read {}: {}", c_file.display(), e);
+                    std::process::exit(1);
+                })
+            });
 
-fn parse_source<'src>(
-    text: &'src str,
-    c_file: &PathBuf,
-) -> Option<AstStage<'src>> {
-    let mut symtab = SymTab::new();
-    let (arena, ast) = match Parser::new(text, &mut symtab) {
-        Ok(mut parser) => match parser.parse() {
-            Ok(result) => result,
-            Err(errors) => {
-                let filename = c_file.file_name().unwrap().to_str().unwrap();
-                report_errors(&errors, text, filename);
+        match result {
+            Ok(text) => Self { text, preprocessor },
+            Err(failure) => {
+                preprocessor.report(&failure);
                 std::process::exit(1);
             }
-        },
-        Err(e) => {
-            let filename = c_file.file_name().unwrap().to_str().unwrap();
-            report_error(&e, text, filename);
-            std::process::exit(1);
         }
-    };
-    Some(AstStage {
-        arena,
-        root: ast,
-        symtab,
-    })
+    }
+
+    // The text with what the tokeniser needs at the end.
+    fn load_for_tokeniser(c_file: &Path, config: &Config) -> Self {
+        let source = Self::load(c_file, config);
+        Self {
+            text: decode(source.text.into_bytes()).unwrap(),
+            ..source
+        }
+    }
+
+    fn fail(&self, errors: &[Error]) -> ! {
+        self.preprocessor.report_errors(errors);
+        std::process::exit(1);
+    }
 }
 
-fn verify(stage: &mut AstStage, filename: &str) {
+fn parse_source(source: &Source) -> AstStage<'_> {
+    let mut symtab = SymTab::new();
+    let mut parser = Parser::new(&source.text, &mut symtab)
+        .unwrap_or_else(|e| source.fail(&[e]));
+    let (arena, root) =
+        parser.parse().unwrap_or_else(|errors| source.fail(&errors));
+
+    AstStage {
+        arena,
+        root,
+        symtab,
+    }
+}
+
+fn verify(stage: &mut AstStage, source: &Source) {
     let mut passes = ((TypeAnnotator::new(), Analyser::new()), Folder::new());
     if let Err(e) = passes.walk_roots(stage) {
-        report_error(&e, stage.arena.source, filename);
-        std::process::exit(1);
+        source.fail(&[e]);
     }
 
     let ((annotator, _), _) = passes;
     if let Err(e) = annotator.verify_decls(stage) {
-        report_error(&e, stage.arena.source, filename);
-        std::process::exit(1);
+        source.fail(&[e]);
     }
 }
 
@@ -286,7 +292,7 @@ fn preprocess_only(translations: &[Translation], config: &Config) {
     let mut output = String::new();
 
     for translation in translations {
-        output.push_str(&preprocess(&translation.c_file, config));
+        output.push_str(&Source::load(&translation.c_file, config).text);
     }
 
     let written = match &config.output_dir {
@@ -301,15 +307,12 @@ fn preprocess_only(translations: &[Translation], config: &Config) {
 
 fn tokenise(translations: &[Translation], config: &Config) {
     for translation in translations {
-        let text = load_source(&translation.c_file, config);
-        let mut tokeniser = Tokeniser::new(&text);
+        let source = Source::load_for_tokeniser(&translation.c_file, config);
+        let mut tokeniser = Tokeniser::new(&source.text);
         let mut nr_tokens: usize = 0;
         for tok in &mut tokeniser {
             if let Err(e) = tok {
-                let filename =
-                    translation.c_file.file_name().unwrap().to_str().unwrap();
-                report_error(&e, &text, filename);
-                std::process::exit(1);
+                source.fail(&[e]);
             }
             nr_tokens += 1;
         }
@@ -318,15 +321,11 @@ fn tokenise(translations: &[Translation], config: &Config) {
 }
 
 fn parse(translations: &[Translation], config: &Config) {
-    let validate = config.validate;
     for translation in translations {
-        let text = load_source(&translation.c_file, config);
-        if let Some(mut stage) = parse_source(&text, &translation.c_file)
-            && validate
-        {
-            let filename =
-                translation.c_file.file_name().unwrap().to_str().unwrap();
-            verify(&mut stage, filename);
+        let source = Source::load_for_tokeniser(&translation.c_file, config);
+        let mut stage = parse_source(&source);
+        if config.validate {
+            verify(&mut stage, &source);
         }
     }
 }
@@ -338,13 +337,9 @@ fn codegen(translations: &[Translation], config: &Config) {
     let mut mirs = Vec::new();
 
     for translation in translations {
-        let text = load_source(&translation.c_file, config);
-        let Some(mut stage) = parse_source(&text, &translation.c_file) else {
-            continue;
-        };
-        let filename =
-            translation.c_file.file_name().unwrap().to_str().unwrap();
-        verify(&mut stage, filename);
+        let source = Source::load_for_tokeniser(&translation.c_file, config);
+        let mut stage = parse_source(&source);
+        verify(&mut stage, &source);
 
         let mut irgen = TacGenerator::new();
         let mut ir = irgen.lower(stage);

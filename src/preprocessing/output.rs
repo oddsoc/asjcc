@@ -21,6 +21,7 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
+use std::mem;
 use std::rc::Rc;
 
 use super::macros::Spacing;
@@ -70,12 +71,12 @@ impl Output {
             }
         }
 
-        let origin = if token.file == SCRATCH {
-            place
+        if token.file == SCRATCH {
+            let origin = self.map.in_file(token.origin());
+            self.map.add_made(self.text.len(), origin);
         } else {
-            token.origin()
-        };
-        self.map.add(self.text.len(), origin);
+            self.map.add(self.text.len(), token.origin());
+        }
         self.text.push_str(sources.text(token));
         self.last = Some(*token);
     }
@@ -98,9 +99,10 @@ impl Output {
         self.line = line;
     }
 
-    pub fn finish(mut self) -> String {
+    // Takes the text, but keeps the map of where it came from.
+    pub fn finish(&mut self) -> String {
         self.end_line();
-        self.text
+        mem::take(&mut self.text)
     }
 }
 

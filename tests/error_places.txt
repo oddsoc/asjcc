@@ -1,0 +1,56 @@
+tests/include/errors.h:6:19: error: malformed expression
+   4 │  #define JOIN(a, b) a##b
+   5 │  
+   6 │  int in_a_header = ;
+     │                    ^
+tests/error_places.c:4: in a file included from here
+tests/include/errors.h:1:25: error: 'size' undeclared
+   1 │  #define ROUND(n) ((n) + size - 1)
+     │                          ~~~^
+tests/include/errors.h:3:10: in the expansion of 'ROUND'
+tests/error_places.c:7:12: in the expansion of 'DOUBLE_ROUND'
+tests/error_places.c:8:1: error: invalid type specifier
+   6 │  int in_a_macro(int a) {
+   7 │      return DOUBLE_ROUND(a);
+   8 │  }
+     │  ^
+tests/error_places.c:11:18: error: 'b' undeclared
+   9 │  ;
+  10 │  int in_an_argument(int a) {
+  11 │      return ROUND(b);
+     │                   ^
+tests/error_places.c:12:1: error: invalid type specifier
+  10 │  int in_an_argument(int a) {
+  11 │      return ROUND(b);
+  12 │  }
+     │  ^
+tests/error_places.c:16:3: error: 'missing' undeclared
+  14 │  int on_a_continued_line(int a) {
+  15 │  	return a + \
+  16 │  		missing;
+     │  		~~~~~~^
+tests/error_places.c:17:1: error: invalid type specifier
+  15 │  	return a + \
+  16 │  		missing;
+  17 │  }
+     │  ^
+tests/error_places.c:20:12: error: 'noname' undeclared
+  18 │  ;
+  19 │  int made_by_a_macro(void) {
+  20 │      return JOIN(no, name);
+     │             ~~~^
+tests/error_places.c:21:1: error: invalid type specifier
+  19 │  int made_by_a_macro(void) {
+  20 │      return JOIN(no, name);
+  21 │  }
+     │  ^
+renamed.y:101:12: error: 'z' undeclared
+  99 │  #line 100 "renamed.y"
+ 100 │  int after_a_line_directive(void) {
+ 101 │      return z;
+     │             ^
+renamed.y:102:1: error: invalid type specifier
+ 100 │  int after_a_line_directive(void) {
+ 101 │      return z;
+ 102 │  }
+     │  ^

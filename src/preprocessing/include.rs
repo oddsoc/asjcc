@@ -153,13 +153,13 @@ impl Preprocessor {
             .output
             .map
             .add_context(Context::IncludedFrom(directive.origin()));
+        file.is_system.set(match directory {
+            Some(n) => n >= self.directories.nr_added,
+            None => self.current_file().scanner.file.is_system.get(),
+        });
         self.files.push(OpenFile {
             scanner: Scanner::new(file, Some(context)),
             conditions: Vec::new(),
-            in_system_header: match directory {
-                Some(n) => n >= self.directories.nr_added,
-                None => self.current_file().in_system_header,
-            },
             directory,
         });
         Ok(())

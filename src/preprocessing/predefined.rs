@@ -160,6 +160,7 @@ impl Preprocessor {
     pub fn add_predefined(&mut self) -> Result<()> {
         let path = Path::new("<built-in>");
         let file = self.sources.add(path, PREDEFINED.into());
+        file.is_system.set(true);
         self.process(Scanner::new(file, None))
     }
 

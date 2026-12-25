@@ -31,66 +31,6 @@ pub struct SourceLoc {
 
 pub const MAX_ERRORS: usize = 20;
 
-struct Line<'buf> {
-    start: usize,
-    text: &'buf str,
-    // Where the line came from, going by the last line marker before it.
-    number: usize,
-    file: Option<&'buf str>,
-}
-
-struct LineIndex<'buf> {
-    lines: Vec<Line<'buf>>,
-}
-
-impl<'buf> LineIndex<'buf> {
-    fn new(buf: &'buf str) -> Self {
-        let mut lines = Vec::new();
-        let mut start = 0;
-        let mut number = 1;
-        let mut file = None;
-
-        for line in buf.split('\n') {
-            lines.push(Line {
-                start,
-                text: line.strip_suffix('\r').unwrap_or(line),
-                number,
-                file,
-            });
-            start += line.len() + 1;
-
-            if let Some(marked) = marker_line_number(line) {
-                file = marker_file(line).or(file);
-                number = marked;
-            } else {
-                number += 1;
-            }
-        }
-
-        LineIndex { lines }
-    }
-
-    // The index of the line which holds an offset into the buffer.
-    fn find(&self, offset: usize) -> usize {
-        self.lines.partition_point(|line| line.start <= offset) - 1
-    }
-}
-
-fn marker_file(line: &str) -> Option<&str> {
-    line.split('"').nth(1)?.rsplit('/').next()
-}
-
-fn marker_line_number(line: &str) -> Option<usize> {
-    let rest = line.strip_prefix('#')?.trim_start();
-    let rest = rest.strip_prefix("line").map_or(rest, str::trim_start);
-    let len = rest
-        .bytes()
-        .position(|b| !b.is_ascii_digit())
-        .unwrap_or(rest.len());
-
-    rest[..len].parse().ok()
-}
-
 #[derive(Debug, Clone)]
 #[allow(unused)]
 pub struct Error {
@@ -846,81 +786,79 @@ impl fmt::Display for Error {
 const RED: &str = "\x1b[31m";
 const RESET: &str = "\x1b[0m";
 
-pub fn report_error(error: &Error, buf: &str, filename: &str) {
-    report_errors(std::slice::from_ref(error), buf, filename);
+// What's shown for an error or a warning.
+pub struct Report {
+    pub file: String,
+    pub message: String,
+    pub excerpt: Option<Excerpt>,
+    pub notes: Vec<String>,
 }
 
-pub fn report_errors(errors: &[Error], buf: &str, filename: &str) {
-    report(errors, "error", buf, filename);
+// The part of a file which an error is in.
+pub struct Excerpt {
+    pub line: usize,
+    pub column: usize,
+    // How many bytes to underline, which can go past the end of the line.
+    pub len: usize,
+    // The line itself is last, after any which are shown before it.
+    pub lines: Vec<String>,
 }
 
-pub fn report_warning(warning: &Error, buf: &str, filename: &str) {
-    report(std::slice::from_ref(warning), "warning", buf, filename);
-}
-
-fn report(errors: &[Error], severity: &str, buf: &str, filename: &str) {
-    let shown = &errors[..errors.len().min(MAX_ERRORS)];
-    let index = LineIndex::new(buf);
-    let line_width = shown
+pub fn print(severity: &str, reports: &[Report]) {
+    let last_line = reports
         .iter()
-        .filter_map(|e| e.loc.as_ref())
-        .map(|loc| index.lines[index.find(loc.start)].number)
-        .max()
-        .map_or(1, |n| n.to_string().len());
+        .filter_map(|report| report.excerpt.as_ref())
+        .map(|excerpt| excerpt.line)
+        .max();
+    let width = last_line.map_or(1, |n| n.to_string().len());
 
-    for error in shown {
-        if let Some(ref loc) = error.loc {
-            let buf_line = index.find(loc.start);
-            let Line {
-                start,
-                text,
-                number: line,
-                file,
-            } = index.lines[buf_line];
-            let col = buf[start..loc.start].chars().count() + 1;
-            let filename = file.unwrap_or(filename);
-            let token_len = buf[loc.start..loc.end].chars().count().max(1);
-
-            eprintln!(
-                "{}:{}:{}: {}: {}",
-                filename,
-                line,
-                col,
-                severity,
-                error.class.message(),
-            );
-            for ctx in (1..=2).rev() {
-                if let Some(ctx_line) = line.checked_sub(ctx + 1)
-                    && let Some(src) =
-                        buf_line.checked_sub(ctx).map(|n| index.lines[n].text)
-                    && !src.starts_with('#')
-                {
-                    eprintln!(
-                        " {:>width$} │  {}",
-                        ctx_line + 1,
-                        src,
-                        width = line_width
-                    );
-                }
-            }
-            eprintln!(" {:>width$} │  {}", line, text, width = line_width);
-            let prefix = "~".repeat(token_len - 1);
-            eprintln!(
-                " {:>width$} │  {}{}{}^{}",
-                "",
-                " ".repeat(col - 1),
-                RED,
-                prefix,
-                RESET,
-                width = line_width,
-            );
-        } else {
-            eprintln!("{}: {}: {}", filename, severity, error.class.message());
-        }
+    for report in reports {
+        eprint!("{}", report.format(severity, width));
     }
+}
 
-    if errors.len() > MAX_ERRORS {
-        eprintln!("{}: too many errors, stopping now", filename);
+impl Report {
+    pub fn format(&self, severity: &str, width: usize) -> String {
+        let Self { file, message, .. } = self;
+        let mut text = match &self.excerpt {
+            Some(excerpt) => format!(
+                "{}:{}:{}: {}: {}\n{}",
+                file,
+                excerpt.line,
+                excerpt.column,
+                severity,
+                message,
+                excerpt.format(width),
+            ),
+            None => format!("{file}: {severity}: {message}\n"),
+        };
+        for note in &self.notes {
+            text += &format!("{note}\n");
+        }
+        text
+    }
+}
+
+impl Excerpt {
+    fn format(&self, width: usize) -> String {
+        let mut text = String::new();
+        for (i, line) in self.lines.iter().rev().enumerate().rev() {
+            // A #line can make the numbers start again.
+            if let Some(number) = self.line.checked_sub(i).filter(|&n| n > 0) {
+                text += &format!(" {number:>width$} │  {line}\n");
+            }
+        }
+
+        let line = self.lines.last().map_or("", String::as_str);
+        let start = line
+            .char_indices()
+            .nth(self.column - 1)
+            .map_or(line.len(), |(offset, _)| offset);
+        let end = line.floor_char_boundary(start + self.len);
+        // Tabs are kept so that the marker is in the right place.
+        let indent = line[..start].replace(|ch| ch != '\t', " ");
+        let marker = "~".repeat(line[start..end].chars().count().max(1) - 1);
+        text + &format!(" {:>width$} │  {indent}{RED}{marker}^{RESET}\n", "")
     }
 }
 

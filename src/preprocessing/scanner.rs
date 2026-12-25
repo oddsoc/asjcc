@@ -148,6 +148,14 @@ impl Scanner {
         }))
     }
 
+    pub fn origin(&self, offset: usize) -> Origin {
+        Origin {
+            file: self.file.id,
+            offset: offset as u32,
+            context: self.context,
+        }
+    }
+
     // The line which will be read next, if the last one has been finished.
     pub fn line(&self) -> usize {
         self.file.line(self.pos)

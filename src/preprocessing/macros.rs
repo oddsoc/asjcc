@@ -28,7 +28,7 @@ use std::slice::Iter;
 
 use super::scanner::{Kind, Token, kind_of};
 use super::source::{Context, ContextId, SCRATCH};
-use super::{Layer, LayerKind, Preprocessor, Result};
+use super::{Failure, Layer, LayerKind, Preprocessor, Result};
 use crate::errors::PreprocessingError::*;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -186,7 +186,7 @@ impl Preprocessor {
 
         if let Some(old) = self.macros.get(name.as_str())
             && !self.is_same_macro(&old.kind, &kind)
-            && !self.current_file().in_system_header
+            && !self.current_file().scanner.file.is_system.get()
         {
             self.warn(&name_token, MacroRedefined(name.clone()));
         }
@@ -788,7 +788,11 @@ impl Preprocessor {
 
         let Some(kind) = kind_of(&text) else {
             let class = InvalidPaste(left_text.into(), right_text.into());
-            return Err(self.error_at(&self.expansion_place(context), class));
+            return Err(Failure {
+                origin: self.output.map.context_origin(context),
+                end: None,
+                class: class.into(),
+            });
         };
 
         text.truncate(text.len() - 4);
