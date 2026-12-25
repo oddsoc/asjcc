@@ -52,6 +52,9 @@ run_tests() {
         tests/options.c && target/options \
         || echo "FAILED: tests/options.c ($?)"
 
+    $cc -Iinclude -o target/own_headers tests/own_headers.c && target/own_headers \
+        || echo "FAILED: tests/own_headers.c ($?)"
+
     $cc -o target/inline tests/inline.c tests/inline_other.c && target/inline \
         || echo "FAILED: tests/inline.c ($?)"
 
