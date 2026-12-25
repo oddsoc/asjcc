@@ -882,11 +882,15 @@ impl SymTabOps for SymTab {
             .and_then(|syms| self.best_def_from(syms))
     }
 
+    // These are in the order they were declared.
     fn defs(&self) -> Vec<SymId> {
-        self.entries
+        let mut defs: Vec<SymId> = self
+            .entries
             .values()
             .filter_map(|syms| self.best_def_from(syms))
-            .collect()
+            .collect();
+        defs.sort_by_key(|sym| sym.0);
+        defs
     }
 
     fn has_concrete_def(&self, name: &str) -> bool {

@@ -2660,15 +2660,19 @@ impl TypeAnnotator {
             .upto(scope_of(&stage.arena, stage.root[0]), ScopeKind::File)
             .unwrap();
 
-        for name in &self.decls {
-            if let Some(decls) =
+        // The names aren't in any order, so look for the first error in the file.
+        let first_error = self
+            .decls
+            .iter()
+            .filter_map(|name| {
                 stage.symtab.get_all_named_sym_decls(scope, name)
-            {
-                self.check_decls(&decls, &stage.arena, &stage.symtab)?;
-            }
-        }
+            })
+            .filter_map(|decls| {
+                self.check_decls(&decls, &stage.arena, &stage.symtab).err()
+            })
+            .min_by_key(|error| error.loc.map(|loc| loc.start));
 
-        Ok(())
+        first_error.map_or(Ok(()), Err)
     }
 }
 

@@ -80,6 +80,15 @@ run_tests() {
             || echo "FAILED: tests/$name.c"
     done
 
+    # Compiling the same file again should give the same thing.
+    for name in floats designators string_labels; do
+        cp tests/$name.c target/repeat.c
+        for run in 1 2 3; do
+            $cc -S target/repeat.c && cksum < target/repeat.s
+        done | uniq | wc -l | grep -qx 1 \
+            || echo "FAILED: tests/$name.c isn't the same every time"
+    done
+
     # A failed link must be reported.
     $cc -o target/undefined_symbol tests/undefined_symbol.c 2>/dev/null \
         && echo "FAILED: tests/undefined_symbol.c linked"
