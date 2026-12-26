@@ -4,14 +4,14 @@
 # same results as when it's compiled with gcc. The best time of several runs is
 # shown, in seconds.
 #
-# Usage: ./bench_sqlite.sh [<compiler> ...]
+# Usage: scripts/bench_sqlite.sh [<compiler> ...]
 #
 # This tests a release build if no compilers are given. Give more than one to
 # compare them. RUNS is how many times to run each, which is 3 by default.
 #
 # gcc -O2 takes a while, so what gcc compiles is kept for next time.
 
-cd "$(dirname "$0")" || exit 1
+cd "$(dirname "$0")/.." || exit 1
 
 RUNS=${RUNS:-3}
 DIR=target/sqlite

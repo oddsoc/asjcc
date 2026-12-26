@@ -1,5 +1,7 @@
 #!/bin/bash
 
+cd "$(dirname "$0")/.." || exit 1
+
 LATEST=20
 COMPLETE=$LATEST
 CHAPTER=${1:-$LATEST}
