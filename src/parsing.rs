@@ -252,6 +252,14 @@ struct DeclSpecs {
     thread_local: Option<Token>,
 }
 
+// Without a prototype, the parameters are only names, if there are any.
+#[derive(Default)]
+struct ParameterList {
+    params: Vec<AstId>,
+    is_variadic: bool,
+    has_prototype: bool,
+}
+
 // What the variables or members in a declaration were asked to be aligned to.
 #[derive(Clone, Copy)]
 struct Alignment {
@@ -1040,9 +1048,12 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             }
         }
 
-        let kind = self.arena[decl].kind.clone();
         let is_typedef_function =
             matches!(self.arena[type_spec].kind, AstKind::Function { .. });
+        if !is_typedef_function {
+            self.old_style_parameters(decl)?;
+        }
+        let kind = self.arena[decl].kind.clone();
 
         match &kind {
             AstKind::Function {
@@ -1116,6 +1127,101 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         }
 
         Ok(decl)
+    }
+
+    // The parameters of a definition such as int f(a) int a; {}, which are only
+    // names so far.
+    fn old_style_parameters(&mut self, decl: AstId) -> Result<(), Error> {
+        let AstKind::Function {
+            params,
+            has_prototype: false,
+            ..
+        } = &self.arena[decl].kind
+        else {
+            return Ok(());
+        };
+        let mut params = params.clone();
+        let is_definition = peek!(self, Tag::LeftBrace) || self.is_declspec();
+
+        if params.is_empty() {
+            return Ok(());
+        }
+
+        if is_definition {
+            let scope = self.state.scope;
+            let fn_param = self.state.fn_param;
+            self.state.scope = self.arena[decl].scope;
+            self.state.fn_param = true;
+
+            while !peek!(self, Tag::LeftBrace) {
+                self.parameter_declaration(&mut params)?;
+            }
+
+            self.state.scope = scope;
+            self.state.fn_param = fn_param;
+        }
+
+        for &param in &params {
+            if let AstKind::Parameter {
+                name, sym: None, ..
+            } = self.arena[param].kind
+            {
+                return Err(error_at(
+                    name.loc,
+                    Parsing(ParsingError::MissingParameterType(
+                        name.to_string(self.buf),
+                    )),
+                ));
+            }
+        }
+
+        if let AstKind::Function {
+            params: old_params, ..
+        } = &mut self.arena[decl].kind
+        {
+            *old_params = params;
+        }
+
+        Ok(())
+    }
+
+    // Replaces the names of some parameters with what they're declared as.
+    fn parameter_declaration(
+        &mut self,
+        params: &mut [AstId],
+    ) -> Result<(), Error> {
+        let specs = self.parameter_specifiers()?;
+
+        loop {
+            let token = self.state.tokens[1];
+            let decl = self.parameter_declarator(&specs)?;
+            let AstKind::Parameter { name, .. } = self.arena[decl].kind else {
+                return Err(self.error_at_next(ParsingError::MissingName));
+            };
+            let name = name.as_str(self.buf);
+
+            let param = params.iter_mut().find(|param| {
+                matches!(&self.arena[**param].kind,
+                    AstKind::Parameter { name: other, .. }
+                        if other.as_str(self.buf) == name)
+            });
+            let Some(param) = param else {
+                let class =
+                    Parsing(ParsingError::UndeclaredIdentifier(name.into()));
+                return Err(match token {
+                    Some(token) => error_at(token.loc, class),
+                    None => error(class),
+                });
+            };
+            *param = decl;
+
+            if !accept!(self, Tag::Comma) {
+                break;
+            }
+        }
+
+        expect!(self, Tag::Semicolon);
+        Ok(())
     }
 
     fn variable_initialiser(
@@ -2277,10 +2383,19 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
     // The parameters, and whether they're followed by an ellipsis.
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-    fn parameter_list(&mut self) -> Result<(Vec<AstId>, bool), Error> {
+    fn parameter_list(&mut self) -> Result<ParameterList, Error> {
         let mut params: Vec<AstId> = vec![];
         let mut is_variadic = false;
         expect!(self, Tag::LeftParen);
+
+        if self.standard < Standard::C23 {
+            if accept!(self, Tag::RightParen) {
+                return Ok(ParameterList::default());
+            }
+            if self.is_identifier_list() {
+                return self.identifier_list();
+            }
+        }
 
         let fn_param = self.state.fn_param;
         self.state.fn_param = true;
@@ -2318,11 +2433,53 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
         self.state.fn_param = fn_param;
 
-        Ok((params, is_variadic))
+        Ok(ParameterList {
+            params,
+            is_variadic,
+            has_prototype: true,
+        })
+    }
+
+    // Whether the parameters are only given as names.
+    fn is_identifier_list(&self) -> bool {
+        peek!(self, Tag::Identifier)
+            && (peek2!(self, Tag::Comma) || peek2!(self, Tag::RightParen))
+            && self.typedef_at(1).is_none()
+    }
+
+    fn identifier_list(&mut self) -> Result<ParameterList, Error> {
+        let mut params = vec![];
+
+        loop {
+            expect!(self, Tag::Identifier);
+            let name = self.state.tokens[0].unwrap();
+            // The type is replaced once it's known.
+            let type_spec = self.alloc(AstKind::Int);
+            params.push(self.alloc(AstKind::Parameter {
+                name,
+                sym: None,
+                type_spec,
+            }));
+
+            if !accept!(self, Tag::Comma) {
+                break;
+            }
+        }
+
+        expect!(self, Tag::RightParen);
+        Ok(ParameterList {
+            params,
+            ..Default::default()
+        })
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
     fn parameter(&mut self) -> Result<AstId, Error> {
+        let specs = self.parameter_specifiers()?;
+        self.parameter_declarator(&specs)
+    }
+
+    fn parameter_specifiers(&mut self) -> Result<DeclSpecs, Error> {
         let specs = self.object_specifiers()?;
 
         if specs.storage_class.is_some() {
@@ -2333,7 +2490,13 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         }
 
         self.expect_no_alignment(&specs)?;
+        Ok(specs)
+    }
 
+    fn parameter_declarator(
+        &mut self,
+        specs: &DeclSpecs,
+    ) -> Result<AstId, Error> {
         let param =
             self.declarator(specs.type_spec, specs.storage_class, true)?;
         self.ignored_attributes()?;
@@ -2351,7 +2514,11 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         // The parameters are also in scope in the body, which goes back to this
         // scope using that of the function's node.
         self.open_scope(ScopeKind::Function);
-        let (params, is_variadic) = self.parameter_list()?;
+        let ParameterList {
+            params,
+            is_variadic,
+            has_prototype,
+        } = self.parameter_list()?;
         let mut sym: Option<SymId> = None;
         let is_typedef = storage_class == Some(StorageClass::Typedef);
         let is_param = self.state.fn_param;
@@ -2381,6 +2548,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             sym,
             params,
             is_variadic,
+            has_prototype,
             block: None,
             type_spec,
         });

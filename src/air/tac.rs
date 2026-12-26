@@ -1916,7 +1916,9 @@ impl TacGenerator {
         } else {
             as_base_type(&func_ty)
         };
-        let is_variadic = is_variadic_type(&func_ty);
+        // Without a prototype, it could turn out to be variadic.
+        let is_variadic =
+            is_variadic_type(&func_ty) || !has_prototype(&func_ty);
 
         let result = self.tmp_var(node.ty.clone());
         let func = if is_direct {
@@ -2395,6 +2397,10 @@ impl TacGenerator {
         {
             let ptr = *ptr;
             let dst = self.tmp_var(ty.clone());
+            // There's nothing to load through a pointer to void.
+            if is_void_type(ty) {
+                return dst;
+            }
             let load = self.alloc(Tac::Op(Op::Load {
                 ty: ty.clone(),
                 src: ptr,
@@ -2869,11 +2875,11 @@ impl TacGenerator {
         };
         let mut tac_params: Vec<TacId> = vec![];
 
-        for (&param, ty) in params.iter().zip(param_tys) {
+        for (idx, &param) in params.iter().enumerate() {
             // One without a name still takes up its register or its place
             // on the stack.
             if !matches!(arena[param].kind, AstKind::Parameter { .. }) {
-                tac_params.push(self.tmp_var(ty.clone()));
+                tac_params.push(self.tmp_var(param_tys[idx].clone()));
                 continue;
             }
 
@@ -2881,10 +2887,27 @@ impl TacGenerator {
             let sym = resolve(symtab, arena, &param).unwrap();
             let ty = arena[param].ty.clone();
             let param = self.alloc(Tac::Operand(Operand::Pseudo(
-                ty,
+                ty.clone(),
                 Self::pseudo_name(symtab, sym),
             )));
-            tac_params.push(param);
+
+            let passed_ty = promoted_param_type(&ty);
+            if has_prototype(&node.ty) || is_unqualified_match(&ty, &passed_ty)
+            {
+                tac_params.push(param);
+                continue;
+            }
+
+            // The caller only knew to pass the promoted type.
+            let passed = self.tmp_var(passed_ty.clone());
+            tac_params.push(passed);
+            let src = self.cast(&passed_ty, &ty, &passed);
+            let copy = self.alloc(Tac::Op(Op::Copy {
+                ty,
+                src,
+                dst: param,
+            }));
+            self.emit(copy);
         }
 
         if let AstKind::Block { body: b } = &arena[*body].kind {

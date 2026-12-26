@@ -154,6 +154,7 @@ pub enum ParsingError {
     MalformedBinaryExpression,
     MalformedExpression,
     MissingName,
+    MissingParameterType(String),
 }
 
 #[derive(Debug, Clone)]
@@ -164,6 +165,7 @@ pub enum TypeCheckingError {
     TypeMismatch,
     CannotReturnArray,
     SurplusVoidParam,
+    MissingParameterTypes,
     CannotReturnFunction,
     ExpectedScalarType,
     ExpectedArithmeticType,
@@ -520,6 +522,9 @@ impl ParsingError {
             ParsingError::MissingName => {
                 "expected a name to declare".to_string()
             }
+            ParsingError::MissingParameterType(name) => {
+                format!("the parameter '{}' hasn't been given a type", name)
+            }
             ParsingError::EmptyEnumeratorList => {
                 "an enum must have at least one enumerator".to_string()
             }
@@ -631,6 +636,9 @@ impl TypeCheckingError {
             }
             TypeCheckingError::SurplusVoidParam => {
                 "void must be the only parameter".to_string()
+            }
+            TypeCheckingError::MissingParameterTypes => {
+                "the parameters need types here".to_string()
             }
             TypeCheckingError::CannotReturnFunction => {
                 "a function cannot return a function".to_string()

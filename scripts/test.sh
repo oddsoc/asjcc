@@ -45,7 +45,7 @@ run_tests() {
     $cc --validate tests/array_decls.c
 
     # Each of these returns the number of the failed check.
-    for name in int_literals unary_plus comma for_decls const_exprs enums declarators typedefs qualifiers function_pointers address_consts redeclarations shorts floats variadic_calls variadic_defs bit_fields anonymous_members flexible_arrays array_params attributes headers bools offsets atomics string_labels struct_cycles long_doubles fp_literals designators switches conditions addressing predefined_macros own_headers packing own_bool block_functions compound_literals static_asserts generic_selections long_longs alignments values; do
+    for name in int_literals unary_plus comma for_decls const_exprs enums declarators typedefs qualifiers function_pointers address_consts redeclarations shorts floats variadic_calls variadic_defs bit_fields anonymous_members flexible_arrays array_params attributes headers bools offsets atomics string_labels struct_cycles long_doubles fp_literals designators switches conditions addressing predefined_macros own_headers packing own_bool block_functions compound_literals static_asserts generic_selections long_longs alignments values old_style_functions hex_floats incomplete_types; do
         $cc -o target/$name tests/$name.c && target/$name \
             || echo "FAILED: tests/$name.c ($?)"
     done
@@ -98,7 +98,7 @@ run_tests() {
         || echo "FAILED: tests/many_errors.c"
 
     # Each of these has mistakes in it, and the errors for them in a text file.
-    for name in error_places error_recovery needs_c23 static_assert_errors alignment_errors thread_local_errors; do
+    for name in error_places error_recovery needs_c23 static_assert_errors alignment_errors thread_local_errors old_style_errors; do
         $cc --validate tests/$name.c 2>&1 | sed 's/\x1b\[[0-9]*m//g' \
             | diff tests/$name.txt - \
             || echo "FAILED: tests/$name.c"

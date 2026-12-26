@@ -29,6 +29,7 @@ use std::str;
 use crate::errors::{
     Error, ErrorClass::Tokenising, TokenisingError, error, error_at,
 };
+use crate::long_double;
 use crate::standard::Standard;
 use unicode_ident::{is_xid_continue, is_xid_start};
 
@@ -431,6 +432,47 @@ impl<'buf> Tokeniser<'buf> {
             self.decimal_digits()?;
         }
 
+        self.const_double_suffix(
+            |text| text.parse().ok(),
+            |text| text.parse().ok(),
+        )
+    }
+
+    // Reads the rest of one such as 0x1.8p3, from after its first digits.
+    #[cold]
+    #[inline(never)]
+    fn const_hex_double(&mut self) -> Result<(), Error> {
+        if self.peek_byte() == b'.' {
+            self.take_byte();
+            self.digits(16);
+        }
+
+        // There has to be an exponent, and at least one digit before it.
+        let has_digits =
+            self.text().bytes().skip(2).any(|b| b.is_ascii_hexdigit());
+        if !has_digits || !matches!(self.peek_byte(), b'p' | b'P') {
+            return Err(error(Tokenising(
+                TokenisingError::InvalidDoubleLiteral,
+            )));
+        }
+        self.take_byte();
+        if matches!(self.peek_byte(), b'+' | b'-') {
+            self.take_byte();
+        }
+        self.decimal_digits()?;
+
+        self.const_double_suffix(
+            |text| Some(long_double::parse_hex_f32(text)),
+            |text| Some(long_double::parse_hex_f64(text)),
+        )
+    }
+
+    #[inline(always)]
+    fn const_double_suffix(
+        &mut self,
+        parse_float: impl Fn(&str) -> Option<f32>,
+        parse_double: impl Fn(&str) -> Option<f64>,
+    ) -> Result<(), Error> {
         let number = self.tok.loc.end;
         let suffix = self.peek_byte().to_ascii_lowercase();
         if matches!(suffix, b'f' | b'l') {
@@ -447,11 +489,11 @@ impl<'buf> Tokeniser<'buf> {
 
         let text = &self.buf[self.tok.loc.start..number];
         let tag = match suffix {
-            b'f' => text.parse().map(Tag::ConstFloat),
-            b'l' => Ok(Tag::ConstLongDouble),
-            _ => text.parse().map(Tag::ConstDouble),
+            b'f' => parse_float(text).map(Tag::ConstFloat),
+            b'l' => Some(Tag::ConstLongDouble),
+            _ => parse_double(text).map(Tag::ConstDouble),
         };
-        self.tok.tag = tag.map_err(|_| {
+        self.tok.tag = tag.ok_or_else(|| {
             error(Tokenising(TokenisingError::InvalidDoubleLiteral))
         })?;
         Ok(())
@@ -530,6 +572,9 @@ impl<'buf> Tokeniser<'buf> {
                 b'x' | b'X' => {
                     self.take_byte();
                     let (len, v, of) = self.digits(16);
+                    if matches!(self.peek_byte(), b'.' | b'p' | b'P') {
+                        return self.const_hex_double();
+                    }
                     if len == 0 {
                         return Err(error(Tokenising(
                             TokenisingError::ExpectedHexadecimalDigits,

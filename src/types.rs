@@ -77,6 +77,8 @@ pub enum TypeKind {
         param_tys: Vec<TypeRef>,
         // Whether it can be called with more arguments than these.
         is_variadic: bool,
+        // Without this, nothing is known about the parameters.
+        has_prototype: bool,
         return_ty: TypeRef,
     },
     Struct(StructRef),
@@ -671,11 +673,13 @@ fn composite_type(ty0: &TypeRef, ty1: &TypeRef) -> Option<TypeRef> {
             TypeKind::Function {
                 param_tys: params0,
                 is_variadic: variadic0,
+                has_prototype: true,
                 return_ty: return0,
             },
             TypeKind::Function {
                 param_tys: params1,
                 is_variadic: variadic1,
+                has_prototype: true,
                 return_ty: return1,
             },
         ) if params0.len() == params1.len() && variadic0 == variadic1 => {
@@ -689,10 +693,45 @@ fn composite_type(ty0: &TypeRef, ty1: &TypeRef) -> Option<TypeRef> {
                 kind: TypeKind::Function {
                     param_tys,
                     is_variadic: *variadic0,
+                    has_prototype: true,
                     return_ty,
                 },
                 ..Type::clone(ty0)
             })
+        }
+        // At least one of these doesn't have a prototype. It can only be called
+        // with arguments of the types they're promoted to.
+        (
+            TypeKind::Function {
+                has_prototype: prototype0,
+                return_ty: return0,
+                ..
+            },
+            TypeKind::Function {
+                has_prototype: prototype1,
+                return_ty: return1,
+                ..
+            },
+        ) if !prototype0 || !prototype1 => {
+            let mut ty = Type::clone(if *prototype0 { ty0 } else { ty1 });
+            let TypeKind::Function {
+                param_tys,
+                is_variadic,
+                return_ty,
+                ..
+            } = &mut ty.kind
+            else {
+                unreachable!()
+            };
+
+            let is_promoted = param_tys
+                .iter()
+                .all(|ty| is_unqualified_match(ty, &promoted_param_type(ty)));
+            if *is_variadic || !is_promoted {
+                return None;
+            }
+            *return_ty = composite_type(return0, return1)?;
+            Rc::new(ty)
         }
         _ => return None,
     };
@@ -803,7 +842,16 @@ pub fn is_function_type(ty: &TypeRef) -> bool {
     matches!(ty.kind, TypeKind::Function { .. })
 }
 
-// Whether something of this type can be called.
+pub fn has_prototype(ty: &TypeRef) -> bool {
+    matches!(
+        ty.kind,
+        TypeKind::Function {
+            has_prototype: true,
+            ..
+        }
+    )
+}
+
 pub fn is_variadic_type(ty: &TypeRef) -> bool {
     matches!(
         ty.kind,
@@ -814,6 +862,7 @@ pub fn is_variadic_type(ty: &TypeRef) -> bool {
     )
 }
 
+// Whether something of this type can be called.
 pub fn is_callable_type(ty: &TypeRef) -> bool {
     is_function_type(ty)
         || (is_pointer_type(ty) && is_function_type(&as_base_type(ty)))
@@ -839,6 +888,18 @@ fn int_type_rank(ty: &TypeRef) -> usize {
         TypeKind::LongLong => 2,
         TypeKind::Long => 1,
         _ => 0,
+    }
+}
+
+// The type which the argument for a parameter is passed as when the function
+// doesn't have a prototype.
+pub fn promoted_param_type(ty: &TypeRef) -> TypeRef {
+    if is_float_type(ty) {
+        double_type()
+    } else if is_smaller_than_int(ty) {
+        int_type(true)
+    } else {
+        unqualified_type(ty)
     }
 }
 
@@ -952,6 +1013,11 @@ fn expect_arithmetic_pointer(
     } else {
         Ok(())
     }
+}
+
+fn is_tentative(symtab: &SymTab, sym: SymId) -> bool {
+    symtab[sym].linkage == Some(Linkage::External)
+        && symtab[sym].definition == Some(Definition::Tentative)
 }
 
 fn expect_complete_struct(
@@ -1143,12 +1209,63 @@ impl TypeAnnotator {
             if let Some(node) = sym_as_node(symtab, decl) {
                 let decl_ty = arena[node].ty.clone();
 
+                if is_tentative(symtab, decl) {
+                    expect_complete_struct(arena, node, &decl_ty)?;
+                }
+
                 prev_ty = match &prev_ty {
                     Some(ty) => composite_type(ty, &decl_ty),
                     None => Some(decl_ty),
                 };
 
                 if prev_ty.is_none() {
+                    return Err(arena.node_error(
+                        node,
+                        TypeChecking(TypeCheckingError::TypeMismatch),
+                    ));
+                }
+            }
+        }
+
+        match prev_ty {
+            Some(ty) if has_prototype(&ty) => {
+                self.check_definition(decls, &ty, arena, symtab)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    // Checks a definition which isn't a prototype against one from elsewhere.
+    fn check_definition(
+        &self,
+        decls: &[SymId],
+        prototype: &TypeRef,
+        arena: &AstArena,
+        symtab: &SymTab,
+    ) -> Result<(), Error> {
+        let TypeKind::Function { param_tys, .. } = &prototype.kind else {
+            return Ok(());
+        };
+
+        for &decl in decls {
+            if let Some(node) = sym_as_node(symtab, decl)
+                && let AstKind::Function {
+                    params,
+                    has_prototype: false,
+                    block: Some(_),
+                    ..
+                } = &arena[node].kind
+            {
+                let is_same = params.len() == param_tys.len()
+                    && params.iter().zip(param_tys).all(|(&param, ty)| {
+                        let param_ty = type_of(arena, param);
+                        is_same_type(
+                            &promoted_param_type(&param_ty),
+                            &unqualified_type(ty),
+                        )
+                    });
+
+                if !is_same {
                     return Err(arena.node_error(
                         node,
                         TypeChecking(TypeCheckingError::TypeMismatch),
@@ -1179,11 +1296,20 @@ impl TypeAnnotator {
                 sym,
                 params,
                 is_variadic,
+                has_prototype,
                 block,
                 type_spec: rty_spec,
                 ..
             } => {
                 let mut param_tys: Vec<TypeRef> = vec![];
+
+                // Only a definition can have names without types.
+                if !has_prototype && !params.is_empty() && block.is_none() {
+                    return Err(arena.node_error(
+                        id,
+                        TypeChecking(TypeCheckingError::MissingParameterTypes),
+                    ));
+                }
 
                 for &param in params {
                     let (_, par_ty) = self.annotate(arena, symtab, param)?;
@@ -1226,10 +1352,15 @@ impl TypeAnnotator {
                     }
                 }
 
+                if !has_prototype {
+                    param_tys.clear();
+                }
+
                 let ty = Rc::new(Type {
                     kind: TypeKind::Function {
                         param_tys,
                         is_variadic: *is_variadic,
+                        has_prototype: *has_prototype,
                         return_ty: return_ty.clone(),
                     },
                     basetype: None,
@@ -1276,13 +1407,15 @@ impl TypeAnnotator {
                     ));
                 }
 
-                // Only a declaration which refers to a variable defined
-                // elsewhere can have an incomplete type.
-                let is_reference = sym.is_some_and(|s| {
-                    has_linkage(symtab, s) && symtab[s].definition.is_none()
+                // A declaration which refers to a variable defined elsewhere
+                // can have an incomplete type. A tentative definition can too,
+                // but the type has to be complete by the end of the file.
+                let can_be_incomplete = sym.is_some_and(|s| {
+                    (has_linkage(symtab, s) && symtab[s].definition.is_none())
+                        || is_tentative(symtab, s)
                 });
 
-                if !is_reference {
+                if !can_be_incomplete {
                     expect_complete_struct(arena, id, &ty)?;
                 }
 
@@ -2146,18 +2279,7 @@ impl TypeAnnotator {
                     ));
                 }
 
-                let ty = as_base_type(&inner_ty);
-
-                if is_void_type(&ty) {
-                    return Err(arena.node_error(
-                        id,
-                        TypeChecking(
-                            TypeCheckingError::PointerToIncompleteType,
-                        ),
-                    ));
-                }
-
-                node_ty = ty;
+                node_ty = as_base_type(&inner_ty);
             }
 
             AstKind::Negate { expr: inner } | AstKind::Plus { expr: inner } => {
@@ -2353,12 +2475,16 @@ impl TypeAnnotator {
                 if let TypeKind::Function {
                     param_tys,
                     is_variadic,
+                    has_prototype,
                     return_ty,
                 } = &call_ty.kind
                 {
                     expect_complete_struct(arena, id, return_ty)?;
 
-                    if args.len() > param_tys.len() && !is_variadic {
+                    if args.len() > param_tys.len()
+                        && !is_variadic
+                        && *has_prototype
+                    {
                         return Err(arena.node_error(
                             id,
                             TypeChecking(TypeCheckingError::TooManyArguments),

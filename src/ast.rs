@@ -155,6 +155,8 @@ pub enum AstKind {
         sym: Option<SymId>,
         params: Vec<AstId>,
         is_variadic: bool,
+        // Whether the parameters were given with their types.
+        has_prototype: bool,
         block: Option<AstId>,
         type_spec: AstId,
     },

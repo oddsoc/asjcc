@@ -78,6 +78,77 @@ fn round(
     (kept + round_up as u128, low_bit)
 }
 
+// The bits of the nearest number in a format smaller than a long double.
+fn round_to_bits(
+    mantissa: u128,
+    exponent: i32,
+    is_inexact: bool,
+    precision: i32,
+    min_low_bit: i32,
+    infinity: u64,
+) -> u64 {
+    let (mantissa, low_bit) =
+        round(mantissa, exponent, is_inexact, precision, min_low_bit);
+    // The top bit of the mantissa adds one to the exponent.
+    let exponent = (low_bit - min_low_bit) as u128;
+    let bits = (exponent << (precision - 1)) + mantissa;
+    bits.min(infinity as u128) as u64
+}
+
+// Reads a hexadecimal number, which has already been checked. Returns an integer,
+// the power of two it's multiplied by, and whether it's slightly too small.
+fn parse_hex(text: &str) -> (u128, i32, bool) {
+    let text = &text[2..];
+    let (number, exponent) = text.split_once(['p', 'P']).unwrap_or((text, "0"));
+    let (whole, fraction) = number.split_once('.').unwrap_or((number, ""));
+
+    let mut mantissa: u128 = 0;
+    let mut nr_unused = 0;
+    let mut is_inexact = false;
+    for digit in whole.chars().chain(fraction.chars()) {
+        let digit = digit.to_digit(16).unwrap() as u128;
+        if mantissa >> 124 == 0 {
+            mantissa = mantissa << 4 | digit;
+        } else {
+            nr_unused += 1;
+            is_inexact |= digit != 0;
+        }
+    }
+
+    let exponent =
+        parse_exponent(exponent) + 4 * (nr_unused - fraction.len() as i64);
+    // Anything past this is either zero or infinite.
+    let exponent = exponent.clamp(-100_000, 100_000) as i32;
+    (mantissa, exponent, is_inexact)
+}
+
+// Only an exponent which is much too big doesn't fit.
+fn parse_exponent(exponent: &str) -> i64 {
+    let limit = i32::MAX as i64;
+    let value = exponent.parse().unwrap_or(if exponent.starts_with('-') {
+        -limit
+    } else {
+        limit
+    });
+    value.clamp(-limit, limit)
+}
+
+pub fn parse_hex_f64(text: &str) -> f64 {
+    let (mantissa, exponent, is_inexact) = parse_hex(text);
+    let infinity = f64::INFINITY.to_bits();
+    let bits =
+        round_to_bits(mantissa, exponent, is_inexact, 53, -1074, infinity);
+    f64::from_bits(bits)
+}
+
+pub fn parse_hex_f32(text: &str) -> f32 {
+    let (mantissa, exponent, is_inexact) = parse_hex(text);
+    let infinity = f32::INFINITY.to_bits() as u64;
+    let bits =
+        round_to_bits(mantissa, exponent, is_inexact, 24, -149, infinity);
+    f32::from_bits(bits as u32)
+}
+
 impl LongDouble {
     const NAN: Self = Self::from_parts(false, MAX_EXPONENT, 3 << 62);
 
@@ -148,8 +219,13 @@ impl LongDouble {
         matches!(self.magnitude(), Magnitude::Finite(0, _))
     }
 
-    // Reads a decimal number, which has already been checked.
+    // Reads a number, which has already been checked.
     pub fn parse(text: &str) -> Self {
+        if text.starts_with("0x") || text.starts_with("0X") {
+            let (mantissa, exponent, is_inexact) = parse_hex(text);
+            return Self::rounded(false, mantissa, exponent, is_inexact);
+        }
+
         let (number, exponent) =
             text.split_once(['e', 'E']).unwrap_or((text, "0"));
         let (whole, fraction) = number.split_once('.').unwrap_or((number, ""));
@@ -161,17 +237,7 @@ impl LongDouble {
             nr_digits += (nr_digits > 0 || digit != b'0') as i64;
         }
 
-        // Only an exponent which is much too big doesn't fit.
-        let limit = i32::MAX as i64;
-        let exponent =
-            exponent
-                .parse::<i64>()
-                .unwrap_or(if exponent.starts_with('-') {
-                    -limit
-                } else {
-                    limit
-                });
-        let exponent = exponent.clamp(-limit, limit) - fraction.len() as i64;
+        let exponent = parse_exponent(exponent) - fraction.len() as i64;
 
         if nr_digits == 0 || nr_digits + exponent < -5000 {
             return Self::zero(false);
@@ -219,19 +285,14 @@ impl LongDouble {
         match self.magnitude() {
             Magnitude::Nan => infinity | infinity >> 1,
             Magnitude::Infinite => infinity,
-            Magnitude::Finite(mantissa, exponent) => {
-                let (mantissa, low_bit) = round(
-                    mantissa as u128,
-                    exponent,
-                    false,
-                    precision,
-                    min_low_bit,
-                );
-                // The top bit of the mantissa adds one to the exponent.
-                let exponent = (low_bit - min_low_bit) as u128;
-                let bits = (exponent << (precision - 1)) + mantissa;
-                bits.min(infinity as u128) as u64
-            }
+            Magnitude::Finite(mantissa, exponent) => round_to_bits(
+                mantissa as u128,
+                exponent,
+                false,
+                precision,
+                min_low_bit,
+                infinity,
+            ),
         }
     }
 

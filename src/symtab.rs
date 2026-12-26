@@ -483,6 +483,17 @@ impl SymTab {
             ));
         }
 
+        if matches!(
+            decl.storage_class,
+            Some(StorageClass::Auto | StorageClass::Register)
+        ) && !self.scopes.has_parent(decl.id)
+        {
+            return Err(error_at(
+                decl.token.loc,
+                Parsing(ParsingError::InvalidStorageClass),
+            ));
+        }
+
         let linkage =
             self.determine_linkage(decl.id, decl.kind, &decl.storage_class);
 
