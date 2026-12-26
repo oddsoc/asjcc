@@ -7,7 +7,7 @@ COMPLETE=$LATEST
 CHAPTER=${1:-$LATEST}
 STAGE=$2
 
-CC=target/release/asjcc
+CC=target/release/orc
 
 build_release() {
     local features=$1
@@ -120,7 +120,7 @@ run_tests() {
 echo "=== Build + test without simd ==="
 if [ ! -f $CC ]; then
     build_debug ""
-    CC=target/debug/asjcc
+    CC=target/debug/orc
 else
     build_release ""
 fi
@@ -131,10 +131,10 @@ echo
 echo "=== Build + test with simd feature ==="
 if [ ! -f $CC ]; then
     build_debug "simd"
-    CC_SIMD=target/debug/asjcc
+    CC_SIMD=target/debug/orc
 else
     build_release "simd"
-    CC_SIMD=target/release/asjcc
+    CC_SIMD=target/release/orc
 fi
 cargo test -q --lib --features simd 2>&1
 run_tests $CC_SIMD

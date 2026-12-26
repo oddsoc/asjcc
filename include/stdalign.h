@@ -1,5 +1,5 @@
-#ifndef __ASJCC_STDALIGN_H
-#define __ASJCC_STDALIGN_H
+#ifndef __ORC_STDALIGN_H
+#define __ORC_STDALIGN_H
 
 #define alignas _Alignas
 #define alignof _Alignof

@@ -623,6 +623,6 @@ pub fn emit(filepath: &str, stage: &MirStage) {
         }
     }
 
-    writeln!(file, "\t.ident\t\"asjcc 0.1.0\"").unwrap();
+    writeln!(file, "\t.ident\t\"orc 0.1.0\"").unwrap();
     writeln!(file, "\t.section .note.GNU-stack,\"\",@progbits").unwrap();
 }

@@ -229,7 +229,7 @@ fn create_temp_dir() -> PathBuf {
     let mut n = 0;
 
     loop {
-        let dir = base.join(format!("asjcc-{}-{}", pid, n));
+        let dir = base.join(format!("orc-{}-{}", pid, n));
         match fs::create_dir(&dir) {
             Ok(()) => return dir,
             Err(e) if e.kind() == ErrorKind::AlreadyExists => n += 1,

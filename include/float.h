@@ -1,5 +1,5 @@
-#ifndef __ASJCC_FLOAT_H
-#define __ASJCC_FLOAT_H
+#ifndef __ORC_FLOAT_H
+#define __ORC_FLOAT_H
 
 #define FLT_RADIX 2
 #define FLT_ROUNDS 1

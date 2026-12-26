@@ -30,7 +30,7 @@ use super::{Preprocessor, Result};
 // System headers use plain C if they don't see a compiler which has the GNU
 // extensions. Without __TINYC__ they would also remove every attribute.
 const PREDEFINED: &str = r#"
-#define __ASJCC__ 1
+#define __ORC__ 1
 #define __TINYC__ 1
 
 #define __STDC__ 1

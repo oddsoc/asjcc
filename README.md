@@ -1,16 +1,16 @@
-# asjcc
+# orc
 
-**asjcc** is an in-development C compiler based on the book *Writing a C Compiler* by Nora Sandler.
+**orc** is an in-development C compiler based on the book *Writing a C Compiler* by Nora Sandler.
 
-The compiler currently supports all C language features required to pass the book's official test suite up through **chapter 20**, including every extra-credit feature. I have also added support for some features not covered by the book, for example, asjcc can handle lazy array initialisers with nested brackets omitted (see tests/array_decls.c for examples that are handled).
+The compiler currently supports all C language features required to pass the book's official test suite up through **chapter 20**, including every extra-credit feature. I have also added support for some features not covered by the book, for example, orc can handle lazy array initialisers with nested brackets omitted (see tests/array_decls.c for examples that are handled).
 
-The long-term vision for asjcc is to serve as a playground for exploring language design. For now, I am focussed on working through the book with a secondary goal of learning Rust as I go along.
+The long-term vision for orc is to serve as a playground for exploring language design. For now, I am focussed on working through the book with a secondary goal of learning Rust as I go along.
 
 Each chapter corresponds to a single commit in the repository, the only exception is chapters 6 and 7 — the test cases for chapter 7 passed as a side effect of changes I made for chapter 6 (oops!). 
 
 To keep the history aligned with the book, commits are limited to chapter completions. Each commit will contain the changes needed to pass the chapter's test cases and will also incorporate any refactoring, bug fixes, and general improvements made since completing the previous chapter.
 
-While the implementation mostly follows the book’s approach, some areas differ, asjcc has a hand written tokeniser for example (for more on that see [performance](#tokeniser-performance)).
+While the implementation mostly follows the book’s approach, some areas differ, orc has a hand written tokeniser for example (for more on that see [performance](#tokeniser-performance)).
 
 ---
 
@@ -22,7 +22,7 @@ The only platform currently supported is Linux on x86_64.
 
 ## Building
 
-asjcc targets stable Rust (edition **2024**) and depends only on the Rust standard library and unicode-ident crate. However, the preprocessor and tokeniser can take advantage of SIMD acceleration when built with the nightly Rust compiler - just enable the "simd" feature. 
+orc targets stable Rust (edition **2024**) and depends only on the Rust standard library and unicode-ident crate. However, the preprocessor and tokeniser can take advantage of SIMD acceleration when built with the nightly Rust compiler - just enable the "simd" feature. 
 
 To build without SIMD acceleration:
 
@@ -63,47 +63,47 @@ cargo bench --bench tokeniser
 ## Usage
 
 ```
-asjcc [options] <file.c> [<file.c> ...]
+orc [options] <file.c> [<file.c> ...]
 ```
 
-asjcc compiles one or more C source files into an executable. It calls out to `cc` (gcc or clang) to assemble and link, so a C toolchain must be installed on your system.
+orc compiles one or more C source files into an executable. It calls out to `cc` (gcc or clang) to assemble and link, so a C toolchain must be installed on your system.
 
 ### Examples
 
 Compile a single file — produces an executable named `prog` in the current directory:
 
 ```bash
-asjcc prog.c
+orc prog.c
 ```
 
 Compile and write the output to a specific path:
 
 ```bash
-asjcc -o build/my_program src/main.c
+orc -o build/my_program src/main.c
 ```
 
 Compile to an object file without linking:
 
 ```bash
-asjcc -c prog.c
+orc -c prog.c
 ```
 
 Produce assembly output (`prog.s` written next to the source file):
 
 ```bash
-asjcc -S prog.c
+orc -S prog.c
 ```
 
 Compile multiple source files into a single executable:
 
 ```bash
-asjcc -o my_app src/a.c src/b.c src/c.c
+orc -o my_app src/a.c src/b.c src/c.c
 ```
 
 Link against an external library:
 
 ```bash
-asjcc -lm -o math_app main.c
+orc -lm -o math_app main.c
 ```
 
 ### Options

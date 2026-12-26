@@ -1,4 +1,4 @@
-/* Checks the headers which are part of asjcc. Returns the number of the failed
+/* Checks the headers which are part of orc. Returns the number of the failed
  * check. */
 #include <float.h>
 #include <iso646.h>
@@ -8,8 +8,8 @@
 #include <stddef.h>
 #include <stdnoreturn.h>
 
-#ifndef __ASJCC_STDDEF_H
-#error "these aren't asjcc's headers"
+#ifndef __ORC_STDDEF_H
+#error "these aren't orc's headers"
 #endif
 
 struct item { char tag; double value; };

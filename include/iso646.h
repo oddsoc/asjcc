@@ -1,5 +1,5 @@
-#ifndef __ASJCC_ISO646_H
-#define __ASJCC_ISO646_H
+#ifndef __ORC_ISO646_H
+#define __ORC_ISO646_H
 
 #define and &&
 #define and_eq &=

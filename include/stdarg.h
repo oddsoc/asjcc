@@ -7,8 +7,8 @@ typedef __builtin_va_list __gnuc_va_list;
 
 #ifdef __need___va_list
 #undef __need___va_list
-#elif !defined(__ASJCC_STDARG_H)
-#define __ASJCC_STDARG_H
+#elif !defined(__ORC_STDARG_H)
+#define __ORC_STDARG_H
 
 typedef __builtin_va_list va_list;
 

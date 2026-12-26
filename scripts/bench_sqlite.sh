@@ -21,13 +21,13 @@ failed=0
 
 if [ $# -eq 0 ]; then
     cargo build -r || exit 1
-    set -- target/release/asjcc
+    set -- target/release/orc
 fi
 
 mkdir -p $DIR || exit 1
 
 # The source has already been preprocessed, so has parts of the system headers
-# in it which asjcc doesn't support. SQLite doesn't need any of these.
+# in it which orc doesn't support. SQLite doesn't need any of these.
 prepare_source() {
     gcc -fpreprocessed -E -P benches/data/sqlite3.c | perl -0777 -pe '
         s/__asm__\s*\((?:\s*"[^"]*")+\s*\)//g;
@@ -115,10 +115,10 @@ done
 idx=0
 for cc in "$@"; do
     idx=$((idx + 1))
-    compile "asjcc$idx" "$cc"
-    measure "$cc" "asjcc$idx" || failed=1
-    compile "asjcc$idx-optimised" "$cc" --optimize
-    measure "$cc --optimize" "asjcc$idx-optimised" || failed=1
+    compile "orc$idx" "$cc"
+    measure "$cc" "orc$idx" || failed=1
+    compile "orc$idx-optimised" "$cc" --optimize
+    measure "$cc --optimize" "orc$idx-optimised" || failed=1
 done
 
 exit $failed

@@ -35,7 +35,7 @@ use crate::tokenising::TokenTag;
 
 // The headers which are part of the compiler, which look as if they're in a
 // directory with this name.
-const OWN_DIRECTORY: &str = "<asjcc>";
+const OWN_DIRECTORY: &str = "<orc>";
 
 const OWN_HEADERS: [(&str, &str); 8] = [
     ("float.h", include_str!("../../include/float.h")),
@@ -548,7 +548,7 @@ mod tests {
         check(
             &[
                 ("a.c", "#include <float.h>\n#include_next \"b.h\""),
-                ("<asjcc>/float.h", "own\n#include_next <float.h>"),
+                ("<orc>/float.h", "own\n#include_next <float.h>"),
                 ("/usr/local/include/float.h", "next"),
                 ("b.h", "b"),
             ],
