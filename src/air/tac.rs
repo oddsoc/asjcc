@@ -386,6 +386,14 @@ pub enum Operand {
     Sym(TypeRef, String),
 }
 
+// What kind of memory something is kept in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Section {
+    Data,
+    ReadOnly,
+    ThreadLocal,
+}
+
 #[derive(Debug, Clone)]
 pub enum Object {
     StaticInit(TypeRef, TacId),
@@ -403,7 +411,7 @@ pub enum Object {
         ty: TypeRef,
         name: String,
         global: bool,
-        read_only: bool,
+        section: Section,
         alignment: usize,
         init: TacId,
     },
@@ -443,6 +451,8 @@ pub type Alignments = HashMap<String, usize>;
 pub struct AirStage {
     pub tac: TacArena,
     pub alignments: Alignments,
+    // The names of the variables which each thread has its own of.
+    pub thread_locals: HashSet<String>,
 }
 
 pub struct TacGenerator {
@@ -477,6 +487,7 @@ impl AirGenerator for TacGenerator {
 
     fn lower(&mut self, stage: AstStage) -> Self::Air {
         self.alignments = stage.symtab.alignments();
+        let thread_locals = stage.symtab.thread_locals();
         self.symtab = Some(Rc::new(stage.symtab));
         let mut scope: Option<ScopeId> = None;
         self.tac_code.clear();
@@ -496,6 +507,7 @@ impl AirGenerator for TacGenerator {
                 top_level: std::mem::take(&mut self.tac_code),
             },
             alignments: std::mem::take(&mut self.alignments),
+            thread_locals,
         }
     }
 }
@@ -3275,6 +3287,11 @@ impl TacGenerator {
         let s = &symtab[sym];
         let kind = s.kind;
         let storage_class = s.storage_class;
+        let section = if s.is_thread_local {
+            Section::ThreadLocal
+        } else {
+            Section::Data
+        };
 
         if let SymKind::Variable = &kind {
             if s.definition == Some(Definition::Concrete) {
@@ -3293,7 +3310,7 @@ impl TacGenerator {
                             ty,
                             name: name.to_string(),
                             global,
-                            read_only: false,
+                            section,
                             init: init_value,
                         })));
                     }
@@ -3327,7 +3344,7 @@ impl TacGenerator {
                         ty,
                         name: name.to_string(),
                         global,
-                        read_only: false,
+                        section,
                         init: list,
                     }));
 
@@ -3359,7 +3376,7 @@ impl TacGenerator {
                 ty,
                 name,
                 global: false,
-                read_only: false,
+                section: Section::Data,
                 init: value,
             })));
         }
@@ -3386,7 +3403,7 @@ impl TacGenerator {
                     ty,
                     name: format!(".LS{idx}"),
                     global: false,
-                    read_only: true,
+                    section: Section::ReadOnly,
                     init: list,
                 }))
             })

@@ -27,7 +27,9 @@ use super::abi::SysvAbi;
 use super::addressing::{find_foldable, pseudo_name};
 use super::fixup::Fixup;
 use super::regalloc::RegisterAllocator;
-use crate::air::tac::{self, AirStage, Alignments, Tac, TacArena, TacId};
+use crate::air::tac::{
+    self, AirStage, Alignments, Section, Tac, TacArena, TacId,
+};
 use crate::mir::MirGenerator as AbstractMirGenerator;
 use crate::mir::abi::Abi;
 
@@ -295,6 +297,10 @@ pub enum Operand {
     },
     Reg(Register),
     Sym(String, i32),
+    // Where the variables of the current thread are, and how far one is from
+    // there.
+    ThreadPointer,
+    ThreadOffset(String),
 }
 
 // Operations on the values at the top of the x87 stack. Those with two operands
@@ -383,7 +389,7 @@ pub enum Object {
     Data {
         name: String,
         global: bool,
-        read_only: bool,
+        section: Section,
         inits: Vec<MirId>,
         alignment: usize,
         total_size: usize,
@@ -530,6 +536,7 @@ pub struct MirGenerator {
     // What the frame of the current function is aligned to.
     frame_alignment: usize,
     alignments: Alignments,
+    thread_locals: HashSet<String>,
     tac_arena: TacArena,
     abi: SysvAbi,
 }
@@ -734,13 +741,30 @@ impl MirGenerator {
             let data = self.alloc(Mir::Object(Object::Data {
                 name: format!(".LC{idx}"),
                 global: false,
-                read_only: true,
+                section: Section::ReadOnly,
                 inits: vec![init],
                 alignment: size,
                 total_size: size,
             }));
             self.emit(data);
         }
+    }
+
+    // The linker turns the offset into a constant if it can.
+    fn thread_local(&mut self, name: String, size: usize) -> MirId {
+        let [base, index] =
+            [Operand::ThreadPointer, Operand::ThreadOffset(name)].map(|op| {
+                let value = self.alloc(Mir::Operand(op, 8));
+                self.address_in_reg(value)
+            });
+
+        let variable = Operand::Idx {
+            base,
+            index,
+            scale: 1,
+            off: 0,
+        };
+        self.alloc(Mir::Operand(variable, size))
     }
 
     fn operand(&mut self, id: TacId) -> MirId {
@@ -759,6 +783,11 @@ impl MirGenerator {
             }
             Tac::Operand(tac::Operand::Pseudo(ty, name)) => {
                 self.variable(&ty, &name)
+            }
+            Tac::Operand(tac::Operand::Sym(ty, name))
+                if self.thread_locals.contains(&name) =>
+            {
+                self.thread_local(name, size_of(&ty))
             }
             Tac::Operand(tac::Operand::Sym(ty, name)) => {
                 self.alloc(Mir::Operand(Operand::Sym(name, 0), size_of(&ty)))
@@ -1332,7 +1361,7 @@ impl MirGenerator {
         let table = self.alloc(Mir::Object(Object::Data {
             name: name.clone(),
             global: false,
-            read_only: true,
+            section: Section::ReadOnly,
             total_size: inits.len() * 8,
             inits,
             alignment: 8,
@@ -2269,7 +2298,7 @@ impl MirGenerator {
         &mut self,
         name: &str,
         global: bool,
-        read_only: bool,
+        section: Section,
         alignment: usize,
         init: TacId,
         ty: &TypeRef,
@@ -2299,7 +2328,7 @@ impl MirGenerator {
             let sv = self.alloc(Mir::Object(Object::Data {
                 name: name.to_owned(),
                 global,
-                read_only,
+                section,
                 inits,
                 alignment,
                 total_size: size_of(ty),
@@ -2323,10 +2352,10 @@ impl MirGenerator {
                 ty,
                 name,
                 global,
-                read_only,
+                section,
                 alignment,
                 init,
-            }) => self.data(&name, global, read_only, alignment, init, &ty),
+            }) => self.data(&name, global, section, alignment, init, &ty),
             Tac::Meta(tac::Meta::Label(idx)) => {
                 let label = self.label(idx);
                 self.emit(label);
@@ -2358,6 +2387,7 @@ impl AbstractMirGenerator for MirGenerator {
             stack_top: 0,
             frame_alignment: 0,
             alignments: Alignments::new(),
+            thread_locals: HashSet::new(),
             tac_arena: TacArena {
                 arena: vec![],
                 top_level: vec![],
@@ -2380,6 +2410,7 @@ impl AbstractMirGenerator for MirGenerator {
             .unwrap_or(0);
         self.tac_arena = tac;
         self.alignments = stage.alignments;
+        self.thread_locals = stage.thread_locals;
         for &tac_id in &top_level {
             self.lower_node(tac_id);
         }
@@ -2584,5 +2615,7 @@ pub fn is_memory(mir: &Mir) -> bool {
         Mir::Operand(Operand::Mem(_, _), _)
             | Mir::Operand(Operand::Sym(..), _)
             | Mir::Operand(Operand::Idx { .. }, _)
+            | Mir::Operand(Operand::ThreadPointer, _)
+            | Mir::Operand(Operand::ThreadOffset(_), _)
     )
 }

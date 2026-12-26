@@ -248,6 +248,8 @@ struct DeclSpecs {
     // Whether the type was given by the name of a typedef.
     is_typedef: bool,
     alignment: Option<Alignment>,
+    // The _Thread_local, if there is one.
+    thread_local: Option<Token>,
 }
 
 // What the variables or members in a declaration were asked to be aligned to.
@@ -1020,6 +1022,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             return Err(self.error_at_next(ParsingError::MissingName));
         }
         self.align_declaration(decl, specs)?;
+        self.set_thread_local(decl, specs)?;
 
         if is_inline {
             match &self.arena[decl].kind {
@@ -1244,6 +1247,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             || self.is_storage_class()
             || peek!(self, Tag::Inline)
             || peek!(self, Tag::AlignAs)
+            || peek!(self, Tag::ThreadLocal)
             || peek!(self, Tag::Attribute)
             || self.typedef_at(1).is_some()
     }
@@ -1458,13 +1462,19 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         Ok(node)
     }
 
-    // Those of anything other than a function, which can't be inline.
+    // Those of anything which can't be inline or thread-local.
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
     fn object_specifiers(&mut self) -> Result<DeclSpecs, Error> {
         let specs = self.declaration_specifiers()?;
 
         if specs.is_inline {
             return Err(self.error_at_next(ParsingError::InvalidInline));
+        }
+        if let Some(token) = specs.thread_local {
+            return Err(error_at(
+                token.loc,
+                Parsing(ParsingError::InvalidThreadLocal),
+            ));
         }
 
         Ok(specs)
@@ -1482,6 +1492,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         let mut attributes = Attributes::default();
         let mut attributes_at = None;
         let mut alignment = None;
+        let mut thread_local = None;
 
         loop {
             if self.is_type_spec() {
@@ -1516,6 +1527,9 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 qualifiers |= self.type_qualifier()?;
             } else if self.is_storage_class() {
                 storage_classes.push(self.storage_class()?);
+            } else if thread_local.is_none() && accept!(self, Tag::ThreadLocal)
+            {
+                thread_local = self.state.tokens[0];
             } else if accept!(self, Tag::Inline) {
                 is_inline = true;
             } else if peek!(self, Tag::AlignAs) {
@@ -1568,6 +1582,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             is_inline,
             is_typedef,
             alignment,
+            thread_local,
         })
     }
 
@@ -2055,6 +2070,41 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         } else {
             self.expect_no_alignment(specs)
         }
+    }
+
+    fn set_thread_local(
+        &mut self,
+        decl: AstId,
+        specs: &DeclSpecs,
+    ) -> Result<(), Error> {
+        let is_variable =
+            matches!(self.arena[decl].kind, AstKind::Variable { .. });
+        let is_static = match specs.storage_class {
+            Some(StorageClass::Static | StorageClass::Extern) => true,
+            None => !self.symtab.has_parent(self.state.scope),
+            _ => false,
+        };
+
+        if let Some(token) = specs.thread_local
+            && !(is_variable && is_static)
+        {
+            return Err(error_at(
+                token.loc,
+                Parsing(ParsingError::InvalidThreadLocal),
+            ));
+        }
+
+        if let AstKind::Variable {
+            name,
+            sym: Some(sym),
+            ..
+        } = self.arena[decl].kind
+        {
+            let is_thread_local = specs.thread_local.is_some();
+            self.symtab.set_thread_local(sym, is_thread_local, name)?;
+        }
+
+        Ok(())
     }
 
     fn align_symbol(&mut self, sym: Option<SymId>, alignment: u32) {

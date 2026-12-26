@@ -21,7 +21,7 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::ast::*;
@@ -166,6 +166,8 @@ pub struct Symbol {
     pub is_inline: bool,
     // What a variable was asked to be aligned to, or zero if it wasn't.
     pub alignment: u32,
+    // Whether each thread has its own.
+    pub is_thread_local: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -611,6 +613,7 @@ impl SymTab {
             definition,
             is_inline: false,
             alignment: 0,
+            is_thread_local: false,
         });
         self.add_sym_entry(name, sym_id);
 
@@ -665,6 +668,7 @@ impl SymTab {
             definition,
             is_inline: false,
             alignment: 0,
+            is_thread_local: false,
         });
         self.add_sym_entry(&unique_name, sym_id);
 
@@ -673,6 +677,34 @@ impl SymTab {
             .insert(name.to_string(), unique_name);
 
         Ok(sym_id)
+    }
+
+    pub fn set_thread_local(
+        &mut self,
+        id: SymId,
+        is_thread_local: bool,
+        token: Token,
+    ) -> Result<(), Error> {
+        self[id].is_thread_local = is_thread_local;
+
+        let name = &self[id].name;
+        let first = self.decl(name).unwrap_or(id);
+        if self[first].is_thread_local == is_thread_local {
+            Ok(())
+        } else {
+            Err(error_at(
+                token.loc,
+                Symbolic(SymbolError::ThreadLocalMismatch(name.clone())),
+            ))
+        }
+    }
+
+    pub fn thread_locals(&self) -> HashSet<String> {
+        self.arena
+            .iter()
+            .filter(|sym| sym.is_thread_local)
+            .map(|sym| sym.name.clone())
+            .collect()
     }
 
     // What the variables which asked for an alignment need. Any declaration of

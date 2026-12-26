@@ -140,6 +140,7 @@ pub enum ParsingError {
     UnsupportedAttribute(String),
     UnsupportedAlignment,
     MisplacedAlignment,
+    InvalidThreadLocal,
     AlignmentTooSmall,
     UnsupportedMemoryOrder,
     InvalidTypeQualifier,
@@ -233,6 +234,7 @@ pub enum SymbolError {
     InvalidStorageClassForFunction(String),
     MultipleDefinitions(String),
     RedeclarationWithNoLinkage(String),
+    ThreadLocalMismatch(String),
 }
 
 #[derive(Debug, Clone)]
@@ -542,6 +544,10 @@ impl ParsingError {
             ParsingError::UnsupportedAlignment => {
                 "unsupported alignment".to_string()
             }
+            ParsingError::InvalidThreadLocal => {
+                "only variables with static storage can be thread-local"
+                    .to_string()
+            }
             ParsingError::MisplacedAlignment => {
                 "only variables and members can have an alignment".to_string()
             }
@@ -793,6 +799,9 @@ impl SemanticError {
 impl SymbolError {
     pub fn message(&self) -> String {
         match self {
+            SymbolError::ThreadLocalMismatch(name) => {
+                format!("not every declaration of '{name}' is thread-local")
+            }
             SymbolError::InvalidStorageClassForFunction(name) => {
                 format!("invalid storage class for function '{}'", name)
             }

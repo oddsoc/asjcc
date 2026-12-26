@@ -26,6 +26,7 @@ use std::fmt::Write as FmtWrite;
 use std::io::Write;
 use std::path::Path;
 
+use crate::air::tac::Section;
 use crate::asm::syntax::pad_inst;
 use crate::mir::abi::Abi;
 use crate::mir::x86_64::sysv::abi::SysvAbi;
@@ -106,6 +107,10 @@ impl<'a> Display for AsmMir<'a> {
             Mir::Operand(Operand::Mem(reg, off), _) => {
                 write!(f, "{}({})", off, AsmMir { arena, id: *reg })
             }
+            Mir::Operand(Operand::ThreadPointer, _) => write!(f, "%fs:0"),
+            Mir::Operand(Operand::ThreadOffset(name), _) => {
+                write!(f, "{}@gottpoff(%rip)", name)
+            }
             Mir::Operand(Operand::Sym(name, 0), _) => {
                 write!(f, "{}(%rip)", name)
             }
@@ -137,7 +142,7 @@ impl<'a> Display for AsmMir<'a> {
             Mir::Object(Object::Data {
                 name,
                 global,
-                read_only,
+                section,
                 inits,
                 alignment,
                 total_size,
@@ -146,7 +151,8 @@ impl<'a> Display for AsmMir<'a> {
                     writeln!(f, "\t.globl {}", name)?;
                 }
 
-                if *read_only {
+                let is_thread_local = *section == Section::ThreadLocal;
+                if *section == Section::ReadOnly {
                     writeln!(f, "\t.section .rodata")?;
                     writeln!(f, "\t.balign {}", alignment)?;
                     writeln!(f, "{}:", name)?;
@@ -161,12 +167,20 @@ impl<'a> Display for AsmMir<'a> {
                         writeln!(f, "\t.zero {}", trailing_zeros)?;
                     }
                 } else if inits.iter().all(|init| is_init_zero(arena, *init)) {
-                    writeln!(f, "\t.bss")?;
+                    if is_thread_local {
+                        writeln!(f, "\t.section .tbss,\"awT\",@nobits")?;
+                    } else {
+                        writeln!(f, "\t.bss")?;
+                    }
                     writeln!(f, "\t.balign {}", alignment)?;
                     writeln!(f, "{}:", name)?;
                     writeln!(f, "\t.zero {}", total_size)?;
                 } else {
-                    writeln!(f, "\t.data")?;
+                    if is_thread_local {
+                        writeln!(f, "\t.section .tdata,\"awT\",@progbits")?;
+                    } else {
+                        writeln!(f, "\t.data")?;
+                    }
                     writeln!(f, "\t.balign {}", alignment)?;
                     writeln!(f, "{}:", name)?;
 

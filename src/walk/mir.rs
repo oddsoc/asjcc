@@ -112,7 +112,9 @@ impl Tree for MirStage {
                 Operand::Imm(_)
                 | Operand::Pseudo(_)
                 | Operand::Reg(_)
-                | Operand::Sym(..) => None,
+                | Operand::Sym(..)
+                | Operand::ThreadPointer
+                | Operand::ThreadOffset(_) => None,
                 Operand::Mem(base, _) => {
                     if index == 0 {
                         Some(*base)
@@ -208,7 +210,12 @@ pub trait MirVisitor {
             Mir::Operand(Operand::Mem(..), _) => self.visit_mem(stage, id),
             Mir::Operand(Operand::Idx { .. }, _) => self.visit_idx(stage, id),
             Mir::Operand(Operand::Reg(_), _) => self.visit_reg(stage, id),
-            Mir::Operand(Operand::Sym(..), _) => self.visit_sym(stage, id),
+            Mir::Operand(
+                Operand::Sym(..)
+                | Operand::ThreadPointer
+                | Operand::ThreadOffset(_),
+                _,
+            ) => self.visit_sym(stage, id),
             Mir::Object(Object::Function { .. }) => {
                 self.visit_function(stage, id)
             }

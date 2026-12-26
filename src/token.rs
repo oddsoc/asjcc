@@ -149,6 +149,7 @@ pub enum TokenTag {
     AlignOf,
     Generic,
     StaticAssert,
+    ThreadLocal,
     Builtin(BuiltinFn),
     // The name of the function which it's used in.
     FunctionName,
@@ -267,6 +268,7 @@ impl std::fmt::Display for TokenTag {
             TokenTag::AlignAs => write!(f, "_Alignas"),
             TokenTag::AlignOf => write!(f, "_Alignof"),
             TokenTag::Generic => write!(f, "_Generic"),
+            TokenTag::ThreadLocal => write!(f, "_Thread_local"),
             TokenTag::StaticAssert => write!(f, "_Static_assert"),
             TokenTag::Builtin(builtin) => write!(f, "{builtin}"),
             TokenTag::FunctionName => write!(f, "__func__"),

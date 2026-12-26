@@ -107,6 +107,7 @@ fn keyword_map(ident: &str, standard: Standard) -> Tag {
         "__attribute" | "__attribute__" => Attribute,
         "_Alignas" => AlignAs,
         "_Generic" => Generic,
+        "_Thread_local" | "__thread" => ThreadLocal,
         "_Static_assert" => StaticAssert,
         "_Alignof" | "__alignof" | "__alignof__" => AlignOf,
         "__builtin_va_start" | "__builtin_c23_va_start" => {
@@ -254,6 +255,7 @@ fn keyword_map_ucn(source: &str, standard: Standard) -> Tag {
         b"__attribute" | b"__attribute__" => Attribute,
         b"_Alignas" => AlignAs,
         b"_Generic" => Generic,
+        b"_Thread_local" | b"__thread" => ThreadLocal,
         b"_Static_assert" => StaticAssert,
         b"_Alignof" | b"__alignof" | b"__alignof__" => AlignOf,
         b"__builtin_va_start" | b"__builtin_c23_va_start" => {

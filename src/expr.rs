@@ -636,7 +636,10 @@ fn object_address(
             let is_static = symtab[sym].kind == SymKind::Function
                 || has_static_storage_duration(symtab, sym);
 
-            is_static.then_some(Address {
+            // Where one of these is depends on the thread.
+            let is_known = is_static && !symtab[sym].is_thread_local;
+
+            is_known.then_some(Address {
                 base: AddressBase::Name(id),
                 offset: 0,
             })

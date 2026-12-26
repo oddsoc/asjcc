@@ -81,12 +81,16 @@ run_tests() {
     $cc -o target/inline tests/inline.c tests/inline_other.c && target/inline \
         || echo "FAILED: tests/inline.c ($?)"
 
+    $cc -o target/thread_locals tests/thread_locals.c \
+        tests/thread_locals_other.c && target/thread_locals \
+        || echo "FAILED: tests/thread_locals.c ($?)"
+
     # Only the first errors are shown.
     [ "$($cc --parse tests/many_errors.c 2>&1 | grep -c ' error: ')" == 20 ] \
         || echo "FAILED: tests/many_errors.c"
 
     # Each of these has mistakes in it, and the errors for them in a text file.
-    for name in error_places error_recovery needs_c23 static_assert_errors alignment_errors; do
+    for name in error_places error_recovery needs_c23 static_assert_errors alignment_errors thread_local_errors; do
         $cc --validate tests/$name.c 2>&1 | sed 's/\x1b\[[0-9]*m//g' \
             | diff tests/$name.txt - \
             || echo "FAILED: tests/$name.c"
