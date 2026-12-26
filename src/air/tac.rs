@@ -2657,72 +2657,66 @@ impl TacGenerator {
             return;
         }
 
+        let Some(body) = body else {
+            return;
+        };
+
         let saved_label_map = std::mem::take(&mut self.label_map);
         let body_start = self.tac_code.len();
 
-        if body.is_some() {
-            let mut tac_params: Vec<TacId> = vec![];
+        let TypeKind::Function { return_ty, .. } = &node.ty.kind else {
+            unreachable!()
+        };
+        let mut tac_params: Vec<TacId> = vec![];
 
-            for &param in params {
-                if let AstKind::Parameter {
-                    name: _,
-                    sym: _,
-                    type_spec: _,
-                } = &arena[param].kind
-                {
-                    let symtab = self.scopes();
-                    let sym = resolve(symtab, arena, &param).unwrap();
-                    let ty = arena[param].ty.clone();
-                    let param = self.alloc(Tac::Operand(Operand::Pseudo(
-                        ty,
-                        Self::pseudo_name(symtab, sym),
-                    )));
-                    tac_params.push(param);
-                }
-            }
-
-            if let AstKind::Block { body: b } = &arena[body.unwrap()].kind {
-                for &stmt in b {
-                    self.stmt_or_decl(arena, stmt);
-                }
-            }
-
-            let TypeKind::Function { return_ty, .. } = &node.ty.kind else {
-                unreachable!()
-            };
-            let ret = if is_void_type(return_ty) || is_struct_type(return_ty) {
-                self.alloc(Tac::Op(Op::Return(void_type(), None)))
-            } else {
-                let zero = self.alloc(Tac::Operand(Operand::Integer {
-                    ty: int_type(true),
-                    value: 0,
-                }));
-                self.alloc(Tac::Op(Op::Return(int_type(true), Some(zero))))
-            };
-            self.emit(ret);
-
-            let body_tac: Vec<TacId> =
-                self.tac_code.drain(body_start..).collect();
-
-            self.label_map = saved_label_map;
-
-            let global = if let Some(s) = sym {
-                let symtab = self.scopes();
-                !matches!(symtab[s].storage_class, Some(StorageClass::Static),)
-            } else {
-                unreachable!()
-            };
-
-            let func = self.alloc(Tac::Object(Object::Function {
-                name: arena.token_str(name).to_string(),
-                global,
-                return_ty: return_ty.clone(),
-                params: tac_params,
-                tac: body_tac,
-            }));
-
-            self.emit(func);
+        for &param in params {
+            let symtab = self.scopes();
+            let sym = resolve(symtab, arena, &param).unwrap();
+            let ty = arena[param].ty.clone();
+            let param = self.alloc(Tac::Operand(Operand::Pseudo(
+                ty,
+                Self::pseudo_name(symtab, sym),
+            )));
+            tac_params.push(param);
         }
+
+        if let AstKind::Block { body: b } = &arena[*body].kind {
+            for &stmt in b {
+                self.stmt_or_decl(arena, stmt);
+            }
+        }
+
+        let ret = if is_void_type(return_ty) || is_struct_type(return_ty) {
+            self.alloc(Tac::Op(Op::Return(void_type(), None)))
+        } else {
+            let zero = self.alloc(Tac::Operand(Operand::Integer {
+                ty: int_type(true),
+                value: 0,
+            }));
+            self.alloc(Tac::Op(Op::Return(int_type(true), Some(zero))))
+        };
+        self.emit(ret);
+
+        let body_tac: Vec<TacId> = self.tac_code.drain(body_start..).collect();
+
+        self.label_map = saved_label_map;
+
+        let global = if let Some(s) = sym {
+            let symtab = self.scopes();
+            !matches!(symtab[s].storage_class, Some(StorageClass::Static),)
+        } else {
+            unreachable!()
+        };
+
+        let func = self.alloc(Tac::Object(Object::Function {
+            name: arena.token_str(name).to_string(),
+            global,
+            return_ty: return_ty.clone(),
+            params: tac_params,
+            tac: body_tac,
+        }));
+
+        self.emit(func);
     }
 
     fn block(&mut self, arena: &AstArena, body: &[AstId]) {
