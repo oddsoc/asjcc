@@ -60,7 +60,8 @@ run_tests() {
         fp_literals designators switches conditions addressing \
         predefined_macros own_headers packing own_bool block_functions \
         compound_literals static_asserts generic_selections long_longs \
-        alignments values old_style_functions hex_floats incomplete_types; do
+        alignments values old_style_functions hex_floats incomplete_types \
+        wide_strings; do
         check $name tests/$name.c
     done
 
@@ -97,10 +98,19 @@ run_tests() {
 
     # Each of these has mistakes in it, and the errors for them in a text file.
     for name in error_places error_recovery needs_c23 static_assert_errors \
-        alignment_errors thread_local_errors old_style_errors; do
+        alignment_errors thread_local_errors old_style_errors \
+        string_prefix_errors; do
         $cc --validate tests/$name.c 2>&1 | sed 's/\x1b\[[0-9]*m//g' \
             | diff tests/$name.txt - \
             || echo "FAILED: tests/$name.c"
+    done
+
+    # A string can only initialise an array of the same kind of character.
+    for decl in 'int a[] = "a"' 'char a[] = L"a"' 'unsigned a[] = L"a"' \
+        'int a[1] = L"ab"' 'char *a = L"a"'; do
+        echo "$decl;" > target/bad_string.c
+        $cc --validate target/bad_string.c >/dev/null 2>&1 \
+            && echo "FAILED: $decl was accepted"
     done
 
     # Compiling the same file again should give the same thing.

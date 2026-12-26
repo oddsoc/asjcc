@@ -27,7 +27,7 @@ use std::fmt;
 use crate::errors::{Error, ErrorClass, error, error_at};
 use crate::long_double::LongDouble;
 use crate::symtab::*;
-use crate::tokenising::Token;
+use crate::tokenising::{Encoding, Token};
 use crate::types::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,7 +127,8 @@ pub enum AstKind {
     ConstFloat(f32),
     ConstDouble(f64),
     ConstLongDouble(LongDouble),
-    ConstString(Vec<u8>),
+    // The bytes of the elements, without the zero at the end.
+    ConstString(Encoding, Vec<u8>),
     // An object without a name, which is made where it's used.
     CompoundLiteral {
         type_spec: AstId,

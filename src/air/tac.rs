@@ -32,7 +32,7 @@ use crate::expr::{
 };
 use crate::long_double::LongDouble;
 use crate::symtab::*;
-use crate::tokenising::Token;
+use crate::tokenising::{Encoding, Token};
 use crate::types::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -588,7 +588,7 @@ pub struct TacGenerator {
     label_idx: usize,
     tmp_idx: usize,
     label_map: HashMap<String, usize>,
-    str_consts: HashMap<Vec<u8>, usize>,
+    str_consts: HashMap<(Encoding, Vec<u8>), usize>,
     // The compound literals with static storage which have been used.
     literals: Vec<AstId>,
     pub arena: Vec<Tac>,
@@ -672,17 +672,18 @@ impl TacGenerator {
         }))
     }
 
-    fn const_string(&mut self, bytes: &[u8]) -> TacId {
-        let idx = if let Some(idx) = self.str_consts.get(bytes) {
+    fn const_string(&mut self, encoding: Encoding, bytes: &[u8]) -> TacId {
+        let key = (encoding, bytes.to_vec());
+        let idx = if let Some(idx) = self.str_consts.get(&key) {
             *idx
         } else {
             let idx = self.incr_label_idx();
-            self.str_consts.insert(bytes.to_vec(), idx);
+            self.str_consts.insert(key, idx);
             idx
         };
 
         self.alloc(Tac::Operand(Operand::Sym(
-            array_type(&char_type(), bytes.len() + 1),
+            string_type(encoding, bytes),
             format!(".LS{idx}"),
         )))
     }
@@ -2347,8 +2348,8 @@ impl TacGenerator {
             AstKind::ConstUnsignedChar(val) => {
                 result = self.integer(&ty, *val as u64);
             }
-            AstKind::ConstString(bytes) => {
-                result = self.const_string(bytes);
+            AstKind::ConstString(encoding, bytes) => {
+                result = self.const_string(*encoding, bytes);
             }
             AstKind::ConstInt(val) => {
                 result = self.integer(&ty, *val as u64);
@@ -2922,7 +2923,7 @@ impl TacGenerator {
         if let AstKind::Initialiser {
             value: Some(expr), ..
         } = &arena[init].kind
-            && let AstKind::ConstString(bytes) = &arena[*expr].kind
+            && let AstKind::ConstString(_, bytes) = &arena[*expr].kind
         {
             Some(bytes)
         } else {
@@ -3270,8 +3271,8 @@ impl TacGenerator {
 
         str_consts
             .into_iter()
-            .map(|(bytes, idx)| {
-                let ty = array_type(&char_type(), bytes.len() + 1);
+            .map(|((encoding, bytes), idx)| {
+                let ty = string_type(encoding, &bytes);
                 let init = self.static_value(&ty, Operand::Str(bytes));
                 let list =
                     self.alloc(Tac::Object(Object::StaticInitList(vec![init])));
@@ -3395,7 +3396,7 @@ impl TacGenerator {
                     },
                 }
             }
-            AstKind::ConstString(bytes) => Operand::Str(bytes.clone()),
+            AstKind::ConstString(_, bytes) => Operand::Str(bytes.clone()),
             kind => {
                 // Pointers don't have constants of their own.
                 let kind =

@@ -429,7 +429,7 @@ pub fn is_lvalue(arena: &AstArena, id: AstId) -> bool {
         | AstKind::Deref { .. }
         | AstKind::Subscript { .. }
         | AstKind::CompoundLiteral { .. }
-        | AstKind::ConstString(_) => true,
+        | AstKind::ConstString(..) => true,
         AstKind::Member { expr, .. } => is_lvalue(arena, *expr),
         _ => false,
     }
@@ -465,9 +465,9 @@ pub fn is_const_string_expr(arena: &AstArena, id: AstId) -> bool {
                 && is_const_string_expr(arena, *subexpr)
         }
         AstKind::AddrOf { expr: subexpr } => {
-            matches!(&arena[*subexpr].kind, AstKind::ConstString(_))
+            matches!(&arena[*subexpr].kind, AstKind::ConstString(..))
         }
-        AstKind::ConstString(_) => true,
+        AstKind::ConstString(..) => true,
         _ => false,
     }
 }
@@ -597,7 +597,7 @@ fn object_address(
                 base: AddressBase::Name(id),
                 offset: 0,
             }),
-        AstKind::ConstString(_) => Some(Address {
+        AstKind::ConstString(..) => Some(Address {
             base: AddressBase::String(id),
             offset: 0,
         }),

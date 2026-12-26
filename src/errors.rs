@@ -127,6 +127,7 @@ pub enum ParsingError {
     DuplicateDefaultAssociation,
     InvalidAssociation,
     ExpectedMessage,
+    MixedStringPrefixes,
     InvalidDesignator,
     DesignatorOutOfRange,
     InitialisingIncompleteType,
@@ -509,6 +510,10 @@ impl ParsingError {
             }
             ParsingError::ExpectedMessage => {
                 "expected a message in quotes".to_string()
+            }
+            ParsingError::MixedStringPrefixes => {
+                "strings with different prefixes can't be joined together"
+                    .to_string()
             }
             ParsingError::StaticAssertionFailed(message) => {
                 format!("static assertion failed: {message}")

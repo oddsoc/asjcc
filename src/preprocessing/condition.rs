@@ -27,7 +27,7 @@ use super::scanner::{Kind, Token};
 use super::{Failure, Layer, LayerKind, Preprocessor, Result, pad};
 use crate::errors::PreprocessingError::*;
 use crate::standard::Standard;
-use crate::tokenising::{TokenTag, Tokeniser};
+use crate::tokenising::{Encoding, TokenTag, Tokeniser};
 
 // These are always 64 bits.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -355,25 +355,27 @@ impl Evaluator<'_> {
     }
 
     fn character(&mut self) -> Result<Value> {
-        let text = self.text();
-        let literal = text.trim_start_matches(['L', 'u', 'U']);
-        let has_prefix = literal.len() != text.len();
-        let literal = literal.to_string();
-        if !literal.is_ascii() {
+        let text = self.text().to_string();
+        let (encoding, _) = Encoding::split(&text);
+        if encoding == Encoding::Plain && !text.is_ascii() {
             return Err(self.invalid_operand());
         }
 
         let TokenTag::ConstChar(value) =
-            self.preprocessor.constant(&self.token, &literal)?
+            self.preprocessor.constant(&self.token, &text)?
         else {
             return Err(self.invalid_operand());
         };
         self.advance()?;
-        // A plain char is signed, but there can be more than one of them.
-        Ok(Value::signed(match value {
-            0x80..=0xFF if !has_prefix => value as i8 as i64,
-            _ => value as i64,
-        }))
+        Ok(match (encoding, value) {
+            // A plain char is signed, but there can be more than one of them.
+            (Encoding::Plain, 0x80..=0xFF) => Value::signed(value as i8 as i64),
+            (Encoding::Utf16 | Encoding::Utf32, _) => Value {
+                bits: value as u32 as u64,
+                unsigned: true,
+            },
+            _ => Value::signed(value as i64),
+        })
     }
 }
 
@@ -455,6 +457,8 @@ mod tests {
             "0 ? 1/0 : 1 || 1/0",
             "-8 >> 1 == -4 && 1 << 63 < 0 && 8 << -2 == 2 && -1 >> 99 == -1",
             "'a' == 97 && '\\n' == 10 && '\\377' < 0 && L'\\377' > 0",
+            "L'\\400' == 256 && L'\\xffffffff' < 0 && U'\\xffffffff' > 0",
+            "L'é' == 0xe9 && u'\\u20ac' == 0x20ac && u'a' - 98 > 0",
             "(2, 1)",
             "~0 == -1 && !0 && +1 && - -1",
             "-7 / 2 == -3 && -7 % 2 == -1",

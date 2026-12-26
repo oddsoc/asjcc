@@ -176,6 +176,63 @@ pub enum TokenTag {
     End,
 }
 
+// What the prefix of a string or character says that it's made of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Encoding {
+    Plain,
+    Utf8,
+    Utf16,
+    Utf32,
+    Wide,
+}
+
+impl Encoding {
+    // Takes the prefix off a literal.
+    pub fn split(literal: &str) -> (Self, &str) {
+        let (encoding, len) = match literal.as_bytes() {
+            [b'u', b'8', ..] => (Self::Utf8, 2),
+            [b'u', ..] => (Self::Utf16, 1),
+            [b'U', ..] => (Self::Utf32, 1),
+            [b'L', ..] => (Self::Wide, 1),
+            _ => (Self::Plain, 0),
+        };
+        (encoding, &literal[len..])
+    }
+
+    // How many bytes each element of a string takes up.
+    pub fn size(self) -> usize {
+        match self {
+            Self::Plain | Self::Utf8 => 1,
+            Self::Utf16 => 2,
+            Self::Utf32 | Self::Wide => 4,
+        }
+    }
+
+    // The part of an escape sequence's value which fits in an element.
+    pub fn truncate(self, value: u32) -> u32 {
+        value & (u32::MAX >> (32 - 8 * self.size()))
+    }
+
+    pub fn push_value(self, bytes: &mut Vec<u8>, value: u32) {
+        bytes.extend_from_slice(&value.to_le_bytes()[..self.size()]);
+    }
+
+    pub fn push_char(self, bytes: &mut Vec<u8>, ch: char) {
+        match self {
+            Self::Plain | Self::Utf8 => {
+                let mut utf8 = [0; 4];
+                bytes.extend_from_slice(ch.encode_utf8(&mut utf8).as_bytes());
+            }
+            Self::Utf16 => {
+                for unit in ch.encode_utf16(&mut [0; 2]) {
+                    self.push_value(bytes, *unit as u32);
+                }
+            }
+            Self::Utf32 | Self::Wide => self.push_value(bytes, ch as u32),
+        }
+    }
+}
+
 impl std::fmt::Display for TokenTag {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

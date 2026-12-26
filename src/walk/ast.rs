@@ -59,7 +59,7 @@ impl AstArena<'_> {
             | AstKind::ConstFloat(_)
             | AstKind::ConstDouble(_)
             | AstKind::ConstLongDouble(_)
-            | AstKind::ConstString(_)
+            | AstKind::ConstString(..)
             | AstKind::Void
             | AstKind::Char
             | AstKind::Int
@@ -291,7 +291,7 @@ pub trait AstVisitor {
             AstKind::ConstLongDouble(_) => {
                 self.visit_const_long_double(stage, id)
             }
-            AstKind::ConstString(_) => self.visit_const_string(stage, id),
+            AstKind::ConstString(..) => self.visit_const_string(stage, id),
             AstKind::CompoundLiteral { .. } => {
                 self.visit_compound_literal(stage, id)
             }

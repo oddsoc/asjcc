@@ -36,7 +36,9 @@ use crate::long_double::LongDouble;
 use crate::preprocessing::packing::Packing;
 use crate::standard::Standard;
 use crate::symtab::*;
-use crate::tokenising::{BuiltinFn, Token, TokenTag as Tag, Tokeniser};
+use crate::tokenising::{
+    BuiltinFn, Encoding, Token, TokenTag as Tag, Tokeniser,
+};
 use crate::types::*;
 
 macro_rules! accept {
@@ -1246,7 +1248,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             return Err(self.error_at_next(ParsingError::ExpectedMessage));
         }
 
-        let bytes = self.string_bytes()?;
+        let literals = self.string_literals()?;
+        let bytes = self.string_bytes(&literals, Encoding::Plain)?;
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 
@@ -2495,24 +2498,31 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         existing: AstId,
         type_spec: AstId,
     ) -> Result<AstId, Error> {
-        let bytes = match &self.arena[existing].kind {
+        let (encoding, bytes) = match &self.arena[existing].kind {
             AstKind::CompoundInitialiser(_) => return Ok(existing),
             AstKind::Initialiser {
                 value: Some(value), ..
-            } if let AstKind::ConstString(bytes) = &self.arena[*value].kind => {
-                bytes.clone()
+            } if let AstKind::ConstString(encoding, bytes) =
+                &self.arena[*value].kind =>
+            {
+                (*encoding, bytes.clone())
             }
             // Only some of an expression's value can't be used.
             _ => return Ok(self.build_initialiser_for_aggregate(type_spec)),
         };
 
         // Each character of a string can be replaced.
-        let len = self.max_initialisers(type_spec)?.unwrap_or(bytes.len());
+        let size = encoding.size();
+        let len = self
+            .max_initialisers(type_spec)?
+            .unwrap_or(bytes.len() / size);
         let elem_type_spec = self.elem_type_spec(type_spec, 0);
         let mut initialisers = Vec::new();
-        for (index, byte) in bytes.into_iter().take(len).enumerate() {
-            let char = self
-                .alloc_typed(AstKind::ConstInt(byte as i32), int_type(true));
+        for (index, elem) in bytes.chunks(size).take(len).enumerate() {
+            let mut value = [0; 4];
+            value[..size].copy_from_slice(elem);
+            let value = AstKind::ConstInt(i32::from_le_bytes(value));
+            let char = self.alloc_typed(value, int_type(true));
             let value = self.alloc(AstKind::Initialiser {
                 type_spec: elem_type_spec,
                 value: Some(char),
@@ -2668,16 +2678,15 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         Ok(())
     }
 
-    fn is_char_array(&self, type_spec: AstId) -> bool {
-        if let AstKind::Array {
-            type_spec: elem_type_spec,
-            ..
-        } = &self.arena[type_spec].kind
-        {
-            matches!(&self.arena[*elem_type_spec].kind, AstKind::Char)
-        } else {
-            false
-        }
+    // The type of an array's elements, if some kind of string could initialise it.
+    fn string_elem_type(&self, type_spec: AstId) -> Option<TypeRef> {
+        let AstKind::Array { type_spec, .. } = &self.arena[type_spec].kind
+        else {
+            return None;
+        };
+        let elem = &self.arena[*type_spec];
+        matches!(elem.kind, AstKind::Char | AstKind::Int)
+            .then(|| elem.ty.clone())
     }
 
     fn accept_string_initialiser(
@@ -2687,11 +2696,12 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         let is_braced =
             peek!(self, Tag::LeftBrace) && peek2!(self, Tag::ConstString, _);
 
-        if !self.is_char_array(type_spec)
-            || !(is_braced || peek!(self, Tag::ConstString, _))
-        {
+        if !(is_braced || peek!(self, Tag::ConstString, _)) {
             return Ok(None);
         }
+        let Some(elem_type) = self.string_elem_type(type_spec) else {
+            return Ok(None);
+        };
 
         let start = self.snapshot();
 
@@ -2700,6 +2710,9 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         }
 
         let string = self.const_string()?;
+        let is_match = matches!(&self.arena[string].kind,
+            AstKind::ConstString(encoding, _)
+                if is_string_element(*encoding, &elem_type));
 
         let is_whole = if is_braced {
             accept!(self, Tag::Comma);
@@ -2710,7 +2723,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 || peek!(self, Tag::Semicolon)
         };
 
-        if is_whole {
+        if is_match && is_whole {
             Ok(Some(string))
         } else {
             self.restore_state(&start);
@@ -2728,8 +2741,9 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             return Ok(false);
         };
 
-        if let AstKind::ConstString(bytes) = &self.arena[string].kind {
-            self.set_length(type_spec, bytes.len() + 1);
+        if let AstKind::ConstString(encoding, bytes) = &self.arena[string].kind
+        {
+            self.set_length(type_spec, bytes.len() / encoding.size() + 1);
         }
 
         self.arena[initialiser].kind = AstKind::Initialiser {
@@ -4162,6 +4176,13 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         };
 
         self.advance()?;
+        let token = self.state.tokens[0].unwrap();
+        if let Tag::ConstChar(value) = token.tag
+            && Encoding::split(token.as_str(self.buf)).0 == Encoding::Utf16
+        {
+            let ty = encoded_char_type(Encoding::Utf16);
+            return Ok(Some(self.const_small(value, ty)));
+        }
         Ok(Some(self.alloc_typed(kind, ty)))
     }
 
@@ -4201,24 +4222,33 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                     LongDouble::parse(text.trim_end_matches(['l', 'L']));
                 (AstKind::ConstLongDouble(value), long_double_type())
             }
-            // A character constant is an int, but the value of one that fits in
-            // a byte is that of a (signed) char converted to an int.
+            // A plain character constant is an int, but the value of one that
+            // fits in a byte is that of a (signed) char converted to an int.
             Tag::ConstChar(value) => {
-                let value = if (0..=0xFF).contains(&value) {
-                    value as i8 as i32
-                } else {
-                    value
-                };
-                (AstKind::ConstInt(value), int_type(true))
+                match Encoding::split(token.as_str(self.buf)).0 {
+                    Encoding::Plain if (0..=0xFF).contains(&value) => {
+                        (AstKind::ConstInt(value as i8 as i32), int_type(true))
+                    }
+                    Encoding::Utf32 => (
+                        AstKind::ConstUnsignedInt(value as u32),
+                        int_type(false),
+                    ),
+                    _ => (AstKind::ConstInt(value), int_type(true)),
+                }
             }
             _ => return None,
         })
     }
 
-    // There aren't any constants with this type, so it's converted from an int.
     fn const_bool(&mut self, value: bool) -> AstId {
-        let type_spec = self.alloc_typed(AstKind::Int, bool_type());
-        let expr = self.alloc(AstKind::ConstInt(value as i32));
+        self.const_small(value as i32, bool_type())
+    }
+
+    // There aren't any constants with types like these, so it's converted from an
+    // int.
+    fn const_small(&mut self, value: i32, ty: TypeRef) -> AstId {
+        let type_spec = self.alloc_typed(AstKind::Int, ty);
+        let expr = self.alloc(AstKind::ConstInt(value));
         self.alloc(AstKind::Cast {
             type_spec: Some(type_spec),
             expr,
@@ -4227,26 +4257,59 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
     fn const_string(&mut self) -> Result<AstId, Error> {
-        let bytes = self.string_bytes()?;
-        Ok(self.string(bytes))
+        let literals = self.string_literals()?;
+        let mut encoding = Encoding::Plain;
+
+        // Those without a prefix are joined on to any which have one.
+        for token in &literals {
+            let (prefix, _) = Encoding::split(token.as_str(self.buf));
+            if encoding == Encoding::Plain {
+                encoding = prefix;
+            } else if prefix != Encoding::Plain && prefix != encoding {
+                return Err(error_at(
+                    token.loc,
+                    Parsing(ParsingError::MixedStringPrefixes),
+                ));
+            }
+        }
+
+        // These were made of plain chars before C23.
+        if encoding == Encoding::Utf8 && self.standard < Standard::C23 {
+            encoding = Encoding::Plain;
+        }
+
+        let bytes = self.string_bytes(&literals, encoding)?;
+        Ok(self.string(encoding, bytes))
     }
 
-    fn string_bytes(&mut self) -> Result<Vec<u8>, Error> {
+    fn string_literals(&mut self) -> Result<Vec<Token>, Error> {
+        let mut literals = Vec::new();
+        while accept!(self, Tag::ConstString, _) {
+            literals.push(self.state.tokens[0].unwrap());
+        }
+        Ok(literals)
+    }
+
+    // Adjacent string literals are concatenated. Each one is decoded on its own so
+    // that an escape sequence can't run on into the next literal.
+    fn string_bytes(
+        &self,
+        literals: &[Token],
+        encoding: Encoding,
+    ) -> Result<Vec<u8>, Error> {
         let mut bytes: Vec<u8> = Vec::new();
 
-        // Adjacent string literals are concatenated. Each one is decoded on its
-        // own so that an escape sequence can't run on into the next literal.
-        while accept!(self, Tag::ConstString, _) {
-            let token = self.state.tokens[0].unwrap();
-            let literal = token.as_str(self.buf);
+        for token in literals {
+            let (_, literal) = Encoding::split(token.as_str(self.buf));
+            let contents = &literal[1..literal.len() - 1];
+            let is_escaped = matches!(token.tag, Tag::ConstString(true));
 
-            if yank!(self, Tag::ConstString) {
+            if is_escaped || encoding.size() > 1 {
                 bytes.extend(
-                    Tokeniser::string_literal_bytes(literal)
+                    Tokeniser::string_bytes(contents, encoding)
                         .map_err(|e| error_at(token.loc, e.class))?,
                 );
             } else {
-                let contents = &literal[1..literal.len() - 1];
                 bytes.extend_from_slice(contents.as_bytes());
             }
         }
@@ -4265,12 +4328,13 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             ));
         };
 
-        Ok(self.string(function.as_str(self.buf).as_bytes().to_vec()))
+        let name = function.as_str(self.buf).as_bytes().to_vec();
+        Ok(self.string(Encoding::Plain, name))
     }
 
-    fn string(&mut self, bytes: Vec<u8>) -> AstId {
-        let ty = array_type(&char_type(), bytes.len() + 1);
-        self.alloc_typed(AstKind::ConstString(bytes), ty)
+    fn string(&mut self, encoding: Encoding, bytes: Vec<u8>) -> AstId {
+        let ty = string_type(encoding, &bytes);
+        self.alloc_typed(AstKind::ConstString(encoding, bytes), ty)
     }
 
     fn eof(&self) -> bool {

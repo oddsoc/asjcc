@@ -31,6 +31,7 @@ use crate::ast::*;
 use crate::errors::{Error, ErrorClass::TypeChecking, TypeCheckingError};
 use crate::expr::{is_lvalue, is_null_pointer_const_expr};
 use crate::symtab::*;
+use crate::tokenising::Encoding;
 use crate::walk::ast::AstVisitor;
 
 pub type TypeRef = Rc<Type>;
@@ -353,6 +354,30 @@ fn base_char_type(kind: TypeKind, is_signed: bool) -> TypeRef {
 
 pub fn char_type() -> TypeRef {
     base_char_type(TypeKind::Char, true)
+}
+
+// The type of a string's elements.
+pub fn encoded_char_type(encoding: Encoding) -> TypeRef {
+    match encoding {
+        Encoding::Plain => char_type(),
+        Encoding::Utf8 => unsigned_char_type(),
+        Encoding::Utf16 => short_type(false),
+        Encoding::Utf32 => int_type(false),
+        Encoding::Wide => int_type(true),
+    }
+}
+
+pub fn string_type(encoding: Encoding, bytes: &[u8]) -> TypeRef {
+    let len = bytes.len() / encoding.size() + 1;
+    array_type(&encoded_char_type(encoding), len)
+}
+
+// Whether a string can initialise an array which has elements of a type.
+pub fn is_string_element(encoding: Encoding, ty: &TypeRef) -> bool {
+    match encoding {
+        Encoding::Plain | Encoding::Utf8 => is_char_type(ty),
+        _ => is_unqualified_match(ty, &encoded_char_type(encoding)),
+    }
 }
 
 pub fn signed_char_type() -> TypeRef {
@@ -902,10 +927,10 @@ fn set_string_type(
     ty: &TypeRef,
 ) -> Result<(), Error> {
     let error = match (&arena[expr].kind, &ty.kind) {
-        (AstKind::ConstString(bytes), TypeKind::Array(len))
-            if is_char_type(&as_base_type(ty)) =>
+        (AstKind::ConstString(encoding, bytes), TypeKind::Array(len))
+            if is_string_element(*encoding, &as_base_type(ty)) =>
         {
-            if bytes.len() <= *len {
+            if bytes.len() / encoding.size() <= *len {
                 arena[expr].ty = ty.clone();
                 return Ok(());
             }
@@ -2519,8 +2544,8 @@ impl TypeAnnotator {
                 node_ty = unsigned_char_type();
             }
 
-            AstKind::ConstString(bytes) => {
-                node_ty = array_type(&char_type(), bytes.len() + 1);
+            AstKind::ConstString(encoding, bytes) => {
+                node_ty = string_type(*encoding, bytes);
             }
 
             AstKind::ConstInt(_) => {

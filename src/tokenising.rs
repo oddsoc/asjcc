@@ -45,7 +45,7 @@ pub struct TokeniserIter<'a, 'buf> {
     tokeniser: &'a mut Tokeniser<'buf>,
 }
 
-pub use crate::token::{BuiltinFn, Token, TokenTag};
+pub use crate::token::{BuiltinFn, Encoding, Token, TokenTag};
 
 type Tag = TokenTag;
 
@@ -134,8 +134,12 @@ fn hex_digit(b: u8) -> u32 {
     }
 }
 
-fn combine_char(value: u32, ch: u32, count: u32) -> u32 {
-    if count == 0 {
+// What a character constant is worth with another character on the end. Only
+// plain ones are put together, as gcc does. The others keep the last element.
+fn combine_char(encoding: Encoding, value: u32, ch: u32, count: u32) -> u32 {
+    if encoding == Encoding::Utf16 && ch > 0xFFFF {
+        0xDC00 | (ch & 0x3FF)
+    } else if count == 0 || encoding != Encoding::Plain {
         ch
     } else {
         (value << 8) | (ch & 0xFF)
@@ -634,7 +638,7 @@ impl<'buf> Tokeniser<'buf> {
 
     #[cold]
     #[inline(never)]
-    fn esc_seq_value(&mut self) -> Result<u32, Error> {
+    fn esc_seq_value(&mut self, encoding: Encoding) -> Result<u32, Error> {
         let mut ch = self.peek();
 
         match ch {
@@ -691,48 +695,16 @@ impl<'buf> Tokeniser<'buf> {
                     )));
                 }
 
-                let mut value = hex_digit(ch as u8);
-                ch = self.take_and_peek();
-
+                let mut value: u32 = 0;
                 while ch.is_ascii_hexdigit() {
-                    value = value * 16 + hex_digit(ch as u8);
+                    value = (value << 4) | hex_digit(ch as u8);
                     ch = self.take_and_peek();
                 }
 
-                Ok(value & 0xFF)
+                Ok(encoding.truncate(value))
             }
-            'u' => {
-                self.take_byte();
-                let mut cp: u32 = 0;
-                for _ in 0..4 {
-                    ch = self.peek();
-
-                    if !ch.is_ascii_hexdigit() {
-                        return Err(error(Tokenising(
-                            TokenisingError::NotValidUnicodeEscapeSequence,
-                        )));
-                    }
-                    cp = cp * 16 + hex_digit(ch as u8);
-                    self.take_byte();
-                }
-                Ok(cp)
-            }
-            'U' => {
-                self.take_byte();
-                let mut cp: u32 = 0;
-                for _ in 0..8 {
-                    ch = self.peek();
-
-                    if !ch.is_ascii_hexdigit() {
-                        return Err(error(Tokenising(
-                            TokenisingError::NotValidUnicodeEscapeSequence,
-                        )));
-                    }
-                    cp = cp * 16 + hex_digit(ch as u8);
-                    self.take_byte();
-                }
-                Ok(cp)
-            }
+            'u' => self.universal_char(4),
+            'U' => self.universal_char(8),
             _ if ('0'..='7').contains(&ch) => {
                 let mut value = (ch as u32) - ('0' as u32);
                 self.take_byte();
@@ -749,12 +721,32 @@ impl<'buf> Tokeniser<'buf> {
                     }
                 }
 
-                Ok(value)
+                Ok(encoding.truncate(value))
             }
             _ => Err(error(Tokenising(
                 TokenisingError::NotValidOctalEscapeSequence,
             ))),
         }
+    }
+
+    // Reads one such as \u00e9, from the u.
+    fn universal_char(&mut self, nr_digits: usize) -> Result<u32, Error> {
+        let invalid = || {
+            error(Tokenising(TokenisingError::NotValidUnicodeEscapeSequence))
+        };
+        let mut value: u32 = 0;
+
+        self.take_byte();
+        for _ in 0..nr_digits {
+            let ch = self.peek();
+            if !ch.is_ascii_hexdigit() {
+                return Err(invalid());
+            }
+            value = (value << 4) | hex_digit(ch as u8);
+            self.take_byte();
+        }
+
+        char::from_u32(value).map(u32::from).ok_or_else(invalid)
     }
 
     #[cold]
@@ -868,38 +860,36 @@ impl<'buf> Tokeniser<'buf> {
         }
     }
 
-    pub fn string_literal_bytes(literal: &str) -> Result<Vec<u8>, Error> {
-        let contents = &literal[1..literal.len() - 1];
-        let mut bytes = Vec::with_capacity(contents.len());
+    // Decodes what's between the quotes of a string.
+    pub fn string_bytes(
+        contents: &str,
+        encoding: Encoding,
+    ) -> Result<Vec<u8>, Error> {
+        let mut bytes = Vec::with_capacity(contents.len() * encoding.size());
         let mut tokeniser = Tokeniser::new(contents);
 
         while tokeniser.tok.loc.end < contents.len() {
-            let b = tokeniser.peek_byte();
-            tokeniser.take_byte();
+            let ch = tokeniser.peek();
+            tokeniser.take();
 
-            if b != b'\\' {
-                bytes.push(b);
+            if ch != '\\' {
+                encoding.push_char(&mut bytes, ch);
                 continue;
             }
 
             let is_ucn = matches!(tokeniser.peek_byte(), b'u' | b'U');
-            let value = tokeniser.esc_seq_value()?;
+            let value = tokeniser.esc_seq_value(encoding)?;
 
-            if is_ucn {
-                let ch = char::from_u32(value).ok_or(error(Tokenising(
-                    TokenisingError::NotValidUnicodeEscapeSequence,
-                )))?;
-                let mut utf8 = [0u8; 4];
-                bytes.extend_from_slice(ch.encode_utf8(&mut utf8).as_bytes());
-            } else {
-                bytes.push(value as u8);
+            match char::from_u32(value) {
+                Some(ch) if is_ucn => encoding.push_char(&mut bytes, ch),
+                _ => encoding.push_value(&mut bytes, value),
             }
         }
 
         Ok(bytes)
     }
 
-    fn const_char(&mut self) -> Result<(), Error> {
+    fn const_char(&mut self, encoding: Encoding) -> Result<(), Error> {
         self.take_byte();
 
         let mut value: u32 = 0;
@@ -923,18 +913,18 @@ impl<'buf> Tokeniser<'buf> {
                 }
                 b'\\' => {
                     self.take_byte();
-                    let ch = self.esc_seq_value()?;
-                    value = combine_char(value, ch, count);
+                    let ch = self.esc_seq_value(encoding)?;
+                    value = combine_char(encoding, value, ch, count);
                     count += 1;
                 }
                 0x80..=0xFF => {
                     let ch = self.peek();
-                    value = combine_char(value, ch as u32, count);
+                    value = combine_char(encoding, value, ch as u32, count);
                     self.take();
                     count += 1;
                 }
                 b => {
-                    value = combine_char(value, b as u32, count);
+                    value = combine_char(encoding, value, b as u32, count);
                     self.take_byte();
                     count += 1;
                 }
@@ -942,10 +932,6 @@ impl<'buf> Tokeniser<'buf> {
         }
 
         if count == 0 {
-            return Err(error(Tokenising(TokenisingError::InvalidCharLiteral)));
-        }
-
-        if count == 1 && char::from_u32(value).is_none() {
             return Err(error(Tokenising(TokenisingError::InvalidCharLiteral)));
         }
 
@@ -1055,6 +1041,30 @@ impl<'buf> Tokeniser<'buf> {
         self.tok.tag = keyword_map_ucn(self.text(), self.standard);
 
         Ok(())
+    }
+
+    // Strings and characters can have a prefix, which looks like an identifier.
+    #[inline]
+    fn identifier_or_literal(&mut self) -> Result<(), Error> {
+        let start = self.tok.loc.start;
+        let (encoding, _) = Encoding::split(&self.buf[start..]);
+
+        match self.buf.as_bytes()[start..] {
+            [_, b'"', ..] => {
+                self.take_byte();
+                self.const_string()
+            }
+            [b'u', b'8', b'"', ..] => {
+                self.take_byte();
+                self.take_byte();
+                self.const_string()
+            }
+            [_, b'\'', ..] => {
+                self.take_byte();
+                self.const_char(encoding)
+            }
+            _ => self.identifier(),
+        }
     }
 
     #[inline]
@@ -1552,13 +1562,16 @@ impl<'buf> Tokeniser<'buf> {
                         self.const_string()?;
                     }
                     b'\'' => {
-                        self.const_char()?;
+                        self.const_char(Encoding::Plain)?;
                     }
                     b'0'..=b'9' => {
                         self.const_number()?;
                     }
                     b'\0' => {
                         self.tok.tag = Tag::End;
+                    }
+                    b'L' | b'u' | b'U' => {
+                        self.identifier_or_literal()?;
                     }
                     _ => {
                         self.identifier()?;

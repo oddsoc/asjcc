@@ -1,0 +1,9 @@
+tests/string_prefix_errors.c:2:19: error: strings with different prefixes can't be joined together
+ 1 │  /* Checks the errors for prefixes. There's one on each marked line. */
+ 2 │  int *a = L"mixed" u"prefixes"; /* here */
+   │                    ~~~~~~~~~~^
+tests/string_prefix_errors.c:3:9: error: not a valid unicode escape sequence
+ 1 │  /* Checks the errors for prefixes. There's one on each marked line. */
+ 2 │  int *a = L"mixed" u"prefixes"; /* here */
+ 3 │  int b = L'\ud800'; /* here */
+   │          ~~~~~~~~~^
