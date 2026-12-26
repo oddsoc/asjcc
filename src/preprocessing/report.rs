@@ -185,11 +185,12 @@ impl Preprocessor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::standard::Standard;
     use std::path::Path;
 
     // Reports an error at some text in the output, or the preprocessor's error.
     fn report(files: &[(&str, &str)], wanted: &str) -> String {
-        let mut preprocessor = Preprocessor::new();
+        let mut preprocessor = Preprocessor::new(Standard::default());
         for (path, text) in files {
             preprocessor.sources.add(Path::new(path), (*text).into());
         }

@@ -29,6 +29,7 @@ use std::str;
 use crate::errors::{
     Error, ErrorClass::Tokenising, TokenisingError, error, error_at,
 };
+use crate::standard::Standard;
 use unicode_ident::{is_xid_continue, is_xid_start};
 
 #[derive(Debug, PartialEq, Clone)]
@@ -36,6 +37,7 @@ pub struct Tokeniser<'buf> {
     buf: &'buf str,
     tok: Token,
     saw: char,
+    standard: Standard,
 }
 
 pub struct TokeniserIter<'a, 'buf> {
@@ -56,8 +58,9 @@ enum ConstTag {
 }
 
 #[inline(always)]
-fn keyword_map(ident: &str) -> Tag {
+fn keyword_map(ident: &str, standard: Standard) -> Tag {
     use TokenTag::*;
+    let is_c23 = standard >= Standard::C23;
     match ident {
         "auto" => Auto,
         "break" => Break,
@@ -93,9 +96,10 @@ fn keyword_map(ident: &str) -> Tag {
         "void" => Void,
         "volatile" | "__volatile" | "__volatile__" => Volatile,
         "while" => While,
-        "bool" | "_Bool" => _Bool,
-        "false" => False,
-        "true" => True,
+        "_Bool" => _Bool,
+        "bool" if is_c23 => _Bool,
+        "false" if is_c23 => False,
+        "true" if is_c23 => True,
         "_Complex" => _Complex,
         "_Imaginary" => _Imaginary,
         "__builtin_va_list" => VaList,
@@ -135,8 +139,9 @@ fn combine_char(value: u32, ch: u32, count: u32) -> u32 {
 
 #[cold]
 #[inline(never)]
-fn keyword_map_ucn(source: &str) -> Tag {
+fn keyword_map_ucn(source: &str, standard: Standard) -> Tag {
     use TokenTag::*;
+    let is_c23 = standard >= Standard::C23;
     let mut buf = [0u8; 22];
     let mut len = 0;
     let mut chars = source.bytes();
@@ -235,9 +240,10 @@ fn keyword_map_ucn(source: &str) -> Tag {
         b"void" => Void,
         b"volatile" | b"__volatile" | b"__volatile__" => Volatile,
         b"while" => While,
-        b"bool" | b"_Bool" => _Bool,
-        b"false" => False,
-        b"true" => True,
+        b"_Bool" => _Bool,
+        b"bool" if is_c23 => _Bool,
+        b"false" if is_c23 => False,
+        b"true" if is_c23 => True,
         b"_Complex" => _Complex,
         b"_Imaginary" => _Imaginary,
         b"__builtin_va_list" => VaList,
@@ -281,7 +287,12 @@ impl<'buf> Tokeniser<'buf> {
             buf,
             tok: Token::default(),
             saw: '\0',
+            standard: Standard::default(),
         }
+    }
+
+    pub fn with_standard(self, standard: Standard) -> Self {
+        Self { standard, ..self }
     }
 
     #[inline(always)]
@@ -988,7 +999,7 @@ impl<'buf> Tokeniser<'buf> {
             }
         }
 
-        self.tok.tag = keyword_map_ucn(self.text());
+        self.tok.tag = keyword_map_ucn(self.text(), self.standard);
 
         Ok(())
     }
@@ -1026,7 +1037,7 @@ impl<'buf> Tokeniser<'buf> {
             | b'v'
             | b'w'
             | b'_' => {
-                self.tok.tag = keyword_map(self.text());
+                self.tok.tag = keyword_map(self.text(), self.standard);
                 Ok(())
             }
             _ => {

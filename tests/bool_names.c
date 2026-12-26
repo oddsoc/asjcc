@@ -1,8 +1,8 @@
 /* Checks bool, true and false without <stdbool.h>. Returns the number of the
  * failed check. */
 
-#if !true || false || defined true || defined bool
-#error these aren't macros
+#if !true || false || defined true || defined bool || __STDC_VERSION__ < 202311L
+#error this isn't C23
 #endif
 
 bool yes = true, no = false;

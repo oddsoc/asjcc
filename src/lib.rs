@@ -36,6 +36,7 @@ pub mod mir;
 pub mod parsing;
 pub mod preprocessing;
 pub mod semantics;
+pub mod standard;
 pub mod symtab;
 pub mod token;
 pub mod tokenising;

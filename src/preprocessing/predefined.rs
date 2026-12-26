@@ -34,7 +34,6 @@ const PREDEFINED: &str = r#"
 #define __TINYC__ 1
 
 #define __STDC__ 1
-#define __STDC_VERSION__ 201710L
 #define __STDC_HOSTED__ 1
 #define __STDC_UTF_16__ 1
 #define __STDC_UTF_32__ 1
@@ -159,7 +158,9 @@ const MONTHS: [&str; 12] = [
 impl Preprocessor {
     pub fn add_predefined(&mut self) -> Result<()> {
         let path = Path::new("<built-in>");
-        let file = self.sources.add(path, PREDEFINED.into());
+        let version = self.standard.version();
+        let text = format!("{PREDEFINED}#define __STDC_VERSION__ {version}\n");
+        let file = self.sources.add(path, text.into());
         file.is_system.set(true);
         self.process(Scanner::new(file, None))
     }

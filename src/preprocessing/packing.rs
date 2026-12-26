@@ -140,11 +140,12 @@ impl Preprocessor {
 #[cfg(test)]
 mod tests {
     use super::super::{Preprocessor, preprocess_text};
+    use crate::standard::Standard;
     use std::path::Path;
 
     // Checks the limits at each x in the output.
     fn check(text: &str, expected: &[u8]) {
-        let mut preprocessor = Preprocessor::new();
+        let mut preprocessor = Preprocessor::new(Standard::default());
         preprocessor.sources.add(Path::new("a.c"), text.into());
         let output = preprocessor.run(Path::new("a.c")).unwrap().unwrap();
         let limits: Vec<u8> = output

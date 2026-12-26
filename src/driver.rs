@@ -30,6 +30,7 @@ use std::process::Command;
 use crate::errors::Error;
 use crate::expr::Folder;
 use crate::preprocessing::{Preprocessor, decode};
+use crate::standard::Standard;
 use crate::tokenising::*;
 use crate::walk::Pass;
 use crate::{
@@ -53,6 +54,7 @@ pub struct Config {
     pub link_to: Vec<String>,
     pub preprocessor_args: Vec<String>,
     pub optimise: Optimisations,
+    pub standard: Standard,
 }
 
 fn usage(program: &str) {
@@ -66,6 +68,7 @@ fn usage(program: &str) {
     eprintln!("  --codegen          Generate code and print debug output");
     eprintln!("  -S                 Produce assembly output (.s) files");
     eprintln!("  -c                 Compile only; do not link");
+    eprintln!("  -std=<standard>    Compile c17, the default, or c23");
     eprintln!("  --optimize         Enable all of the optimisations below");
     eprintln!("  --fold-constants   Evaluate constant expressions");
     eprintln!("  --eliminate-unreachable-code");
@@ -152,6 +155,14 @@ pub fn parse_args(args: &[String]) -> (Vec<Translation>, Config) {
                 config.preprocessor_args.push(option.to_string());
                 config.preprocessor_args.push(value.to_string());
             }
+            _ if arg.starts_with("-std=") => {
+                let name = &arg["-std=".len()..];
+                config.standard =
+                    Standard::from_name(name).unwrap_or_else(|| {
+                        eprintln!("unknown standard: {}", name);
+                        std::process::exit(1);
+                    });
+            }
             _ if arg.starts_with('-') => {
                 eprintln!("unknown option: {}", arg);
                 std::process::exit(1);
@@ -226,7 +237,7 @@ struct Source {
 
 impl Source {
     fn load(c_file: &Path, config: &Config) -> Self {
-        let mut preprocessor = Preprocessor::new();
+        let mut preprocessor = Preprocessor::new(config.standard);
         let result = preprocessor
             .add_predefined()
             .and_then(|()| preprocessor.add_options(&config.preprocessor_args))
@@ -261,11 +272,15 @@ impl Source {
     }
 }
 
-fn parse_source(source: &Source) -> AstStage<'_> {
+fn parse_source(source: &Source, standard: Standard) -> AstStage<'_> {
     let mut symtab = SymTab::new();
-    let mut parser =
-        Parser::new(&source.text, source.preprocessor.packing(), &mut symtab)
-            .unwrap_or_else(|e| source.fail(&[e]));
+    let mut parser = Parser::new(
+        &source.text,
+        standard,
+        source.preprocessor.packing(),
+        &mut symtab,
+    )
+    .unwrap_or_else(|e| source.fail(&[e]));
     let (arena, root) =
         parser.parse().unwrap_or_else(|errors| source.fail(&errors));
 
@@ -309,7 +324,8 @@ fn preprocess_only(translations: &[Translation], config: &Config) {
 fn tokenise(translations: &[Translation], config: &Config) {
     for translation in translations {
         let source = Source::load_for_tokeniser(&translation.c_file, config);
-        let mut tokeniser = Tokeniser::new(&source.text);
+        let mut tokeniser =
+            Tokeniser::new(&source.text).with_standard(config.standard);
         let mut nr_tokens: usize = 0;
         for tok in &mut tokeniser {
             if let Err(e) = tok {
@@ -324,7 +340,7 @@ fn tokenise(translations: &[Translation], config: &Config) {
 fn parse(translations: &[Translation], config: &Config) {
     for translation in translations {
         let source = Source::load_for_tokeniser(&translation.c_file, config);
-        let mut stage = parse_source(&source);
+        let mut stage = parse_source(&source, config.standard);
         if config.validate {
             verify(&mut stage, &source);
         }
@@ -339,7 +355,7 @@ fn codegen(translations: &[Translation], config: &Config) {
 
     for translation in translations {
         let source = Source::load_for_tokeniser(&translation.c_file, config);
-        let mut stage = parse_source(&source);
+        let mut stage = parse_source(&source, config.standard);
         verify(&mut stage, &source);
 
         let mut irgen = TacGenerator::new();

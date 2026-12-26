@@ -42,6 +42,7 @@ use std::string::FromUtf8Error;
 use std::time::SystemTime;
 
 use crate::errors::{Error, ErrorClass, PreprocessingError};
+use crate::standard::Standard;
 use directives::Condition;
 use include::Directories;
 use macros::{BUILTINS, Macro, MacroKind};
@@ -88,6 +89,7 @@ enum LayerKind {
 
 #[derive(Debug, Default)]
 pub struct Preprocessor {
+    standard: Standard,
     sources: Sources,
     macros: HashMap<Box<str>, Rc<Macro>>,
     main_path: PathBuf,
@@ -106,8 +108,9 @@ pub struct Preprocessor {
 }
 
 impl Preprocessor {
-    pub fn new() -> Self {
+    pub fn new(standard: Standard) -> Self {
         let mut preprocessor = Self {
+            standard,
             directories: Directories::new(),
             ..Self::default()
         };
@@ -495,7 +498,7 @@ fn preprocess_text(text: &str) -> std::result::Result<Vec<String>, String> {
 fn preprocess_files(
     files: &[(&str, &str)],
 ) -> std::result::Result<Vec<String>, String> {
-    let mut preprocessor = Preprocessor::new();
+    let mut preprocessor = Preprocessor::new(Standard::default());
     for (path, text) in files {
         preprocessor.sources.add(Path::new(path), (*text).into());
     }

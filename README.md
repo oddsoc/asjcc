@@ -118,6 +118,7 @@ asjcc -lm -o math_app main.c
 | `--parse` | Stop after parsing — run the tokeniser and parser, then exit. |
 | `--validate` | Run the parser and full semantic analysis (type checking, etc.) without generating code. |
 | `--codegen` | Run the full pipeline and print intermediate representations (three-address-code, MIR) to stdout. |
+| `-std=<standard>` | The version of C to compile: `c17`, the default, or `c23`, which isn't complete. `gnu17` and `gnu23` mean the same. |
 | `--optimize` | Enable all of the optimisations below. None are enabled by default. |
 | `--fold-constants` | Evaluate constant expressions at compile time. |
 | `--eliminate-unreachable-code` | Remove code which can never run, along with useless jumps and labels. |

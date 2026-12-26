@@ -34,6 +34,7 @@ use crate::errors::{
 use crate::expr::*;
 use crate::long_double::LongDouble;
 use crate::preprocessing::packing::Packing;
+use crate::standard::Standard;
 use crate::symtab::*;
 use crate::tokenising::{BuiltinFn, Token, TokenTag as Tag, Tokeniser};
 use crate::types::*;
@@ -303,6 +304,7 @@ fn precedence_of(tag: &Tag) -> i32 {
 impl<'buf, 'sym> Parser<'buf, 'sym> {
     pub fn new(
         buf: &'buf str,
+        standard: Standard,
         packing: &'buf Packing,
         symtab: &'sym mut SymTab,
     ) -> Result<Self, Error> {
@@ -310,7 +312,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             buf,
             packing,
             state: ParserState {
-                tokeniser: Tokeniser::new(buf),
+                tokeniser: Tokeniser::new(buf).with_standard(standard),
                 tokens: [None, None, None],
                 fn_param: false,
                 backtracking: false,

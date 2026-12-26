@@ -26,6 +26,7 @@ use std::mem;
 use super::scanner::{Kind, Token};
 use super::{Failure, Layer, LayerKind, Preprocessor, Result};
 use crate::errors::PreprocessingError::*;
+use crate::standard::Standard;
 use crate::tokenising::{TokenTag, Tokeniser};
 
 // These are always 64 bits.
@@ -120,7 +121,8 @@ impl Preprocessor {
         text: &str,
     ) -> Result<TokenTag> {
         let padded = format!("{text}\0\0\0\0");
-        let mut tokeniser = Tokeniser::new(&padded);
+        let mut tokeniser =
+            Tokeniser::new(&padded).with_standard(self.standard);
 
         match tokeniser.iter().next() {
             Some(Ok(found)) if found.loc.end == text.len() => Ok(found.tag),
@@ -277,7 +279,8 @@ impl Evaluator<'_> {
             Kind::Name if self.text() == "defined" => self.defined(),
             // Any other name which isn't a macro is zero.
             Kind::Name => {
-                let is_true = self.text() == "true";
+                let is_true = self.preprocessor.standard >= Standard::C23
+                    && self.text() == "true";
                 self.advance()?;
                 Ok(is_true.into())
             }

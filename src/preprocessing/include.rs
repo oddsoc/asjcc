@@ -519,6 +519,7 @@ fn exists(sources: &mut Sources, path: &Path) -> io::Result<()> {
 mod tests {
     use super::super::{Preprocessor, preprocess_files};
     use super::*;
+    use crate::standard::Standard;
 
     fn check(files: &[(&str, &str)], expected: &[&str]) {
         assert_eq!(preprocess_files(files).unwrap(), expected, "{files:?}");
@@ -648,7 +649,7 @@ mod tests {
 
     #[test]
     fn reads_embed_parameters() {
-        let mut preprocessor = Preprocessor::new();
+        let mut preprocessor = Preprocessor::new(Standard::default());
         let text = "limit(1 + 1) __prefix__(a, (b)) gnu::offset(1) if_empty()";
         let file = preprocessor.sources.add(Path::new("a.c"), text.into());
         let mut scanner = Scanner::new(file, None);
