@@ -3997,7 +3997,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         expect!(self, Tag::ConstLongLong, _);
         let value = yank!(self, Tag::ConstLongLong);
         let node = self.alloc(AstKind::ConstLong(value));
-        self.arena[node].ty = long_type(true);
+        self.arena[node].ty = long_long_type(true);
 
         Ok(node)
     }
@@ -4007,7 +4007,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         expect!(self, Tag::ConstUnsignedLongLong, _);
         let value = yank!(self, Tag::ConstUnsignedLongLong);
         let node = self.alloc(AstKind::ConstUnsignedLong(value));
-        self.arena[node].ty = long_type(false);
+        self.arena[node].ty = long_long_type(false);
 
         Ok(node)
     }

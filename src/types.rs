@@ -822,8 +822,14 @@ pub fn is_arithmetic_type(ty: &TypeRef) -> bool {
     ty.flags & IS_ARITHMETIC != 0
 }
 
+// The order of the types which are at least as big as an int. They can have the
+// same size and still not be the same type.
 fn int_type_rank(ty: &TypeRef) -> usize {
-    ty.size - if is_signed(ty) { 1 } else { 0 }
+    match ty.kind {
+        TypeKind::LongLong => 2,
+        TypeKind::Long => 1,
+        _ => 0,
+    }
 }
 
 // Converts an argument which has no parameter to give it a type.
@@ -1025,22 +1031,21 @@ fn get_common_type(arena: &AstArena, id0: AstId, id1: AstId) -> TypeRef {
 
     let rank0 = int_type_rank(ty0);
     let rank1 = int_type_rank(ty1);
+    let (high, low) = if rank0 > rank1 {
+        (ty0, ty1)
+    } else {
+        (ty1, ty0)
+    };
 
-    if rank0 != rank1 {
-        return if rank0 > rank1 {
-            ty0.clone()
-        } else {
-            ty1.clone()
-        };
-    }
-
-    let signed0 = is_signed(ty0);
-    let signed1 = is_signed(ty1);
-
-    match (signed0, signed1) {
-        (true, true) | (false, false) => ty0.clone(),
-        (true, false) => ty1.clone(),
-        (false, true) => ty0.clone(),
+    if is_signed(high) == is_signed(low) || !is_signed(high) {
+        high.clone()
+    } else if rank0 == rank1 {
+        low.clone()
+    } else if size_of(high) > size_of(low) {
+        high.clone()
+    } else {
+        // Neither can hold all of the other's values.
+        long_long_type(false)
     }
 }
 
