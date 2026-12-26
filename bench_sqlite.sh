@@ -8,6 +8,8 @@
 #
 # This tests a release build if no compilers are given. Give more than one to
 # compare them. RUNS is how many times to run each, which is 3 by default.
+#
+# gcc -O2 takes a while, so what gcc compiles is kept for next time.
 
 cd "$(dirname "$0")" || exit 1
 
@@ -47,14 +49,41 @@ best_time() {
     return "${PIPESTATUS[0]}"
 }
 
-# Compiles and runs SQLite, and prints a line of the results.
-measure() {
-    local name=$1 compile_time run_time size result
-    local program=$DIR/$2
-    shift 2
+# Compiles SQLite, saving how long it took.
+compile() {
+    local program=$DIR/$1
+    shift
 
-    if ! compile_time=$(best_time "$program.log" \
-        "$@" -c -o "$program.o" $SOURCE); then
+    rm -f "$program.time"
+    best_time "$program.log" "$@" -c -o "$program.o" $SOURCE \
+        >"$program.time.new" && mv "$program.time.new" "$program.time"
+}
+
+# Does the same with gcc, if anything has changed since the last time.
+compile_reference() {
+    local program=$DIR/$1
+
+    if [ ! -s "$program.time" ] || [ $SOURCE -nt "$program.time" ] \
+        || [ $DIR/gcc.version -nt "$program.time" ]; then
+        RUNS=1 compile "$1" gcc -w "$2"
+    fi
+}
+
+# Replaces a file with another if they're different.
+update() {
+    if cmp -s "$1" "$2"; then
+        rm "$1"
+    else
+        mv "$1" "$2"
+    fi
+}
+
+# Runs what was compiled, and prints a line of the results.
+measure() {
+    local name=$1 run_time size result
+    local program=$DIR/$2
+
+    if [ ! -s "$program.time" ]; then
         echo "FAILED: $name didn't compile"
         return 1
     fi
@@ -66,25 +95,30 @@ measure() {
 
     size=$(size "$program.o" | awk 'NR == 2 { print $1 }')
     result=same
-    cmp -s "$program.txt" $DIR/gcc.txt || result=DIFFERENT
+    cmp -s "$program.txt" $DIR/gcc-O0.txt || result=DIFFERENT
     printf '%-40s %8s %9s %8s  %s\n' \
-        "$name" "$compile_time" "$size" "$run_time" $result
+        "$name" "$(<"$program.time")" "$size" "$run_time" $result
     [ $result == same ]
 }
 
-if [ ! -s $SOURCE ] || [ "$0" -nt $SOURCE ]; then
-    prepare_source >$SOURCE.new && mv $SOURCE.new $SOURCE || exit 1
-fi
+set -o pipefail
+prepare_source >$SOURCE.new && update $SOURCE.new $SOURCE || exit 1
+gcc --version >$DIR/gcc.version.new || exit 1
+update $DIR/gcc.version.new $DIR/gcc.version
 
 printf '%-40s %8s %9s %8s  %s\n' compiler compile size run results
-# This is only for comparison, so once is enough.
-RUNS=1 measure "gcc -O0" gcc gcc -w -O0 || exit 1
+for level in -O0 -O2; do
+    compile_reference gcc$level $level
+    measure "gcc $level" gcc$level || exit 1
+done
 
 idx=0
 for cc in "$@"; do
     idx=$((idx + 1))
-    measure "$cc" "asjcc$idx" "$cc" || failed=1
-    measure "$cc --optimize" "asjcc$idx-optimised" "$cc" --optimize || failed=1
+    compile "asjcc$idx" "$cc"
+    measure "$cc" "asjcc$idx" || failed=1
+    compile "asjcc$idx-optimised" "$cc" --optimize
+    measure "$cc --optimize" "asjcc$idx-optimised" || failed=1
 done
 
 exit $failed
