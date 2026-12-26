@@ -36,6 +36,10 @@ or, with SIMD acceleration:
 cargo +nightly build -r --features "simd"
 ```
 
+## GCC's torture tests
+
+`scripts/test_torture.sh` downloads GCC's torture tests, and runs the ones which are standard C17. It needs gcc, git and perl. Give it part of a name to only run some of them, for example `scripts/test_torture.sh execute/ieee`.
+
 ## Tokeniser Performance
 
 I've measured the performance of the tokeniser (using Criterion) at **~945MiB/s (4.55 cpb)** on the sqlite3.c amalgamation* with SIMD enabled, and **~644MiB/s (6.68 cpb)** without. Tested on an AMD EPYC 9655, YMMV.
