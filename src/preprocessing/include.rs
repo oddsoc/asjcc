@@ -37,7 +37,7 @@ use crate::tokenising::TokenTag;
 // directory with this name.
 const OWN_DIRECTORY: &str = "<asjcc>";
 
-const OWN_HEADERS: [(&str, &str); 7] = [
+const OWN_HEADERS: [(&str, &str); 8] = [
     ("float.h", include_str!("../../include/float.h")),
     ("iso646.h", include_str!("../../include/iso646.h")),
     ("stdalign.h", include_str!("../../include/stdalign.h")),
@@ -45,6 +45,7 @@ const OWN_HEADERS: [(&str, &str); 7] = [
     ("stdbool.h", include_str!("../../include/stdbool.h")),
     ("stddef.h", include_str!("../../include/stddef.h")),
     ("stdnoreturn.h", include_str!("../../include/stdnoreturn.h")),
+    ("tgmath.h", include_str!("../../include/tgmath.h")),
 ];
 
 const SYSTEM_DIRECTORIES: [&str; 3] = [

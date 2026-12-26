@@ -66,6 +66,10 @@ run_tests() {
         tests/includes.c && target/includes \
         || echo "FAILED: tests/includes.c ($?)"
 
+    $cc -o target/type_generic_maths tests/type_generic_maths.c -lm \
+        && target/type_generic_maths \
+        || echo "FAILED: tests/type_generic_maths.c ($?)"
+
     # What -E writes should compile to the same thing.
     for name in includes packing; do
         $cc -E -Itests/include -Itests/include/other -o target/$name.c \
