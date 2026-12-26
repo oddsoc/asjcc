@@ -399,8 +399,6 @@ impl<'a> AsmMir<'a> {
 
             // Return
             Op::Ret(_, is_aligned) => {
-                fmt_inst(f, format_args!("\tmovq\t%rbp, %rsp"))?;
-                f.write_char('\n')?;
                 fmt_inst(f, format_args!("\tpopq\t%rbp"))?;
                 f.write_char('\n')?;
                 if *is_aligned {
@@ -667,12 +665,14 @@ pub fn emit(filepath: &str, stage: &MirStage) {
                 }
                 writeln!(file, "{}", pad_inst("\tpushq\t%rbp")).unwrap();
                 writeln!(file, "{}", pad_inst("\tmovq\t%rsp, %rbp")).unwrap();
-                writeln!(
-                    file,
-                    "{}",
-                    pad_inst(&format!("\tsubq\t${}, %rsp", stack))
-                )
-                .unwrap();
+                if *stack > 0 {
+                    writeln!(
+                        file,
+                        "{}",
+                        pad_inst(&format!("\tsubq\t${}, %rsp", stack))
+                    )
+                    .unwrap();
+                }
 
                 for instr in mir {
                     emit_op(&mut file, &stage.mir, *instr);

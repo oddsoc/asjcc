@@ -31,6 +31,7 @@ use crate::walk::mir::MirVisitor;
 pub struct Fixup {
     body: Vec<MirId>,
     saved: Vec<Register>,
+    stack: usize,
 }
 
 const XMM_SCRATCH: [Register; 2] = [Register::Xmm14, Register::Xmm15];
@@ -40,6 +41,7 @@ impl Fixup {
         let mut fixup = Self {
             body: Vec::new(),
             saved: Vec::new(),
+            stack: 0,
         };
         fixup.walk_roots(stage).expect("fixup pass is infallible");
     }
@@ -409,6 +411,12 @@ impl Fixup {
                     let reg = Self::reg(stage, reg, 8);
                     self.emit(stage, Op::Pop(reg, 8));
                 }
+                // What's left is the space made at the start, if there was any.
+                if self.stack > 0 {
+                    let rbp = Self::reg(stage, Register::Rbp, 8);
+                    let rsp = Self::reg(stage, Register::Rsp, 8);
+                    self.emit(stage, Op::Mov(rbp, rsp, 8));
+                }
                 self.body.push(id);
             }
             Op::JmpIndirect(target, labels) => {
@@ -441,8 +449,11 @@ impl Fixup {
 
 impl MirVisitor for Fixup {
     fn enter(&mut self, stage: &mut MirStage, id: MirId) -> Result<(), Error> {
-        if let Mir::Object(Object::Function { saved, .. }) = &stage.mir[id] {
+        if let Mir::Object(Object::Function { saved, stack, .. }) =
+            &stage.mir[id]
+        {
             self.saved = saved.clone();
+            self.stack = *stack;
             for reg in self.saved.clone() {
                 let reg = Self::reg(stage, reg, 8);
                 self.emit(stage, Op::Push(reg, 8));
