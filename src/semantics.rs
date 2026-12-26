@@ -51,20 +51,6 @@ impl AstVisitor for Analyser {
         let kind = stage.arena[id].kind.clone();
 
         match &kind {
-            AstKind::Function { params, block, .. } => {
-                for &param in params {
-                    if let AstKind::Parameter { .. } = &stage.arena[param].kind
-                    {
-                    } else if block.is_some() {
-                        return Err(stage.arena.node_error(id, Semantic(
-                            SemanticError::UnnamedParameterInFunctionDefinition,
-                        )));
-                    }
-                }
-
-                Ok(())
-            }
-
             AstKind::Identifier { name, .. } => {
                 if resolve(&stage.symtab, &stage.arena, &id).is_some() {
                     Ok(())

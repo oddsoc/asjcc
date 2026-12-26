@@ -2664,12 +2664,24 @@ impl TacGenerator {
         let saved_label_map = std::mem::take(&mut self.label_map);
         let body_start = self.tac_code.len();
 
-        let TypeKind::Function { return_ty, .. } = &node.ty.kind else {
+        let TypeKind::Function {
+            param_tys,
+            return_ty,
+            ..
+        } = &node.ty.kind
+        else {
             unreachable!()
         };
         let mut tac_params: Vec<TacId> = vec![];
 
-        for &param in params {
+        for (&param, ty) in params.iter().zip(param_tys) {
+            // One without a name still takes up its register or its place
+            // on the stack.
+            if !matches!(arena[param].kind, AstKind::Parameter { .. }) {
+                tac_params.push(self.tmp_var(ty.clone()));
+                continue;
+            }
+
             let symtab = self.scopes();
             let sym = resolve(symtab, arena, &param).unwrap();
             let ty = arena[param].ty.clone();

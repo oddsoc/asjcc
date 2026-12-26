@@ -1002,9 +1002,15 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             matches!(self.arena[type_spec].kind, AstKind::Function { .. });
 
         match &kind {
-            AstKind::Function { name, sym, .. }
-                if peek!(self, Tag::LeftBrace) && !is_typedef_function =>
-            {
+            AstKind::Function {
+                name, sym, params, ..
+            } if peek!(self, Tag::LeftBrace) && !is_typedef_function => {
+                if params.iter().any(|&param| {
+                    !matches!(self.arena[param].kind, AstKind::Parameter { .. })
+                }) {
+                    self.expect_c23("a parameter without a name", *name)?;
+                }
+
                 // A name in parentheses is declared before the body is seen.
                 if let (Some(name), Some(sym)) = (name, sym)
                     && self.symtab[*sym].definition.is_none()

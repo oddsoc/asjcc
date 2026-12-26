@@ -207,7 +207,6 @@ pub enum TypeCheckingError {
 #[derive(Debug, Clone)]
 #[allow(unused)]
 pub enum SemanticError {
-    UnnamedParameterInFunctionDefinition,
     NotAConstExpression,
     NotAFunction,
     NotAnLvalue,
@@ -728,9 +727,6 @@ impl TypeCheckingError {
 impl SemanticError {
     pub fn message(&self) -> String {
         match self {
-            SemanticError::UnnamedParameterInFunctionDefinition => {
-                "unnamed parameter in function definition".to_string()
-            }
             SemanticError::NotAConstExpression => {
                 "not a const expression".to_string()
             }
