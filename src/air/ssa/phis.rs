@@ -23,7 +23,7 @@
 
 use std::collections::HashMap;
 
-use super::{Liveness, find_splittable};
+use super::{Liveness, find_values};
 use crate::air::cfg::{self, Block};
 use crate::air::optimise::{
     VarId, Vars, is_interchangeable, operand_type, sources,
@@ -89,8 +89,7 @@ impl Names {
         blocks: &[Block],
         live: &Liveness,
     ) {
-        let get =
-            |id| vars.get(id).filter(|var| live.splittable.contains(*var));
+        let get = |id| vars.get(id).filter(|var| live.values.contains(*var));
 
         for (idx, block) in blocks.iter().enumerate() {
             let mut live = live.ends[idx].clone();
@@ -114,8 +113,11 @@ impl Names {
                     // What an instruction reads can still be needed after it
                     // has started to write its result.
                     let mut needed = live.clone();
-                    if !matches!(op, Op::Copy { .. }) {
-                        srcs.iter().for_each(|src| needed.insert(*src));
+                    let nr_done = nr_read_first(op);
+                    for src in sources(op).into_iter().skip(nr_done) {
+                        if let Some(src) = get(src) {
+                            needed.insert(src);
+                        }
                     }
                     self.add_conflicts(dst, &needed);
                 }
@@ -152,6 +154,16 @@ impl Names {
         let conflicts =
             std::mem::replace(&mut self.conflicts[merge], BitSet::empty(0));
         self.conflicts[keep].union(&conflicts);
+    }
+}
+
+// How many of the things an instruction reads are always finished with before it
+// starts to write its result.
+fn nr_read_first(op: &Op) -> usize {
+    match op {
+        Op::Call { args, .. } => args.len() + 1,
+        Op::VaArg { .. } => 0,
+        _ => 1,
     }
 }
 
@@ -339,7 +351,7 @@ fn remove_from_function(
     }
 
     let vars = Vars::new(tac, params, body);
-    let splittable = find_splittable(tac, body, &vars);
+    let values = find_values(tac, body, &vars);
     let mut in_phis = BitSet::empty(vars.len());
     let mut pairs = Vec::new();
 
@@ -353,7 +365,7 @@ fn remove_from_function(
         in_phis.insert(dst);
         for (_, src) in srcs {
             if let Some(var) = vars.get(*src)
-                && splittable.contains(var)
+                && values.contains(var)
                 && is_interchangeable(&operand_type(tac, *src), &dst_ty)
             {
                 in_phis.insert(var);
@@ -363,7 +375,7 @@ fn remove_from_function(
     }
 
     let blocks = cfg::build(tac, body);
-    let live = Liveness::new(tac, body, &vars, &blocks, splittable);
+    let live = Liveness::new(tac, body, &vars, &blocks, values);
     let mut names = Names::new(vars.len(), in_phis);
     names.find_conflicts(tac, params, body, &vars, &blocks, &live);
     for (dst, src) in pairs {

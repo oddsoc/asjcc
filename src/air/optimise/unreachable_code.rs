@@ -28,10 +28,19 @@ fn remove_useless_jumps(tac: &TacArena, body: &mut Vec<TacId>) {
     let is_useless = |pos: usize| {
         let targets = cfg::jump_targets(tac, body[pos]);
         let is_next = |target: &usize| {
-            body[pos + 1..]
+            let nr_skipped = body[pos + 1..]
                 .iter()
                 .map_while(|id| cfg::label_idx(tac, *id))
-                .any(|label| label == *target)
+                .position(|label| label == *target);
+
+            // Going through another block would change what a phi gets.
+            nr_skipped.is_some_and(|nr_skipped| {
+                let after = body.get(pos + nr_skipped + 2);
+                nr_skipped == 0
+                    || !after.is_some_and(|id| {
+                        matches!(&tac[*id], Tac::Op(Op::Phi { .. }))
+                    })
+            })
         };
         !targets.is_empty() && targets.iter().all(is_next)
     };
@@ -42,7 +51,7 @@ fn remove_useless_jumps(tac: &TacArena, body: &mut Vec<TacId>) {
         .collect();
 }
 
-pub fn run(tac: &TacArena, body: &mut Vec<TacId>) -> bool {
+pub fn run(tac: &mut TacArena, body: &mut Vec<TacId>) -> bool {
     let len = body.len();
 
     cfg::remove_unreachable_blocks(tac, body);

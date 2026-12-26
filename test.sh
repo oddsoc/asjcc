@@ -48,6 +48,12 @@ run_tests() {
             || echo "FAILED: tests/$name.c ($?)"
     done
 
+    # Each optimisation has to work without the others.
+    for option in --optimize --fold-constants --eliminate-unreachable-code --propagate-copies --eliminate-dead-stores; do
+        $cc $option -o target/values tests/values.c && target/values \
+            || echo "FAILED: tests/values.c with $option ($?)"
+    done
+
     # These need C23.
     for name in bool_names empty_initialisers unnamed_params labels; do
         $cc -std=c23 -o target/$name tests/$name.c && target/$name \

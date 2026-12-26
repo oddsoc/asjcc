@@ -28,10 +28,11 @@ mod unreachable_code;
 
 use std::collections::HashMap;
 
+use crate::air::ssa;
 use crate::air::tac::*;
 use crate::types::*;
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub struct Optimisations {
     pub fold_constants: bool,
     pub eliminate_unreachable_code: bool,
@@ -192,8 +193,10 @@ fn optimise_function(
     params: &[TacId],
     body: &mut Vec<TacId>,
     options: &Optimisations,
+    next_label: &mut usize,
 ) {
     let mut vars = Vars::new(tac, params, body);
+    let mut values = ssa::find_values(tac, body, &vars);
 
     loop {
         let mut changed = false;
@@ -204,14 +207,21 @@ fn optimise_function(
         if options.eliminate_unreachable_code {
             changed |= unreachable_code::run(tac, body);
         }
-        // This changes as instructions are removed.
+        // Once nothing uses its address, a variable can be split into values.
+        let old_aliased = std::mem::take(&mut vars.aliased);
         vars.find_aliased(tac, body);
+        if vars.aliased != old_aliased {
+            ssa::build_function(tac, params, body, next_label);
+            vars = Vars::new(tac, params, body);
+            values = ssa::find_values(tac, body, &vars);
+        }
         if options.propagate_copies {
-            changed |= copy_propagation::run(tac, body, &vars);
+            changed |= copy_propagation::run(tac, body, &vars, &values);
         }
         if options.eliminate_dead_stores {
-            changed |= dead_stores::run(tac, body, &vars);
+            changed |= dead_stores::run(tac, body, &vars, &values);
         }
+        debug_assert!(ssa::is_valid(tac, params, body));
 
         if !changed {
             break;
@@ -219,8 +229,14 @@ fn optimise_function(
     }
 }
 
+// The code has to be in SSA form, and is kept in it.
 pub fn optimise(stage: &mut AirStage, options: &Optimisations) {
+    if *options == Optimisations::default() {
+        return;
+    }
+
+    let mut next_label = stage.tac.next_label();
     stage.tac.update_functions(|tac, params, body| {
-        optimise_function(tac, params, body, options)
+        optimise_function(tac, params, body, options, &mut next_label)
     });
 }

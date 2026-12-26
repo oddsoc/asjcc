@@ -40,16 +40,21 @@ use crate::types::fits_in_register;
 
 pub use phis::remove_phis;
 
-// Which variables can be split into values.
-fn find_splittable(tac: &TacArena, body: &[TacId], vars: &Vars) -> BitSet {
-    let mut is_splittable: Vec<bool> =
+// Which variables are values, rather than being in memory. Before SSA form is
+// built, these are the ones which can be split.
+pub(super) fn find_values(
+    tac: &TacArena,
+    body: &[TacId],
+    vars: &Vars,
+) -> BitSet {
+    let mut is_value: Vec<bool> =
         vars.aliased.iter().map(|aliased| !aliased).collect();
 
     for (id, var) in &vars.ids {
         if let Tac::Operand(Operand::Pseudo(ty, _)) = &tac[*id]
             && !fits_in_register(ty)
         {
-            is_splittable[*var] = false;
+            is_value[*var] = false;
         }
     }
 
@@ -61,17 +66,17 @@ fn find_splittable(tac: &TacArena, body: &[TacId], vars: &Vars) -> BitSet {
         ) = &tac[*id]
             && let Some(var) = vars.get(*object)
         {
-            is_splittable[var] = false;
+            is_value[var] = false;
         }
     }
 
-    BitSet::from_flags(&is_splittable)
+    BitSet::from_flags(&is_value)
 }
 
-// The splittable variables which are live at each end of each block. A phi
+// The values variables which are live at each end of each block. A phi
 // reads its values at the end of the blocks which they come from.
 struct Liveness {
-    splittable: BitSet,
+    values: BitSet,
     starts: Vec<BitSet>,
     ends: Vec<BitSet>,
 }
@@ -82,11 +87,11 @@ impl Liveness {
         body: &[TacId],
         vars: &Vars,
         blocks: &[Block],
-        splittable: BitSet,
+        values: BitSet,
     ) -> Self {
         let none = vec![BitSet::empty(vars.len()); blocks.len()];
         let labels = cfg::label_blocks(tac, body, blocks);
-        let get = |id| vars.get(id).filter(|var| splittable.contains(*var));
+        let get = |id| vars.get(id).filter(|var| values.contains(*var));
 
         let mut reads = none.clone();
         let mut writes = none.clone();
@@ -141,7 +146,7 @@ impl Liveness {
         }
 
         Self {
-            splittable,
+            values,
             starts,
             ends,
         }
@@ -386,7 +391,7 @@ impl Builder<'_> {
     }
 }
 
-fn build_function(
+pub(super) fn build_function(
     tac: &mut TacArena,
     params: &[TacId],
     body: &mut Vec<TacId>,
@@ -403,8 +408,8 @@ fn build_function(
     }
 
     let vars = Vars::new(tac, params, body);
-    let splittable = find_splittable(tac, body, &vars);
-    let live = Liveness::new(tac, body, &vars, &blocks, splittable);
+    let values = find_values(tac, body, &vars);
+    let live = Liveness::new(tac, body, &vars, &blocks, values);
 
     let mut nr_sets = vec![0; vars.len()];
     let mut is_param = vec![false; vars.len()];
@@ -423,7 +428,7 @@ fn build_function(
     let to_split: Vec<bool> = (0..vars.len())
         .map(|var| {
             let is_maybe_unset = live.starts[0].contains(var) && !is_param[var];
-            live.splittable.contains(var)
+            live.values.contains(var)
                 && (nr_sets[var] > 1 || (nr_sets[var] == 1 && is_maybe_unset))
         })
         .collect();
@@ -454,6 +459,43 @@ fn build_function(
     *body = builder.finish(body);
 }
 
+// Whether every value is set once at most, and before anything can use it.
+pub(super) fn is_valid(
+    tac: &TacArena,
+    params: &[TacId],
+    body: &[TacId],
+) -> bool {
+    if !cfg::are_phis_valid(tac, body) {
+        return false;
+    }
+
+    let vars = Vars::new(tac, params, body);
+    let values = find_values(tac, body, &vars);
+    let blocks = cfg::build(tac, body);
+    let live = Liveness::new(tac, body, &vars, &blocks, values);
+    let mut is_set = vec![false; vars.len()];
+
+    for var in params.iter().filter_map(|id| vars.get(*id)) {
+        is_set[var] = true;
+    }
+    body.iter().all(|id| {
+        let Tac::Op(op) = &tac[*id] else {
+            return true;
+        };
+        let Some(var) = op
+            .target()
+            .and_then(|id| vars.get(id))
+            .filter(|var| live.values.contains(*var))
+        else {
+            return true;
+        };
+        !std::mem::replace(&mut is_set[var], true)
+            && !live.starts[0].contains(var)
+    })
+}
+
+// Splits variables which are set more than once. It can be used again when more
+// of them no longer have to be in memory.
 pub fn build(stage: &mut AirStage) {
     let mut next_label = stage.tac.next_label();
 

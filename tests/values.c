@@ -127,6 +127,43 @@ long many(long n) {
         + i * 9 + j * 10 + k * 11 + l * 12 + m * 13 + o * 14 + p * 15 + q * 16;
 }
 
+int never_loops(void) {
+    int i = 0;
+    for (i = 10; 0; i = 3) ;
+    return i;
+}
+
+/* It's always the same constant, but it's set again in the loop. */
+int same_constant(int n) {
+    int x = 100, total = 0;
+    while (n--) {
+        for (int i = 0; i < 2; i++) total += x;
+        x = 100;
+    }
+    return total + x;
+}
+
+/* Nothing uses the address, so this doesn't have to stay in memory. */
+int unused_address(int n) {
+    int x = 1, *p = &x;
+    while (n--) {
+        if (0) *p = 5;
+        x += x;
+    }
+    return x;
+}
+
+/* The old value is still needed once the new one has been set. */
+int old_and_new(int n) {
+    int i = 0, total = 0, old;
+    do {
+        old = i;
+        i = old + 2;
+        total = i * 10 - total - old;
+    } while (old < n);
+    return total * 100 + old * 10 + i;
+}
+
 int main(void) {
     if (swaps(0) != 123) return 1;
     if (swaps(1) != 231) return 2;
@@ -149,5 +186,9 @@ int main(void) {
     if (unreachable(6) != 6) return 19;
     if (many(0) != 1496) return 20;
     if (many(5) != 936) return 21;
+    if (never_loops() != 10) return 22;
+    if (same_constant(3) != 700) return 23;
+    if (unused_address(6) != 64) return 24;
+    if (old_and_new(5) != 3668) return 25;
     return 0;
 }

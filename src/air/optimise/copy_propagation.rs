@@ -21,7 +21,7 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::{
     VarId, Vars, is_interchangeable, is_volatile_access, operand_type, sources,
@@ -231,7 +231,212 @@ fn find_reaching(
     starts
 }
 
-pub fn run(tac: &mut TacArena, body: &mut Vec<TacId>, vars: &Vars) -> bool {
+// What a value is known to be the same as.
+#[derive(Clone, Copy, PartialEq)]
+enum Same {
+    Unknown,
+    As(TacId),
+    Nothing,
+}
+
+// Finds what each value is the same as, for those which are set by copies and
+// phis. Phis can depend on what comes after them in a loop, so to begin with
+// anything which hasn't been seen is taken to be whatever's needed.
+fn find_same(
+    tac: &TacArena,
+    body: &[TacId],
+    vars: &Vars,
+    values: &BitSet,
+) -> Vec<Same> {
+    let mut same = vec![Same::Nothing; vars.len()];
+    let mut to_check: Vec<(VarId, Vec<TacId>, TacId)> = Vec::new();
+
+    for block in cfg::build(tac, body) {
+        let nr_preds = block.nr_preds();
+
+        for id in &body[block.ops.clone()] {
+            let (srcs, dst) = match &tac[*id] {
+                Tac::Op(Op::Copy { src, dst, .. }) => (vec![*src], *dst),
+                // One of the blocks before this might not have a value for it.
+                Tac::Op(Op::Phi { srcs, dst }) if srcs.len() == nr_preds => {
+                    (srcs.iter().map(|(_, src)| *src).collect(), *dst)
+                }
+                _ => continue,
+            };
+            if let Some(var) = vars.get(dst)
+                && values.contains(var)
+            {
+                same[var] = Same::Unknown;
+                to_check.push((var, srcs, dst));
+            }
+        }
+    }
+
+    let mut changed = true;
+    while changed {
+        changed = false;
+
+        for (var, srcs, dst) in &to_check {
+            if same[*var] == Same::Nothing {
+                continue;
+            }
+
+            let mut found = Same::Unknown;
+            for src in srcs {
+                let src = match vars.get(*src).map(|var| same[var]) {
+                    Some(Same::Unknown) => continue,
+                    Some(Same::As(src)) => src,
+                    Some(Same::Nothing) | None => *src,
+                };
+                let value = value_of(tac, vars, src);
+                let is_value = match value {
+                    Some(Value::Var(src)) => values.contains(src),
+                    Some(Value::Const(_)) => true,
+                    None => false,
+                };
+                if value == Some(Value::Var(*var)) {
+                    continue;
+                }
+
+                found = match found {
+                    Same::Unknown if is_value => Same::As(src),
+                    Same::As(other) if value_of(tac, vars, other) == value => {
+                        found
+                    }
+                    _ => Same::Nothing,
+                };
+                if found == Same::Nothing {
+                    break;
+                }
+            }
+
+            if let Same::As(src) = found
+                && !is_interchangeable(
+                    &operand_type(tac, src),
+                    &operand_type(tac, *dst),
+                )
+            {
+                found = Same::Nothing;
+            }
+
+            // It can only be wrong about a phi once, so that this always ends.
+            let is_same = match (same[*var], found) {
+                (Same::As(old), Same::As(new)) => {
+                    value_of(tac, vars, old) == value_of(tac, vars, new)
+                }
+                (old, new) => old == new,
+            };
+            if !is_same {
+                if same[*var] != Same::Unknown && srcs.len() > 1 {
+                    found = Same::Nothing;
+                }
+                same[*var] = found;
+                changed = true;
+            }
+        }
+    }
+
+    same
+}
+
+// Copies of constants and of other values are true wherever they can be used, so
+// they're replaced everywhere at once.
+fn replace_values(
+    tac: &mut TacArena,
+    body: &mut Vec<TacId>,
+    vars: &Vars,
+    values: &BitSet,
+) -> bool {
+    let new_srcs: Vec<Option<TacId>> = find_same(tac, body, vars, values)
+        .into_iter()
+        .map(|same| match same {
+            Same::As(src) => Some(src),
+            _ => None,
+        })
+        .collect();
+    let latest = |mut id: TacId| {
+        while let Some(src) = vars.get(id).and_then(|var| new_srcs[var]) {
+            id = src;
+        }
+        id
+    };
+
+    // What sets each value which can be replaced.
+    let mut replaced: HashMap<TacId, VarId> = HashMap::new();
+    let mut copies = BitSet::empty(vars.len());
+    for id in body.iter() {
+        if let Tac::Op(op) = &tac[*id]
+            && let Some(var) = op.target().and_then(|dst| vars.get(dst))
+            && new_srcs[var].is_some()
+        {
+            replaced.insert(*id, var);
+            if let Op::Copy { .. } = op {
+                copies.insert(var);
+            }
+        }
+    }
+
+    if replaced.is_empty() {
+        return false;
+    }
+
+    // What a phi gets has to be the last thing its variable was set to, so
+    // that they can share a register. That keeps the copies which set it.
+    let mut kept = HashSet::new();
+    let mut changed = false;
+    for id in body.iter().filter(|id| !replaced.contains_key(id)) {
+        let Tac::Op(op) = &mut tac.arena[id.0] else {
+            continue;
+        };
+        let is_phi = matches!(op, Op::Phi { .. });
+        for src in op.sources_mut() {
+            let mut new_src = *src;
+            while let Some(var) = vars.get(new_src)
+                && let Some(next) = new_srcs[var]
+            {
+                if is_phi && copies.contains(var) {
+                    kept.insert(var);
+                    break;
+                }
+                new_src = next;
+            }
+            changed |= new_src != *src;
+            *src = new_src;
+        }
+    }
+
+    let len = body.len();
+    body.retain(|id| replaced.get(id).is_none_or(|var| kept.contains(var)));
+    for (id, var) in replaced {
+        if kept.contains(&var)
+            && let Tac::Op(Op::Copy { src, .. }) = &mut tac.arena[id.0]
+        {
+            let new_src = latest(*src);
+            changed |= new_src != *src;
+            *src = new_src;
+        }
+    }
+
+    changed || body.len() != len
+}
+
+pub fn run(
+    tac: &mut TacArena,
+    body: &mut Vec<TacId>,
+    vars: &Vars,
+    values: &BitSet,
+) -> bool {
+    let changed = replace_values(tac, body, vars, values);
+    replace_in_memory(tac, body, vars) || changed
+}
+
+// What's in memory can change, so copies to and from there are only true until
+// it does.
+fn replace_in_memory(
+    tac: &mut TacArena,
+    body: &mut Vec<TacId>,
+    vars: &Vars,
+) -> bool {
     let copies = Copies::new(tac, body, vars);
     if copies.srcs.is_empty() {
         return false;
@@ -258,7 +463,12 @@ pub fn run(tac: &mut TacArena, body: &mut Vec<TacId>, vars: &Vars) -> bool {
             }
             new_body.push(*id);
 
-            let new_srcs: Vec<Option<TacId>> = sources(op)
+            // A phi reads its values before getting here, and never from memory.
+            let srcs = match op {
+                Op::Phi { .. } => Vec::new(),
+                _ => sources(op),
+            };
+            let new_srcs: Vec<Option<TacId>> = srcs
                 .into_iter()
                 .map(|src| copies.replacement(&reaching, vars.get(src)?))
                 .collect();

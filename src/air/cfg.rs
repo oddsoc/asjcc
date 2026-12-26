@@ -32,6 +32,16 @@ pub struct Block {
     pub succs: Vec<usize>,
 }
 
+impl Block {
+    // One can lead here in more than one way, but only counts once.
+    pub fn nr_preds(&self) -> usize {
+        let mut preds = self.preds.clone();
+        preds.sort();
+        preds.dedup();
+        preds.len()
+    }
+}
+
 pub fn label_idx(tac: &TacArena, id: TacId) -> Option<usize> {
     match &tac[id] {
         Tac::Meta(Meta::Label(idx)) => Some(*idx),
@@ -101,7 +111,7 @@ pub fn build(tac: &TacArena, body: &[TacId]) -> Vec<Block> {
     blocks
 }
 
-pub fn remove_unreachable_blocks(tac: &TacArena, body: &mut Vec<TacId>) {
+pub fn remove_unreachable_blocks(tac: &mut TacArena, body: &mut Vec<TacId>) {
     let blocks = build(tac, body);
     let mut reachable = vec![false; blocks.len()];
     let mut pending = vec![0];
@@ -119,15 +129,74 @@ pub fn remove_unreachable_blocks(tac: &TacArena, body: &mut Vec<TacId>) {
         .filter(|(_, reachable)| *reachable)
         .flat_map(|(block, _)| body[block.ops.clone()].iter().copied())
         .collect();
+    prune_phis(tac, body);
+}
+
+// What comes straight after a position, if there's anything.
+fn next_op(body: &[TacId], pos: usize) -> &[TacId] {
+    &body[pos + 1..body.len().min(pos + 2)]
+}
+
+fn has_phis(tac: &TacArena, body: &[TacId]) -> bool {
+    body.iter()
+        .any(|id| matches!(&tac[*id], Tac::Op(Op::Phi { .. })))
+}
+
+// Makes phis forget about the blocks which no longer lead to them.
+pub fn prune_phis(tac: &mut TacArena, body: &[TacId]) {
+    if !has_phis(tac, body) {
+        return;
+    }
+
+    let blocks = build(tac, body);
+    for block in &blocks {
+        let ops = &body[block.ops.clone()];
+        if !has_phis(tac, ops) {
+            continue;
+        }
+        let preds: Vec<Option<usize>> = block
+            .preds
+            .iter()
+            .map(|pred| label_idx(tac, body[blocks[*pred].ops.start]))
+            .collect();
+        for id in ops {
+            let Tac::Op(Op::Phi { srcs, .. }) = &tac[*id] else {
+                continue;
+            };
+            let mut srcs = srcs.clone();
+            srcs.retain(|(label, _)| {
+                let label = label_idx(tac, *label);
+                preds.contains(&label)
+            });
+            if let Tac::Op(Op::Phi { srcs: old, .. }) = &mut tac.arena[id.0] {
+                *old = srcs;
+            }
+        }
+    }
 }
 
 pub fn remove_useless_labels(tac: &TacArena, body: &mut Vec<TacId>) {
-    let targets: HashSet<usize> =
-        body.iter().flat_map(|id| jump_targets(tac, *id)).collect();
+    let targets: HashSet<usize> = body
+        .iter()
+        .flat_map(|id| match &tac[*id] {
+            Tac::Op(Op::Phi { srcs, .. }) => srcs
+                .iter()
+                .filter_map(|(label, _)| label_idx(tac, *label))
+                .collect(),
+            _ => jump_targets(tac, *id),
+        })
+        .collect();
 
-    body.retain(|id| {
-        label_idx(tac, *id).is_none_or(|label| targets.contains(&label))
-    });
+    // A phi needs the label of its own block as well.
+    let is_useless = |pos: usize| {
+        label_idx(tac, body[pos]).is_some_and(|label| {
+            !targets.contains(&label) && !has_phis(tac, next_op(body, pos))
+        })
+    };
+    *body = (0..body.len())
+        .filter(|pos| !is_useless(*pos))
+        .map(|pos| body[pos])
+        .collect();
 }
 
 // The block which each label is at the start of.
@@ -240,4 +309,33 @@ pub fn dominance_frontiers(
     }
 
     frontiers
+}
+
+// Whether each phi is at the start of a block, and only has values for those
+// which lead to it.
+pub fn are_phis_valid(tac: &TacArena, body: &[TacId]) -> bool {
+    let blocks = build(tac, body);
+
+    blocks.iter().all(|block| {
+        let ops = &body[block.ops.clone()];
+        let is_labelled = label_idx(tac, ops[0]).is_some();
+        let nr_phis = ops[1..]
+            .iter()
+            .take_while(|id| has_phis(tac, &[**id]))
+            .count();
+
+        ops.iter().enumerate().all(|(pos, id)| {
+            let Tac::Op(Op::Phi { srcs, .. }) = &tac[*id] else {
+                return true;
+            };
+            is_labelled
+                && (1..=nr_phis).contains(&pos)
+                && srcs.iter().all(|(label, _)| {
+                    let label = label_idx(tac, *label);
+                    block.preds.iter().any(|pred| {
+                        label_idx(tac, body[blocks[*pred].ops.start]) == label
+                    })
+                })
+        })
+    })
 }

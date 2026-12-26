@@ -22,6 +22,7 @@
  */
 
 use super::operand_type;
+use crate::air::cfg;
 use crate::air::tac::*;
 use crate::types::*;
 
@@ -364,6 +365,7 @@ fn fold(tac: &TacArena, op: &Op) -> Folded {
 
 pub fn run(tac: &mut TacArena, body: &mut Vec<TacId>) -> bool {
     let mut changed = false;
+    let mut has_new_jumps = false;
 
     body.retain(|id| {
         let Tac::Op(op) = &tac[*id] else {
@@ -373,10 +375,13 @@ pub fn run(tac: &mut TacArena, body: &mut Vec<TacId>) -> bool {
         let new_op = match fold(tac, op) {
             Folded::No => return true,
             Folded::Jump(None) => {
-                changed = true;
+                has_new_jumps = true;
                 return false;
             }
-            Folded::Jump(Some(label)) => Op::Jump(label),
+            Folded::Jump(Some(label)) => {
+                has_new_jumps = true;
+                Op::Jump(label)
+            }
             Folded::Value(value) => {
                 let dst = op.target().unwrap();
                 let ty = operand_type(tac, dst);
@@ -398,5 +403,9 @@ pub fn run(tac: &mut TacArena, body: &mut Vec<TacId>) -> bool {
         true
     });
 
-    changed
+    if has_new_jumps {
+        cfg::prune_phis(tac, body);
+    }
+
+    changed || has_new_jumps
 }
