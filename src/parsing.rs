@@ -1183,9 +1183,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         }
 
         // A label can have the same name as a type.
-        let is_label = peek!(self, Tag::Identifier) && peek2!(self, Tag::Colon);
-
-        Ok(self.is_declspec() && !is_label)
+        Ok(self.is_declspec() && !self.is_label())
     }
 
     fn is_type_after_next(&self) -> bool {
@@ -2820,11 +2818,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     fn any_statement(&mut self) -> Result<AstId, Error> {
         if peek!(self, Tag::LeftBrace) {
             self.block()
-        } else if (peek!(self, Tag::Identifier) && peek2!(self, Tag::Colon))
-            || peek!(self, Tag::Case)
-            || peek!(self, Tag::Default)
-        {
-            self.labelled_stmt()
+        } else if self.is_label() {
+            self.labelled_stmt(false)
         } else if peek!(self, Tag::Return) {
             self.return_stmt()
         } else if peek!(self, Tag::If) {
@@ -3027,12 +3022,12 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-    fn labelled_stmt(&mut self) -> Result<AstId, Error> {
+    fn labelled_stmt(&mut self, in_block: bool) -> Result<AstId, Error> {
         if accept!(self, Tag::Identifier) {
             let label = *self.state.tokens[0].as_ref().unwrap();
             expect!(self, Tag::Colon);
             self.ignored_attributes()?;
-            let stmt = self.statement()?;
+            let stmt = self.after_label(in_block)?;
             self.symtab.add_label(
                 self.state.scope,
                 label.as_str(self.buf),
@@ -3044,7 +3039,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         } else if accept!(self, Tag::Case) {
             let expr = self.assignment_expr()?;
             expect!(self, Tag::Colon);
-            let stmt = self.statement()?;
+            let stmt = self.after_label(in_block)?;
             let case_stmt = self.alloc(AstKind::Case { expr, stmt, idx: 0 });
 
             if let Some(cases) = self.state.cases.last_mut() {
@@ -3054,13 +3049,47 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         } else {
             expect!(self, Tag::Default);
             expect!(self, Tag::Colon);
-            let stmt = self.statement()?;
+            let stmt = self.after_label(in_block)?;
             let dflt_stmt = self.alloc(AstKind::Default { stmt });
             if let Some(cases) = self.state.cases.last_mut() {
                 cases.push(dflt_stmt);
             }
             Ok(dflt_stmt)
         }
+    }
+
+    // The statement which a label is on. One which is straight inside a block can
+    // also be on a declaration, or the end of the block. It's then on an empty
+    // statement, and the block carries on from there.
+    fn after_label(&mut self, in_block: bool) -> Result<AstId, Error> {
+        if !in_block {
+            return self.statement();
+        }
+
+        self.skip_extension()?;
+        if self.is_label() {
+            self.labelled_stmt(true)
+        } else if peek!(self, Tag::RightBrace) {
+            self.expect_c23(
+                "a label at the end of a block",
+                self.state.tokens[1],
+            )?;
+            Ok(self.alloc(AstKind::EmptyStmt))
+        } else if self.is_declaration()? {
+            self.expect_c23(
+                "a label before a declaration",
+                self.state.tokens[1],
+            )?;
+            Ok(self.alloc(AstKind::EmptyStmt))
+        } else {
+            self.statement()
+        }
+    }
+
+    fn is_label(&self) -> bool {
+        (peek!(self, Tag::Identifier) && peek2!(self, Tag::Colon))
+            || peek!(self, Tag::Case)
+            || peek!(self, Tag::Default)
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
@@ -3103,6 +3132,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         self.skip_extension()?;
         if self.is_declaration()? {
             self.declaration()
+        } else if self.is_label() {
+            Ok(vec![self.labelled_stmt(true)?])
         } else {
             Ok(vec![self.statement()?])
         }

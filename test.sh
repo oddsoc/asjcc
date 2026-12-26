@@ -49,7 +49,7 @@ run_tests() {
     done
 
     # These need C23.
-    for name in bool_names empty_initialisers unnamed_params; do
+    for name in bool_names empty_initialisers unnamed_params labels; do
         $cc -std=c23 -o target/$name tests/$name.c && target/$name \
             || echo "FAILED: tests/$name.c ($?)"
     done
@@ -82,7 +82,7 @@ run_tests() {
         || echo "FAILED: tests/many_errors.c"
 
     # Each of these has mistakes in it, and the errors for them in a text file.
-    for name in error_places error_recovery; do
+    for name in error_places error_recovery needs_c23; do
         $cc --validate tests/$name.c 2>&1 | sed 's/\x1b\[[0-9]*m//g' \
             | diff tests/$name.txt - \
             || echo "FAILED: tests/$name.c"
