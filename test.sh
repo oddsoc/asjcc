@@ -49,7 +49,7 @@ run_tests() {
     done
 
     # These need C23.
-    for name in bool_names; do
+    for name in bool_names empty_initialisers; do
         $cc -std=c23 -o target/$name tests/$name.c && target/$name \
             || echo "FAILED: tests/$name.c ($?)"
     done

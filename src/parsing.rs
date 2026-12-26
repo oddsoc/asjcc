@@ -209,6 +209,7 @@ struct ParserState<'buf> {
 
 pub struct Parser<'buf, 'sym> {
     buf: &'buf str,
+    standard: Standard,
     packing: &'buf Packing,
     state: ParserState<'buf>,
     arena: AstArena<'buf>,
@@ -310,6 +311,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     ) -> Result<Self, Error> {
         let mut parser = Self {
             buf,
+            standard,
             packing,
             state: ParserState {
                 tokeniser: Tokeniser::new(buf).with_standard(standard),
@@ -2361,18 +2363,24 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         expect!(self, Tag::LeftBrace);
 
         if peek!(self, Tag::RightBrace) {
-            return Err(error(Parsing(ParsingError::EmptyInitialiserList)));
+            // It doesn't say how long an array is.
+            if matches!(
+                self.arena[ci.type_spec].kind,
+                AstKind::Array {
+                    dimension: None,
+                    ..
+                }
+            ) {
+                return Err(error(Parsing(ParsingError::EmptyInitialiserList)));
+            }
+            self.expect_c23("an empty initialiser", self.state.tokens[1])?;
         }
 
         let mut next = 0;
-        loop {
+        while !peek!(self, Tag::RightBrace) {
             next = self.element_initialiser(&mut ci, next)?;
 
-            if peek!(self, Tag::RightBrace) {
-                break;
-            }
-            expect!(self, Tag::Comma);
-            if peek!(self, Tag::RightBrace) {
+            if !accept!(self, Tag::Comma) {
                 break;
             }
         }
@@ -2512,6 +2520,10 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
         expect!(self, Tag::LeftBrace);
 
+        if peek!(self, Tag::RightBrace) {
+            self.expect_c23("an empty initialiser", self.state.tokens[1])?;
+        }
+
         while !peek!(self, Tag::RightBrace) {
             let elem_initialiser = self.build_initialiser_for(type_spec);
             self.initialiser(elem_initialiser, type_spec)?;
@@ -2527,11 +2539,20 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
         expect!(self, Tag::RightBrace);
 
-        self.arena[initialiser].kind =
-            AstKind::CompoundInitialiser(CompoundInitialiser {
+        self.arena[initialiser].kind = match initialisers[..] {
+            [] => AstKind::Initialiser {
+                type_spec,
+                value: Some(self.alloc(AstKind::ConstInt(0))),
+            },
+            // The braces make no difference to a single value.
+            [ElementInitialiser { value, .. }] => {
+                self.arena[value].kind.clone()
+            }
+            _ => AstKind::CompoundInitialiser(CompoundInitialiser {
                 type_spec,
                 initialisers,
-            });
+            }),
+        };
 
         Ok(())
     }

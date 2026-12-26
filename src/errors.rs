@@ -120,6 +120,7 @@ pub enum ParsingError {
     InvalidInline,
     ExcessElementsInInitialiser,
     EmptyInitialiserList,
+    NeedsC23(&'static str),
     InvalidDesignator,
     DesignatorOutOfRange,
     InitialisingIncompleteType,
@@ -481,6 +482,9 @@ impl ParsingError {
             }
             ParsingError::EmptyInitialiserList => {
                 "cannot have an empty initialiser list".to_string()
+            }
+            ParsingError::NeedsC23(feature) => {
+                format!("{feature} needs -std=c23")
             }
             ParsingError::InitialisingIncompleteType => {
                 "cannot initialise a variable of incomplete type".to_string()

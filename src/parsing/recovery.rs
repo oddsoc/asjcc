@@ -23,9 +23,12 @@
 
 use super::{Parser, Tag};
 use crate::errors::{
-    Error, ErrorClass, MAX_ERRORS, ParsingError, SourceLoc, SymbolError,
+    Error, ErrorClass, MAX_ERRORS, ParsingError, SourceLoc, SymbolError, error,
+    error_at,
 };
+use crate::standard::Standard;
 use crate::symtab::ScopeId;
+use crate::tokenising::Token;
 
 // Where the parser was when it started something, such as a statement, which it can
 // recover from an error in.
@@ -134,6 +137,28 @@ impl Parser<'_, '_> {
         }
 
         Err(error)
+    }
+
+    // Reports something which is new in C23 if that isn't what's being compiled.
+    // It's still clear what it means, so nothing has to be skipped.
+    pub(super) fn expect_c23(
+        &mut self,
+        feature: &'static str,
+        token: Option<Token>,
+    ) -> Result<(), Error> {
+        if self.standard >= Standard::C23 {
+            return Ok(());
+        }
+
+        let class = ErrorClass::Parsing(ParsingError::NeedsC23(feature));
+        let error = match token {
+            Some(token) => error_at(token.loc, class),
+            None => error(class),
+        };
+        let start = self.start();
+        self.check_recoverable(&error, &start)?;
+        self.report(error, &start);
+        Ok(())
     }
 
     // Skips a token before an error has been reported, which has to be done first
