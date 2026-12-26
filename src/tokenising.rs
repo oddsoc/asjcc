@@ -105,6 +105,7 @@ fn keyword_map(ident: &str, standard: Standard) -> Tag {
         "__builtin_va_list" => VaList,
         "__extension__" => Extension,
         "__attribute" | "__attribute__" => Attribute,
+        "_Static_assert" => StaticAssert,
         "_Alignof" | "__alignof" | "__alignof__" => AlignOf,
         "__builtin_va_start" | "__builtin_c23_va_start" => {
             Builtin(BuiltinFn::VaStart)
@@ -249,6 +250,7 @@ fn keyword_map_ucn(source: &str, standard: Standard) -> Tag {
         b"__builtin_va_list" => VaList,
         b"__extension__" => Extension,
         b"__attribute" | b"__attribute__" => Attribute,
+        b"_Static_assert" => StaticAssert,
         b"_Alignof" | b"__alignof" | b"__alignof__" => AlignOf,
         b"__builtin_va_start" | b"__builtin_c23_va_start" => {
             Builtin(BuiltinFn::VaStart)

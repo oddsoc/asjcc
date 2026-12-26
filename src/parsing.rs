@@ -1141,6 +1141,11 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
     fn declaration(&mut self) -> Result<Vec<AstId>, Error> {
+        if peek!(self, Tag::StaticAssert) {
+            self.static_assert()?;
+            return Ok(vec![]);
+        }
+
         let specs = self.declaration_specifiers()?;
 
         // Without a name this only declares something if it's a struct or enum.
@@ -1153,6 +1158,37 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         }
 
         self.init_declarator_list(&specs)
+    }
+
+    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
+    fn static_assert(&mut self) -> Result<(), Error> {
+        expect!(self, Tag::StaticAssert);
+        let token = self.state.tokens[0].unwrap();
+
+        expect!(self, Tag::LeftParen);
+        let value = self.constant(&token)?;
+        expect!(self, Tag::Comma);
+        let message = self.message()?;
+        expect!(self, Tag::RightParen);
+
+        if value == 0 {
+            return Err(error_at(
+                token.loc,
+                Parsing(ParsingError::StaticAssertionFailed(message)),
+            ));
+        }
+
+        expect!(self, Tag::Semicolon);
+        Ok(())
+    }
+
+    fn message(&mut self) -> Result<String, Error> {
+        if !peek!(self, Tag::ConstString, _) {
+            return Err(self.error_at_next(ParsingError::ExpectedMessage));
+        }
+
+        let bytes = self.string_bytes()?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 
     fn is_storage_class(&self) -> bool {
@@ -1184,7 +1220,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         }
 
         // A label can have the same name as a type.
-        Ok(self.is_declspec() && !self.is_label())
+        Ok(peek!(self, Tag::StaticAssert)
+            || (self.is_declspec() && !self.is_label()))
     }
 
     fn is_type_after_next(&self) -> bool {
@@ -1878,11 +1915,18 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             return Err(self.error_at_next(ParsingError::EmptyMemberList));
         }
 
+        let mut is_valid = true;
         while !accept!(self, Tag::RightBrace) {
             let start = self.start();
             if let Err(e) = self.member_declaration(&mut members) {
                 self.recover(e, &start)?;
+                is_valid = false;
             }
+        }
+
+        // There might only have been assertions.
+        if members.is_empty() && is_valid {
+            return Err(self.error_at_next(ParsingError::EmptyMemberList));
         }
 
         Ok(members)
@@ -1894,6 +1938,10 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         members: &mut Vec<MemberDecl>,
     ) -> Result<(), Error> {
         self.skip_extension()?;
+        if peek!(self, Tag::StaticAssert) {
+            return self.static_assert();
+        }
+
         let specs = self.object_specifiers()?;
         let type_spec = specs.type_spec;
 
@@ -4038,6 +4086,11 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
     fn const_string(&mut self) -> Result<AstId, Error> {
+        let bytes = self.string_bytes()?;
+        Ok(self.string(bytes))
+    }
+
+    fn string_bytes(&mut self) -> Result<Vec<u8>, Error> {
         let mut bytes: Vec<u8> = Vec::new();
 
         // Adjacent string literals are concatenated. Each one is decoded on its
@@ -4057,7 +4110,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             }
         }
 
-        Ok(self.string(bytes))
+        Ok(bytes)
     }
 
     fn function_name(&mut self) -> Result<AstId, Error> {

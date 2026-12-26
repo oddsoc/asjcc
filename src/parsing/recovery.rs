@@ -297,6 +297,7 @@ impl Parser<'_, '_> {
         self.next_offset() != start.offset
             && self.state.parens <= start.parens
             && (self.is_declspec()
+                || self.next_is(Tag::StaticAssert)
                 || (start.braces > 0 && self.is_statement_keyword()))
     }
 
@@ -357,6 +358,7 @@ impl Parser<'_, '_> {
                 .is_some_and(|token| matches!(token.tag, Tag::Identifier))
         };
         self.is_declspec()
+            || self.next_is(Tag::StaticAssert)
             || (is_name(&self.state.tokens[1])
                 && is_name(&self.state.tokens[2]))
             || matches!(self.next_tag(), Some(Tag::Extension))

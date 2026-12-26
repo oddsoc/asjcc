@@ -121,6 +121,8 @@ pub enum ParsingError {
     ExcessElementsInInitialiser,
     EmptyInitialiserList,
     NeedsC23(&'static str),
+    StaticAssertionFailed(String),
+    ExpectedMessage,
     InvalidDesignator,
     DesignatorOutOfRange,
     InitialisingIncompleteType,
@@ -481,6 +483,12 @@ impl ParsingError {
             }
             ParsingError::EmptyInitialiserList => {
                 "cannot have an empty initialiser list".to_string()
+            }
+            ParsingError::ExpectedMessage => {
+                "expected a message in quotes".to_string()
+            }
+            ParsingError::StaticAssertionFailed(message) => {
+                format!("static assertion failed: {message}")
             }
             ParsingError::NeedsC23(feature) => {
                 format!("{feature} needs -std=c23")
