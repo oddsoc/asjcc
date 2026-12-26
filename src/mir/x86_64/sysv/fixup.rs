@@ -23,10 +23,10 @@
 
 use super::abi::SysvAbi;
 use super::mir::*;
+use super::walk::MirVisitor;
 use crate::errors::Error;
 use crate::mir::abi::Abi;
 use crate::walk::Pass;
-use crate::walk::mir::MirVisitor;
 
 // Rewrites instructions which can't be encoded, once it's known which operands
 // are in memory. The registers used to do so are never allocated.

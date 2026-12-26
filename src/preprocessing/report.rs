@@ -199,11 +199,13 @@ impl Preprocessor {
 mod tests {
     use super::*;
     use crate::standard::Standard;
+    use crate::target::Target;
     use std::path::Path;
 
     // Reports an error at some text in the output, or the preprocessor's error.
     fn report(files: &[(&str, &str)], wanted: &str) -> String {
-        let mut preprocessor = Preprocessor::new(Standard::default());
+        let mut preprocessor =
+            Preprocessor::new(Standard::default(), Target::default());
         for (path, text) in files {
             preprocessor.sources.add(Path::new(path), (*text).into());
         }
@@ -290,7 +292,8 @@ mod tests {
 
     #[test]
     fn locates_macros_where_they_are_used() {
-        let mut preprocessor = Preprocessor::new(Standard::default());
+        let mut preprocessor =
+            Preprocessor::new(Standard::default(), Target::default());
         let text = "#define F(x) (x + y)\n#define G F(1)\n\n  G;\n";
         preprocessor.sources.add(Path::new("a.c"), text.into());
         let output = preprocessor.run(Path::new("a.c")).unwrap().unwrap();

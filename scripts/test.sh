@@ -142,6 +142,11 @@ run_tests() {
             || echo "FAILED: tests/$name.c isn't the same every time"
     done
 
+    # Naming the default target shouldn't change anything.
+    check target --target=x86_64-linux-gnu tests/values.c
+    $cc --target=unknown -S tests/values.c 2>/dev/null \
+        && echo "FAILED: an unknown target was accepted"
+
     # A failed link must be reported.
     $cc -o target/undefined_symbol tests/undefined_symbol.c 2>/dev/null \
         && echo "FAILED: tests/undefined_symbol.c linked"

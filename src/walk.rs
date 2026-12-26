@@ -23,7 +23,6 @@
 
 pub mod air;
 pub mod ast;
-pub mod mir;
 
 use crate::errors::Error;
 

@@ -27,17 +27,17 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::abi::set_abi;
 use crate::errors::Error;
 use crate::expr::Folder;
 use crate::preprocessing::{Preprocessor, PreprocessorOption, pad};
 use crate::standard::Standard;
+use crate::target::Target;
 use crate::tokenising::*;
 use crate::walk::Pass;
 use crate::{
     air::AirGenerator, air::optimise::Optimisations, air::optimise::optimise,
-    air::ssa, air::tac::TacGenerator, asm::x86_64::linux::asm,
-    mir::MirGenerator, mir::abi::set_abi, mir::x86_64::sysv::SysvAbi,
-    mir::x86_64::sysv::mir::MirGenerator as Codegen,
+    air::ssa, air::tac::TacGenerator,
 };
 use crate::{ast::*, parsing::Parser, semantics::*, symtab::SymTab, types::*};
 
@@ -56,6 +56,7 @@ pub struct Config {
     pub optimise: Optimisations,
     pub debug: bool,
     pub standard: Standard,
+    pub target: Target,
 }
 
 fn usage(program: &str) {
@@ -71,6 +72,7 @@ fn usage(program: &str) {
     eprintln!("  -c                 Compile only; do not link");
     eprintln!("  -g                 Include information for debuggers");
     eprintln!("  -std=<standard>    Compile c17, the default, or c23");
+    eprintln!("  --target=<target>  Compile for x86_64-linux-gnu, the default");
     eprintln!("  --optimize         Enable all of the optimisations below");
     eprintln!("  --fold-constants   Evaluate constant expressions");
     eprintln!("  --eliminate-unreachable-code");
@@ -178,6 +180,13 @@ pub fn parse_args(args: &[String]) -> (Vec<Translation>, Config) {
                         std::process::exit(1);
                     });
             }
+            _ if arg.starts_with("--target=") => {
+                let name = &arg["--target=".len()..];
+                config.target = Target::from_name(name).unwrap_or_else(|| {
+                    eprintln!("unknown target: {}", name);
+                    std::process::exit(1);
+                });
+            }
             _ if arg.starts_with('-') => {
                 eprintln!("unknown option: {}", arg);
                 std::process::exit(1);
@@ -252,7 +261,8 @@ struct Source {
 
 impl Source {
     fn load(c_file: &Path, config: &Config) -> Self {
-        let mut preprocessor = Preprocessor::new(config.standard);
+        let mut preprocessor =
+            Preprocessor::new(config.standard, config.target);
         let result = preprocessor
             .add_predefined()
             .and_then(|()| {
@@ -386,8 +396,7 @@ fn codegen(translations: &[Translation], config: &Config) {
             println!("Tac: {:#?}", ir);
         }
 
-        let mut codegen = Codegen::new();
-        let mir = codegen.lower(ir);
+        let mir = config.target.generate(ir);
         if debug {
             println!("Mir: {:#?}", mir);
         }
@@ -415,7 +424,7 @@ fn codegen(translations: &[Translation], config: &Config) {
             None => c_file.with_extension("s"),
         };
         let s_file = s_file.to_str().unwrap().to_string();
-        asm::emit(&s_file, mir);
+        mir.emit(&s_file);
         s_files.push(s_file);
     }
 
@@ -442,13 +451,14 @@ fn assemble_cc(
     link: bool,
     config: &Config,
 ) -> bool {
-    let mut cmd = Command::new("cc");
+    let (linker, options) = config.target.linker();
+    let mut cmd = Command::new(linker);
 
     if !link {
         cmd.arg("-c");
     }
 
-    cmd.args(s_files).arg("-no-pie").arg("-o").arg(output);
+    cmd.args(s_files).args(options).arg("-o").arg(output);
 
     for lib in &config.link_to {
         cmd.arg(format!("-l{}", lib));
@@ -464,7 +474,7 @@ fn assemble_cc(
 }
 
 pub fn run(translations: &[Translation], config: &Config) {
-    set_abi(&SysvAbi);
+    set_abi(config.target.abi());
 
     if config.preprocess {
         preprocess_only(translations, config);

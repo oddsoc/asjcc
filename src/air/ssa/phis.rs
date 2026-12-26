@@ -406,7 +406,7 @@ mod tests {
     use super::*;
     use crate::abi::set_abi;
     use crate::air::ssa::build;
-    use crate::mir::x86_64::sysv::SysvAbi;
+    use crate::target::Target;
     use crate::types::int_type;
 
     // Builds and runs functions with a few kinds of instruction.
@@ -418,7 +418,7 @@ mod tests {
 
     impl Code {
         fn new(params: &[&str]) -> Self {
-            set_abi(&SysvAbi);
+            set_abi(Target::default().abi());
             let mut code = Self {
                 stage: AirStage {
                     tac: TacArena {

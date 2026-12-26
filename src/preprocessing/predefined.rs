@@ -45,16 +45,6 @@ const PREDEFINED: &str = r#"
 #define __STDC_EMBED_EMPTY__ 2
 #define __STRICT_ANSI__ 1
 
-#define __x86_64__ 1
-#define __x86_64 1
-#define __amd64__ 1
-#define __amd64 1
-#define __linux__ 1
-#define __linux 1
-#define __gnu_linux__ 1
-#define __unix__ 1
-#define __unix 1
-#define __ELF__ 1
 #define __LP64__ 1
 #define _LP64 1
 #define __USER_LABEL_PREFIX__
@@ -87,7 +77,6 @@ const PREDEFINED: &str = r#"
 #define __SIZEOF_WCHAR_T__ 4
 #define __SIZEOF_WINT_T__ 4
 #define __FLT_EVAL_METHOD__ 0
-#define __LDBL_MANT_DIG__ 64
 
 #define __SIZE_TYPE__ long unsigned int
 #define __PTRDIFF_TYPE__ long int
@@ -159,7 +148,9 @@ impl Preprocessor {
     pub fn add_predefined(&mut self) -> Result<()> {
         let path = Path::new("<built-in>");
         let version = self.standard.version();
-        let text = format!("{PREDEFINED}#define __STDC_VERSION__ {version}\n");
+        let macros = self.target.macros();
+        let text =
+            format!("{macros}{PREDEFINED}#define __STDC_VERSION__ {version}\n");
         let file = self.sources.add(path, text.into());
         file.is_system.set(true);
         self.process(Scanner::new(file, None))

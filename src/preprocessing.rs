@@ -43,6 +43,7 @@ use std::time::SystemTime;
 
 use crate::errors::{Error, ErrorClass, PreprocessingError};
 use crate::standard::Standard;
+use crate::target::Target;
 use directives::Condition;
 use include::Directories;
 use macros::{BUILTINS, Macro, MacroKind};
@@ -120,6 +121,7 @@ pub enum PreprocessorOption {
 #[derive(Debug, Default)]
 pub struct Preprocessor {
     standard: Standard,
+    target: Target,
     sources: Sources,
     macros: HashMap<Box<str>, Rc<Macro>>,
     main_path: PathBuf,
@@ -138,10 +140,11 @@ pub struct Preprocessor {
 }
 
 impl Preprocessor {
-    pub fn new(standard: Standard) -> Self {
+    pub fn new(standard: Standard, target: Target) -> Self {
         let mut preprocessor = Self {
             standard,
-            directories: Directories::new(),
+            target,
+            directories: Directories::new(target),
             ..Self::default()
         };
         preprocessor.add_own_headers();
@@ -548,7 +551,8 @@ fn preprocess_text(text: &str) -> std::result::Result<Vec<String>, String> {
 fn preprocess_files(
     files: &[(&str, &str)],
 ) -> std::result::Result<Vec<String>, String> {
-    let mut preprocessor = Preprocessor::new(Standard::default());
+    let mut preprocessor =
+        Preprocessor::new(Standard::default(), Target::default());
     for (path, text) in files {
         preprocessor.sources.add(Path::new(path), (*text).into());
     }

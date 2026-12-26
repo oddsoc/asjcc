@@ -40,6 +40,7 @@ pub mod preprocessing;
 pub mod semantics;
 pub mod standard;
 pub mod symtab;
+pub mod target;
 pub mod token;
 pub mod tokenising;
 pub mod types;

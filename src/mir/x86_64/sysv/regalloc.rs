@@ -24,11 +24,11 @@
 use std::collections::{BTreeSet, HashMap};
 
 use super::mir::*;
+use super::walk::MirVisitor;
 use crate::bitset::BitSet;
 use crate::errors::Error;
 use crate::flow::{self, Block, Flow};
 use crate::walk::Pass;
-use crate::walk::mir::MirVisitor;
 
 const GP_REGS: [Register; 12] = [
     Register::Rax,

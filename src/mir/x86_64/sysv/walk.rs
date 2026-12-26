@@ -21,8 +21,8 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
+use super::mir::*;
 use crate::errors::Error;
-use crate::mir::x86_64::sysv::mir::*;
 use crate::walk::{Pass, Tree};
 
 impl Tree for MirStage {

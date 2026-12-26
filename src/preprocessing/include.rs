@@ -31,6 +31,7 @@ use super::source::{Context, Sources};
 use super::{Layer, LayerKind, OpenFile, Preprocessor, Result};
 use crate::errors::PreprocessingError::*;
 use crate::parsing::{attribute_name, supports_attribute};
+use crate::target::Target;
 use crate::tokenising::TokenTag;
 
 // The headers which are part of the compiler, which look as if they're in a
@@ -48,12 +49,6 @@ const OWN_HEADERS: [(&str, &str); 8] = [
     ("tgmath.h", include_str!("../../include/tgmath.h")),
 ];
 
-const SYSTEM_DIRECTORIES: [&str; 3] = [
-    "/usr/local/include",
-    "/usr/include/x86_64-linux-gnu",
-    "/usr/include",
-];
-
 const MAX_INCLUDE_DEPTH: usize = 200;
 
 // Where headers are looked for, in order. Those from -I are before the others.
@@ -64,8 +59,9 @@ pub struct Directories {
 }
 
 impl Directories {
-    pub fn new() -> Self {
-        let paths = [OWN_DIRECTORY].into_iter().chain(SYSTEM_DIRECTORIES);
+    pub fn new(target: Target) -> Self {
+        let system = target.system_directories();
+        let paths = std::iter::once(&OWN_DIRECTORY).chain(system);
         Self {
             paths: paths.map(PathBuf::from).collect(),
             nr_added: 0,
@@ -640,7 +636,8 @@ mod tests {
 
     #[test]
     fn reads_embed_parameters() {
-        let mut preprocessor = Preprocessor::new(Standard::default());
+        let mut preprocessor =
+            Preprocessor::new(Standard::default(), Target::default());
         let text = "limit(1 + 1) __prefix__(a, (b)) gnu::offset(1) if_empty()";
         let file = preprocessor.sources.add(Path::new("a.c"), text.into());
         let mut scanner = Scanner::new(file, None);

@@ -35,6 +35,8 @@ use crate::mir::x86_64::sysv::mir::{
     operand_size,
 };
 
+use crate::target::Code;
+
 fn fmt_inst(
     f: &mut std::fmt::Formatter<'_>,
     args: std::fmt::Arguments<'_>,
@@ -645,7 +647,13 @@ fn emit_lines(
     writeln!(file, "\t.cfi_endproc").unwrap();
 }
 
-pub fn emit(filepath: &str, stage: &MirStage) {
+impl Code for MirStage {
+    fn emit(&self, filepath: &str) {
+        emit(filepath, self);
+    }
+}
+
+fn emit(filepath: &str, stage: &MirStage) {
     let mut file = std::fs::File::create(filepath).unwrap();
     let path = Path::new(filepath);
     let filename = path.file_stem().unwrap().to_str().unwrap();
