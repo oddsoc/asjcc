@@ -264,7 +264,7 @@ impl<'a> Function<'a> {
                     .collect();
             }
             Op::JmpIndirect(target, _) => self.read(*target, &mut info),
-            Op::Ret(results) => info.reads = regs(results),
+            Op::Ret(results, _) => info.reads = regs(results),
             Op::PushBytes(_)
             | Op::PopBytes(_)
             | Op::Jmp(_)
@@ -288,7 +288,7 @@ impl<'a> Function<'a> {
                     Op::Jmp(_)
                         | Op::JmpIndirect(..)
                         | Op::Jcc { .. }
-                        | Op::Ret(_)
+                        | Op::Ret(..)
                 )
             );
             let end = if is_end { pos + 1 } else { pos };
@@ -319,7 +319,7 @@ impl<'a> Function<'a> {
                 Mir::Op(Op::Jcc { label, .. }) => {
                     (std::slice::from_ref(label), true)
                 }
-                Mir::Op(Op::Ret(_)) => (&[][..], false),
+                Mir::Op(Op::Ret(..)) => (&[][..], false),
                 _ => (&[][..], true),
             };
             block
@@ -629,6 +629,7 @@ impl RegisterAllocator {
         stage: &MirStage,
         body: &[MirId],
         mut stack: usize,
+        alignment: usize,
     ) -> (Vec<Register>, usize) {
         let mut func = Function::new(stage, body);
 
@@ -679,7 +680,8 @@ impl RegisterAllocator {
 
         // The saved registers are pushed after making space for the rest.
         let saved_size = saved.len() * 8;
-        let stack = (stack + saved_size).next_multiple_of(16) - saved_size;
+        let stack =
+            (stack + saved_size).next_multiple_of(alignment) - saved_size;
 
         (saved, stack)
     }
@@ -709,12 +711,18 @@ impl MirVisitor for RegisterAllocator {
         stage: &mut MirStage,
         id: MirId,
     ) -> Result<(), Error> {
-        let Mir::Object(Object::Function { mir, stack, .. }) = &stage.mir[id]
+        let Mir::Object(Object::Function {
+            mir,
+            stack,
+            alignment,
+            ..
+        }) = &stage.mir[id]
         else {
             unreachable!()
         };
 
-        let (new_saved, new_stack) = self.allocate(stage, mir, *stack);
+        let (new_saved, new_stack) =
+            self.allocate(stage, mir, *stack, *alignment);
 
         if let Mir::Object(Object::Function { saved, stack, .. }) =
             &mut stage.mir.arena[id.0]

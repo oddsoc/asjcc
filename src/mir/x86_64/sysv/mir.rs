@@ -27,7 +27,7 @@ use super::abi::SysvAbi;
 use super::addressing::{find_foldable, pseudo_name};
 use super::fixup::Fixup;
 use super::regalloc::RegisterAllocator;
-use crate::air::tac::{self, AirStage, Tac, TacArena, TacId};
+use crate::air::tac::{self, AirStage, Alignments, Tac, TacArena, TacId};
 use crate::mir::MirGenerator as AbstractMirGenerator;
 use crate::mir::abi::Abi;
 
@@ -315,7 +315,8 @@ pub enum FpuOp {
 #[derive(Debug, PartialEq, Clone)]
 pub enum Op {
     // The registers which hold the result.
-    Ret(Vec<Register>),
+    // The registers with the result, and whether the frame was aligned.
+    Ret(Vec<Register>, bool),
     Lea(MirId, MirId, usize),
     Mov(MirId, MirId, usize),
     MovFp(MirId, MirId, usize),
@@ -374,6 +375,8 @@ pub enum Object {
         name: String,
         global: bool,
         stack: usize,
+        // Anything over the ABI's needs setting up at the start.
+        alignment: usize,
         saved: Vec<Register>,
         mir: Vec<MirId>,
     },
@@ -423,8 +426,8 @@ struct VarArgs {
     reg_save_area: MirId,
     gp_offset: usize,
     fp_offset: usize,
-    // Where the extra arguments start on the stack, from the frame pointer.
-    stack_offset: i32,
+    // Where the extra arguments start in those on the stack.
+    stack_offset: usize,
 }
 
 const GP_ARG_REGS: [Register; 6] = [
@@ -524,6 +527,9 @@ pub struct MirGenerator {
     fp_consts: Vec<(Object, usize)>,
     jump_tables: Vec<MirId>,
     stack_top: i32,
+    // What the frame of the current function is aligned to.
+    frame_alignment: usize,
+    alignments: Alignments,
     tac_arena: TacArena,
     abi: SysvAbi,
 }
@@ -698,12 +704,9 @@ impl MirGenerator {
             self.pseudo(size, is_fp_type(ty))
         } else {
             let stack_align = self.abi.stack_alignment();
-            let align = if size >= stack_align {
-                stack_align
-            } else {
-                alignment_of(ty)
-            };
-            self.stack_slot(size, align)
+            let align = if size >= stack_align { stack_align } else { 1 };
+            let asked = self.alignments.get(name).copied().unwrap_or(1);
+            self.stack_slot(size, align.max(alignment_of(ty)).max(asked))
         };
 
         self.var_map.insert(name.to_string(), var);
@@ -1615,7 +1618,7 @@ impl MirGenerator {
             .map(|arg| self.operand_type(*arg))
             .collect();
         let (stack_offsets, stack_size) = stack_arg_layout(&stack_tys);
-        let stack_end = stack_size.next_multiple_of(self.abi.stack_alignment());
+        let stack_end = stack_size.next_multiple_of(self.frame_alignment);
 
         // Either the name of a function, or a register which points to one.
         let is_direct = matches!(&self.tac_arena[func],
@@ -1685,16 +1688,21 @@ impl MirGenerator {
         }
     }
 
+    fn ret(&mut self, results: Vec<Register>) {
+        let is_aligned = self.is_frame_aligned();
+        self.emit_op(Op::Ret(results, is_aligned));
+    }
+
     fn return_stmt(&mut self, ty: &TypeRef, value: Option<TacId>) {
         let Some(value) = value else {
-            self.emit_op(Op::Ret(Vec::new()));
+            self.ret(Vec::new());
             return;
         };
 
         let v0 = self.operand(value);
         if returns_long_double(ty) {
             self.emit_op(Op::Fld(v0, 16));
-            self.emit_op(Op::Ret(Vec::new()));
+            self.ret(Vec::new());
             return;
         }
 
@@ -1715,7 +1723,7 @@ impl MirGenerator {
             }
         }
 
-        self.emit_op(Op::Ret(regs));
+        self.ret(regs);
     }
 
     fn op(&mut self, op: &tac::Op) {
@@ -1929,6 +1937,37 @@ impl MirGenerator {
         self.alloc(Mir::Operand(mem, size_of(&member.ty)))
     }
 
+    // Finds the arguments which this function was passed on the stack, giving
+    // a register and what they start at from it.
+    fn incoming_args(&mut self) -> (MirId, usize) {
+        let rbp = self.reg(Register::Rbp, 8);
+        if !self.is_frame_aligned() {
+            // They're above the return address and the saved rbp.
+            return (rbp, 16);
+        }
+
+        // What rsp was, which points at the return address.
+        let saved = self.alloc(Mir::Operand(Operand::Mem(rbp, 8), 8));
+        let base = self.pseudo(8, false);
+        self.mov(saved, base);
+        (base, 8)
+    }
+
+    fn incoming_arg(
+        &mut self,
+        (base, start): (MirId, usize),
+        off: usize,
+        size: usize,
+    ) -> MirId {
+        let mem = Operand::Mem(base, (start + off) as i32);
+        self.alloc(Mir::Operand(mem, size))
+    }
+
+    // Whether the frame is aligned to more than the caller makes sure of.
+    fn is_frame_aligned(&self) -> bool {
+        self.frame_alignment > self.abi.stack_alignment()
+    }
+
     fn va_start(&mut self, list: TacId) {
         let list = self.operand(list);
         let list = self.address_in_reg(list);
@@ -1945,9 +1984,8 @@ impl MirGenerator {
             self.mov(v0, v1);
         }
 
-        let rbp = self.reg(Register::Rbp, 8);
-        let stack =
-            self.alloc(Mir::Operand(Operand::Mem(rbp, stack_offset), 8));
+        let base = self.incoming_args();
+        let stack = self.incoming_arg(base, stack_offset, 8);
 
         for (member, value) in
             [("overflow_arg_area", stack), ("reg_save_area", area)]
@@ -2101,6 +2139,7 @@ impl MirGenerator {
         name: &str,
         global: bool,
         return_ty: &TypeRef,
+        alignment: usize,
         params: &[TacId],
         body: &[TacId],
     ) {
@@ -2112,6 +2151,7 @@ impl MirGenerator {
             find_foldable(&self.tac_arena, body, &self.nr_uses, &self.aliased);
         self.pointees.clear();
         self.stack_top = 0;
+        self.frame_alignment = alignment.max(self.abi.stack_alignment());
         let saved_mir_len = self.mir_ids.len();
 
         let returns_in_memory =
@@ -2137,7 +2177,6 @@ impl MirGenerator {
             self.store_eightbyte(&ty, reg, v0, idx);
         }
 
-        // Those on the stack are above the return address and saved rbp.
         let stack_tys: Vec<TypeRef> = locs
             .stack
             .iter()
@@ -2145,18 +2184,19 @@ impl MirGenerator {
             .collect();
         let (stack_offsets, stack_size) = stack_arg_layout(&stack_tys);
 
-        for (idx, param) in locs.stack.into_iter().enumerate() {
-            let ty = &stack_tys[idx];
-            let off = 16 + stack_offsets[idx] as i32;
-            let v0 = self.operand(param);
-            let rbp = self.reg(Register::Rbp, 8);
-            let v1 =
-                self.alloc(Mir::Operand(Operand::Mem(rbp, off), size_of(ty)));
-            self.copy(ty, v1, v0);
+        if !stack_tys.is_empty() {
+            let base = self.incoming_args();
+            for (idx, param) in locs.stack.into_iter().enumerate() {
+                let ty = &stack_tys[idx];
+                let v0 = self.operand(param);
+                let v1 =
+                    self.incoming_arg(base, stack_offsets[idx], size_of(ty));
+                self.copy(ty, v1, v0);
+            }
         }
 
         if let Some(var_args) = &mut self.var_args {
-            var_args.stack_offset = 16 + stack_size as i32;
+            var_args.stack_offset = stack_size;
         }
 
         let mut ops = body.iter().copied().peekable();
@@ -2175,6 +2215,7 @@ impl MirGenerator {
             name: name.to_owned(),
             global,
             stack: -self.stack_top as usize,
+            alignment: self.frame_alignment,
             saved: Vec::new(),
             mir: body_mir,
         }));
@@ -2229,19 +2270,20 @@ impl MirGenerator {
         name: &str,
         global: bool,
         read_only: bool,
+        alignment: usize,
         init: TacId,
         ty: &TypeRef,
     ) {
-        let (init_list, alignment) = match &mut self.tac_arena.arena[init.0] {
-            Tac::Object(tac::Object::StaticInitList(list, align)) => {
-                (std::mem::take(list), *align)
+        let init_list = match &mut self.tac_arena.arena[init.0] {
+            Tac::Object(tac::Object::StaticInitList(list)) => {
+                std::mem::take(list)
             }
             _ => return,
         };
 
         let stack_align = self.abi.stack_alignment();
         let alignment = if is_array_type(ty) && size_of(ty) >= stack_align {
-            stack_align
+            alignment.max(stack_align)
         } else {
             alignment
         };
@@ -2272,16 +2314,19 @@ impl MirGenerator {
                 name,
                 global,
                 return_ty,
+                alignment,
                 params,
                 tac,
-            }) => self.function(&name, global, &return_ty, &params, &tac),
-            Tac::Object(tac::Object::Data(
+            }) => self
+                .function(&name, global, &return_ty, alignment, &params, &tac),
+            Tac::Object(tac::Object::Data {
                 ty,
                 name,
                 global,
                 read_only,
+                alignment,
                 init,
-            )) => self.data(&name, global, read_only, init, &ty),
+            }) => self.data(&name, global, read_only, alignment, init, &ty),
             Tac::Meta(tac::Meta::Label(idx)) => {
                 let label = self.label(idx);
                 self.emit(label);
@@ -2311,6 +2356,8 @@ impl AbstractMirGenerator for MirGenerator {
             fp_consts: Vec::new(),
             jump_tables: Vec::new(),
             stack_top: 0,
+            frame_alignment: 0,
+            alignments: Alignments::new(),
             tac_arena: TacArena {
                 arena: vec![],
                 top_level: vec![],
@@ -2332,6 +2379,7 @@ impl AbstractMirGenerator for MirGenerator {
             .max()
             .unwrap_or(0);
         self.tac_arena = tac;
+        self.alignments = stage.alignments;
         for &tac_id in &top_level {
             self.lower_node(tac_id);
         }

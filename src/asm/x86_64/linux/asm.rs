@@ -27,6 +27,8 @@ use std::io::Write;
 use std::path::Path;
 
 use crate::asm::syntax::pad_inst;
+use crate::mir::abi::Abi;
+use crate::mir::x86_64::sysv::abi::SysvAbi;
 use crate::mir::x86_64::sysv::mir::{
     FpuOp, Meta, Mir, MirArena, MirId, MirStage, Object, Op, Operand,
 };
@@ -382,11 +384,15 @@ impl<'a> AsmMir<'a> {
             }
 
             // Return
-            Op::Ret(_) => {
+            Op::Ret(_, is_aligned) => {
                 fmt_inst(f, format_args!("\tmovq\t%rbp, %rsp"))?;
                 f.write_char('\n')?;
                 fmt_inst(f, format_args!("\tpopq\t%rbp"))?;
                 f.write_char('\n')?;
+                if *is_aligned {
+                    fmt_inst(f, format_args!("\tpopq\t%rsp"))?;
+                    f.write_char('\n')?;
+                }
                 fmt_inst(f, format_args!("\tret"))
             }
         }
@@ -622,6 +628,7 @@ pub fn emit(filepath: &str, stage: &MirStage) {
                 name,
                 global,
                 stack,
+                alignment,
                 mir,
                 ..
             }) => {
@@ -632,6 +639,18 @@ pub fn emit(filepath: &str, stage: &MirStage) {
                 writeln!(file, "\t.type {}, @function", name).unwrap();
                 writeln!(file, "{}:", name).unwrap();
 
+                // The frame starts at a multiple of the alignment, with what
+                // rsp was above the saved rbp.
+                if *alignment > SysvAbi.stack_alignment() {
+                    for inst in [
+                        "\tmovq\t%rsp, %r10",
+                        &format!("\tandq\t$-{}, %rsp", alignment),
+                        &format!("\tsubq\t${}, %rsp", alignment - 16),
+                        "\tpushq\t%r10",
+                    ] {
+                        writeln!(file, "{}", pad_inst(inst)).unwrap();
+                    }
+                }
                 writeln!(file, "{}", pad_inst("\tpushq\t%rbp")).unwrap();
                 writeln!(file, "{}", pad_inst("\tmovq\t%rsp, %rbp")).unwrap();
                 writeln!(

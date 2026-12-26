@@ -389,15 +389,24 @@ pub enum Operand {
 #[derive(Debug, Clone)]
 pub enum Object {
     StaticInit(TypeRef, TacId),
-    StaticInitList(Vec<TacId>, usize),
+    StaticInitList(Vec<TacId>),
     Function {
         name: String,
         global: bool,
         return_ty: TypeRef,
+        // The most which anything it keeps on the stack needs.
+        alignment: usize,
         params: Vec<TacId>,
         tac: Vec<TacId>,
     },
-    Data(TypeRef, String, bool, bool, TacId),
+    Data {
+        ty: TypeRef,
+        name: String,
+        global: bool,
+        read_only: bool,
+        alignment: usize,
+        init: TacId,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -427,9 +436,13 @@ impl std::ops::Index<TacId> for TacArena {
     }
 }
 
+// The variables which were asked to be aligned to more than their types need.
+pub type Alignments = HashMap<String, usize>;
+
 #[derive(Debug)]
 pub struct AirStage {
     pub tac: TacArena,
+    pub alignments: Alignments,
 }
 
 pub struct TacGenerator {
@@ -442,6 +455,7 @@ pub struct TacGenerator {
     pub arena: Vec<Tac>,
     tac_code: Vec<TacId>,
     symtab: Option<Rc<SymTab>>,
+    alignments: Alignments,
 }
 
 impl AirGenerator for TacGenerator {
@@ -457,10 +471,12 @@ impl AirGenerator for TacGenerator {
             arena: Vec::new(),
             tac_code: Vec::new(),
             symtab: None,
+            alignments: Alignments::new(),
         }
     }
 
     fn lower(&mut self, stage: AstStage) -> Self::Air {
+        self.alignments = stage.symtab.alignments();
         self.symtab = Some(Rc::new(stage.symtab));
         let mut scope: Option<ScopeId> = None;
         self.tac_code.clear();
@@ -479,6 +495,7 @@ impl AirGenerator for TacGenerator {
                 arena: std::mem::take(&mut self.arena),
                 top_level: std::mem::take(&mut self.tac_code),
             },
+            alignments: std::mem::take(&mut self.alignments),
         }
     }
 }
@@ -561,14 +578,53 @@ impl TacGenerator {
         self.named_label(&label)
     }
 
+    fn align(&mut self, name: &str, alignment: u32) {
+        if alignment > 0 {
+            self.alignments.insert(name.to_string(), alignment as usize);
+        }
+    }
+
+    fn alignment(&self, ty: &TypeRef, name: &str) -> usize {
+        let asked = self.alignments.get(name).copied().unwrap_or(1);
+        alignment_of(ty).max(asked)
+    }
+
+    // The most which is needed by the variables used since this point, and the
+    // arguments passed.
+    fn stack_alignment(&self, start: usize) -> usize {
+        let of_operand = |id: &TacId| match &self.arena[id.0] {
+            Tac::Operand(Operand::Sym(ty, _)) => alignment_of(ty),
+            _ => 1,
+        };
+
+        self.arena[start..]
+            .iter()
+            .map(|node| match node {
+                Tac::Operand(Operand::Pseudo(ty, name)) => {
+                    self.alignment(ty, name)
+                }
+                Tac::Op(Op::Call { args, .. }) => {
+                    args.iter().map(of_operand).max().unwrap_or(1)
+                }
+                _ => 1,
+            })
+            .max()
+            .unwrap_or(1)
+    }
+
     fn tmp_var(&mut self, ty: TypeRef) -> TacId {
         self.tmp_object(unqualified_type(&ty))
     }
 
     fn tmp_object(&mut self, ty: TypeRef) -> TacId {
+        let name = self.tmp_name();
+        self.alloc(Tac::Operand(Operand::Pseudo(ty, name)))
+    }
+
+    fn tmp_name(&mut self) -> String {
         let name = format!(".tmp.{}", self.tmp_idx);
         self.tmp_idx += 1;
-        self.alloc(Tac::Operand(Operand::Pseudo(ty, name)))
+        name
     }
 
     fn pseudo_name(symtab: &SymTab, sym: SymId) -> String {
@@ -2518,8 +2574,8 @@ impl TacGenerator {
             AstKind::Identifier { name, .. } => {
                 result = self.identifier(arena, node, expr_id, name);
             }
-            AstKind::CompoundLiteral { init, .. } => {
-                result = self.compound_literal(arena, expr_id, *init);
+            AstKind::CompoundLiteral { .. } => {
+                result = self.compound_literal(arena, expr_id);
             }
             AstKind::Comma {
                 left: lhs,
@@ -2673,6 +2729,7 @@ impl TacGenerator {
 
         let saved_label_map = std::mem::take(&mut self.label_map);
         let body_start = self.tac_code.len();
+        let arena_start = self.arena.len();
 
         let TypeKind::Function {
             param_tys,
@@ -2734,6 +2791,7 @@ impl TacGenerator {
             name: arena.token_str(name).to_string(),
             global,
             return_ty: return_ty.clone(),
+            alignment: self.stack_alignment(arena_start),
             params: tac_params,
             tac: body_tac,
         }));
@@ -3101,23 +3159,32 @@ impl TacGenerator {
         }
     }
 
-    fn compound_literal(
-        &mut self,
-        arena: &AstArena,
-        id: AstId,
-        init: AstId,
-    ) -> TacId {
+    fn compound_literal(&mut self, arena: &AstArena, id: AstId) -> TacId {
+        let AstKind::CompoundLiteral {
+            init, alignment, ..
+        } = arena[id].kind
+        else {
+            unreachable!()
+        };
         let ty = arena[id].ty.clone();
 
         if is_static_literal(arena, id) {
             self.literals.push(id);
-            let name = format!(".LC{}", id.0);
+            let name = Self::literal_name(id);
+            self.align(&name, alignment);
             return self.alloc(Tac::Operand(Operand::Sym(ty, name)));
         }
 
-        let object = self.tmp_object(ty.clone());
+        let name = self.tmp_name();
+        self.align(&name, alignment);
+        let object =
+            self.alloc(Tac::Operand(Operand::Pseudo(ty.clone(), name)));
         self.initialise_object(arena, &ty, init, object);
         object
+    }
+
+    fn literal_name(id: AstId) -> String {
+        format!(".LL{}", id.0)
     }
 
     fn stmt_or_decl(&mut self, arena: &AstArena, ast: AstId) {
@@ -3221,13 +3288,14 @@ impl TacGenerator {
                             Some(StorageClass::Static)
                         );
 
-                        return Some(self.alloc(Tac::Object(Object::Data(
-                            ty.clone(),
-                            name.to_string(),
+                        return Some(self.alloc(Tac::Object(Object::Data {
+                            alignment: self.alignment(&ty, name),
+                            ty,
+                            name: name.to_string(),
                             global,
-                            false,
-                            init_value,
-                        ))));
+                            read_only: false,
+                            init: init_value,
+                        })));
                     }
                 }
             } else if let Some(node) = sym_as_node(symtab, sym) {
@@ -3252,17 +3320,16 @@ impl TacGenerator {
 
                     let init_list: Vec<TacId> = vec![scalar_init];
 
-                    let list = self.alloc(Tac::Object(Object::StaticInitList(
-                        init_list,
-                        alignment_of(&ty),
-                    )));
-                    let data = self.alloc(Tac::Object(Object::Data(
+                    let list = self
+                        .alloc(Tac::Object(Object::StaticInitList(init_list)));
+                    let data = self.alloc(Tac::Object(Object::Data {
+                        alignment: self.alignment(&ty, name),
                         ty,
-                        name.to_string(),
+                        name: name.to_string(),
                         global,
-                        false,
-                        list,
-                    )));
+                        read_only: false,
+                        init: list,
+                    }));
 
                     return Some(data);
                 }
@@ -3284,12 +3351,17 @@ impl TacGenerator {
             let AstKind::CompoundLiteral { init, .. } = arena[id].kind else {
                 unreachable!()
             };
-            let name = format!(".LC{}", id.0);
+            let name = Self::literal_name(id);
             let ty = arena[id].ty.clone();
             let value = self.static_init(arena, &ty, init);
-            code.push(self.alloc(Tac::Object(Object::Data(
-                ty, name, false, false, value,
-            ))));
+            code.push(self.alloc(Tac::Object(Object::Data {
+                alignment: self.alignment(&ty, &name),
+                ty,
+                name,
+                global: false,
+                read_only: false,
+                init: value,
+            })));
         }
 
         code
@@ -3307,17 +3379,16 @@ impl TacGenerator {
                 let value = self.alloc(Tac::Operand(Operand::Str(bytes)));
                 let init = self
                     .alloc(Tac::Object(Object::StaticInit(ty.clone(), value)));
-                let list = self.alloc(Tac::Object(Object::StaticInitList(
-                    vec![init],
-                    alignment_of(&ty),
-                )));
-                self.alloc(Tac::Object(Object::Data(
+                let list =
+                    self.alloc(Tac::Object(Object::StaticInitList(vec![init])));
+                self.alloc(Tac::Object(Object::Data {
+                    alignment: alignment_of(&ty),
                     ty,
-                    format!(".LS{idx}"),
-                    false,
-                    true,
-                    list,
-                )))
+                    name: format!(".LS{idx}"),
+                    global: false,
+                    read_only: true,
+                    init: list,
+                }))
             })
             .collect()
     }
@@ -3425,7 +3496,7 @@ impl TacGenerator {
                         Self::init_elem_layout(ty, elem.index);
                     let elem_init =
                         self.static_init(arena, &elem_ty, elem.value);
-                    let Tac::Object(Object::StaticInitList(items, _)) =
+                    let Tac::Object(Object::StaticInitList(items)) =
                         self.arena[elem_init.0].clone()
                     else {
                         unreachable!()
@@ -3449,10 +3520,7 @@ impl TacGenerator {
                 list.extend(self.static_bytes(&bytes));
                 list.extend(self.static_zeros(size_of(ty) - pos));
 
-                return self.alloc(Tac::Object(Object::StaticInitList(
-                    list,
-                    alignment_of(ty),
-                )));
+                return self.alloc(Tac::Object(Object::StaticInitList(list)));
             }
             AstKind::Initialiser {
                 type_spec: _,
@@ -3481,10 +3549,8 @@ impl TacGenerator {
                     init_list.push(self.alloc(Tac::Object(
                         Object::StaticInit(ty.clone(), operand),
                     )));
-                    return self.alloc(Tac::Object(Object::StaticInitList(
-                        init_list,
-                        alignment_of(ty),
-                    )));
+                    return self
+                        .alloc(Tac::Object(Object::StaticInitList(init_list)));
                 }
 
                 operand = integer(address.offset as u64);
@@ -3496,10 +3562,8 @@ impl TacGenerator {
                     ty.clone(),
                     string,
                 ))));
-                return self.alloc(Tac::Object(Object::StaticInitList(
-                    init_list,
-                    alignment_of(ty),
-                )));
+                return self
+                    .alloc(Tac::Object(Object::StaticInitList(init_list)));
             }
             kind => {
                 // Pointers don't have constants of their own.
@@ -3526,10 +3590,7 @@ impl TacGenerator {
 
         init_list.push(scalar_init);
 
-        self.alloc(Tac::Object(Object::StaticInitList(
-            init_list,
-            alignment_of(ty),
-        )))
+        self.alloc(Tac::Object(Object::StaticInitList(init_list)))
     }
 }
 

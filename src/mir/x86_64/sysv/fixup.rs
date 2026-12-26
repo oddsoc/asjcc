@@ -404,7 +404,7 @@ impl Fixup {
                 };
                 self.emit(stage, Op::Push(src, size));
             }
-            Op::Ret(_) => {
+            Op::Ret(..) => {
                 for reg in self.saved.clone().into_iter().rev() {
                     let reg = Self::reg(stage, reg, 8);
                     self.emit(stage, Op::Pop(reg, 8));

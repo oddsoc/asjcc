@@ -139,8 +139,8 @@ impl Tree for AirStage {
                         None
                     }
                 }
-                Object::StaticInitList(inits, _) => inits.get(index).copied(),
-                Object::Data(_, _, _, _, id) => {
+                Object::StaticInitList(inits) => inits.get(index).copied(),
+                Object::Data { init: id, .. } => {
                     if index == 0 {
                         Some(*id)
                     } else {
@@ -256,7 +256,7 @@ pub trait AirVisitor {
             Tac::Object(Object::Function { .. }) => {
                 self.visit_function(stage, id)
             }
-            Tac::Object(Object::Data(..)) => self.visit_data(stage, id),
+            Tac::Object(Object::Data { .. }) => self.visit_data(stage, id),
             Tac::Meta(Meta::Label(_)) => self.visit_label(stage, id),
         }
     }

@@ -36,7 +36,7 @@ impl Tree for MirStage {
         match &self.mir[id] {
             Mir::Op(op) => match op {
                 Op::JmpIndirect(target, _) => (index == 0).then_some(*target),
-                Op::Ret(_)
+                Op::Ret(..)
                 | Op::PushBytes(_)
                 | Op::PopBytes(_)
                 | Op::Jmp(_)
@@ -157,7 +157,7 @@ pub trait MirVisitor {
 
     fn visit(&mut self, stage: &mut MirStage, id: MirId) -> Result<(), Error> {
         match &stage.mir[id] {
-            Mir::Op(Op::Ret(_)) => self.visit_ret(stage, id),
+            Mir::Op(Op::Ret(..)) => self.visit_ret(stage, id),
             Mir::Op(Op::Lea(..)) => self.visit_lea(stage, id),
             Mir::Op(Op::Mov(..)) => self.visit_mov(stage, id),
             Mir::Op(Op::MovFp(..)) => self.visit_mov_fp(stage, id),

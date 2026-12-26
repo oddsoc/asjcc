@@ -38,7 +38,7 @@ pub struct AstId(pub usize);
 pub struct Attributes {
     pub is_packed: bool,
     // This is zero if there isn't one.
-    pub alignment: u8,
+    pub alignment: u32,
 }
 
 impl Attributes {
@@ -132,6 +132,8 @@ pub enum AstKind {
     CompoundLiteral {
         type_spec: AstId,
         init: AstId,
+        // This is zero if it wasn't asked for.
+        alignment: u32,
     },
     Void,
     Char,

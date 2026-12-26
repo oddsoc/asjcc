@@ -130,7 +130,7 @@ pub struct StructType {
     pub is_union: bool,
     pub member_nodes: OnceCell<Vec<AstId>>,
     // The alignment given to a typedef of it, which doesn't change its size.
-    pub name_alignment: Cell<u8>,
+    pub name_alignment: Cell<u32>,
     layout: OnceCell<StructLayout>,
     // Whether the definition comes before what's being parsed or type checked.
     is_complete: Cell<bool>,
@@ -1294,7 +1294,9 @@ impl TypeAnnotator {
                 }
             }
 
-            AstKind::CompoundLiteral { type_spec, init } => {
+            AstKind::CompoundLiteral {
+                type_spec, init, ..
+            } => {
                 let (_, ty) = self.annotate(arena, symtab, *type_spec)?;
 
                 if is_void_type(&ty) {

@@ -139,6 +139,8 @@ pub enum ParsingError {
     InvalidBitFieldWidth,
     UnsupportedAttribute(String),
     UnsupportedAlignment,
+    MisplacedAlignment,
+    AlignmentTooSmall,
     UnsupportedMemoryOrder,
     InvalidTypeQualifier,
     UnknownStorageClassSpecifier,
@@ -539,6 +541,12 @@ impl ParsingError {
             }
             ParsingError::UnsupportedAlignment => {
                 "unsupported alignment".to_string()
+            }
+            ParsingError::MisplacedAlignment => {
+                "only variables and members can have an alignment".to_string()
+            }
+            ParsingError::AlignmentTooSmall => {
+                "alignment is less than the type needs".to_string()
             }
             ParsingError::InvalidBitFieldWidth => {
                 "invalid width for a bit-field".to_string()

@@ -247,6 +247,34 @@ struct DeclSpecs {
     is_inline: bool,
     // Whether the type was given by the name of a typedef.
     is_typedef: bool,
+    alignment: Option<Alignment>,
+}
+
+// What the variables or members in a declaration were asked to be aligned to.
+#[derive(Clone, Copy)]
+struct Alignment {
+    value: u32,
+    // Whether it's from _Alignas, which is stricter than an attribute.
+    is_alignas: bool,
+    token: Token,
+}
+
+impl Alignment {
+    fn stricter(self, other: Option<Self>) -> Self {
+        let Some(other) = other else {
+            return self;
+        };
+
+        Self {
+            value: self.value.max(other.value),
+            is_alignas: self.is_alignas || other.is_alignas,
+            token: if self.is_alignas {
+                self.token
+            } else {
+                other.token
+            },
+        }
+    }
 }
 
 // These have the values of the __ATOMIC macros.
@@ -259,8 +287,9 @@ enum MemoryOrder {
     SeqCst = 5,
 }
 
-// The most which the stack is aligned to.
-const MAX_ALIGNMENT: i64 = 16;
+const MAX_ALIGNMENT: i64 = 1 << 28;
+// What an attribute asks for if it doesn't say.
+const DEFAULT_ALIGNMENT: u32 = 16;
 
 // Attributes can also be spelled with underscores around them.
 pub fn attribute_name(name: &str) -> &str {
@@ -727,6 +756,14 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
     fn type_name(&mut self) -> Result<AstId, Error> {
+        let (type_spec, specs) = self.literal_type_name()?;
+        self.expect_no_alignment(&specs)?;
+        Ok(type_spec)
+    }
+
+    // One which could be that of a compound literal, which can have an
+    // alignment.
+    fn literal_type_name(&mut self) -> Result<(AstId, DeclSpecs), Error> {
         let specs = self.object_specifiers()?;
 
         if specs.storage_class.is_some() {
@@ -735,7 +772,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             )));
         }
 
-        self.abstract_declarator(specs.type_spec)
+        let type_spec = self.abstract_declarator(specs.type_spec)?;
+        Ok((type_spec, specs))
     }
 
     fn array_dimension(arena: &AstArena, expr: AstId) -> Result<usize, Error> {
@@ -981,6 +1019,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         ) {
             return Err(self.error_at_next(ParsingError::MissingName));
         }
+        self.align_declaration(decl, specs)?;
 
         if is_inline {
             match &self.arena[decl].kind {
@@ -1204,6 +1243,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             || self.is_type_qualifier()
             || self.is_storage_class()
             || peek!(self, Tag::Inline)
+            || peek!(self, Tag::AlignAs)
             || peek!(self, Tag::Attribute)
             || self.typedef_at(1).is_some()
     }
@@ -1441,6 +1481,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         let mut is_inline = false;
         let mut attributes = Attributes::default();
         let mut attributes_at = None;
+        let mut alignment = None;
 
         loop {
             if self.is_type_spec() {
@@ -1477,6 +1518,9 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 storage_classes.push(self.storage_class()?);
             } else if accept!(self, Tag::Inline) {
                 is_inline = true;
+            } else if peek!(self, Tag::AlignAs) {
+                let asked = self.align_as()?;
+                alignment = Some(asked.stricter(alignment));
             } else if peek!(self, Tag::Attribute) {
                 attributes_at = self.state.tokens[1];
                 attributes.merge(self.attributes()?);
@@ -1504,7 +1548,14 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                     )),
                 ));
             }
-            self.expect_natural(type_spec, attributes, &token)?;
+            if attributes.alignment > 0 {
+                let asked = Alignment {
+                    value: attributes.alignment,
+                    is_alignas: false,
+                    token,
+                };
+                alignment = Some(asked.stricter(alignment));
+            }
         }
 
         if storage_classes.len() > 1 {
@@ -1516,6 +1567,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             storage_class: storage_classes.first().copied(),
             is_inline,
             is_typedef,
+            alignment,
         })
     }
 
@@ -1814,18 +1866,51 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         Ok(())
     }
 
-    fn alignment(&mut self, name: &Token) -> Result<u8, Error> {
+    // Reads an _Alignas, which is given either a number or a type.
+    fn align_as(&mut self) -> Result<Alignment, Error> {
+        let token = self.state.tokens[1].unwrap();
+        expect!(self, Tag::AlignAs);
+        let is_type_name = self.is_type_after_next();
+        expect!(self, Tag::LeftParen);
+
+        let value = if is_type_name {
+            let type_spec = self.type_name()?;
+            self.natural_alignment(type_spec, &token)?
+        } else {
+            self.constant(&token)?
+        };
+        expect!(self, Tag::RightParen);
+
+        // Zero asks for nothing.
+        let value = if value == 0 {
+            0
+        } else {
+            Self::checked_alignment(value, &token)?
+        };
+
+        Ok(Alignment {
+            value,
+            is_alignas: true,
+            token,
+        })
+    }
+
+    fn alignment(&mut self, name: &Token) -> Result<u32, Error> {
         if !accept!(self, Tag::LeftParen) {
-            return Ok(MAX_ALIGNMENT as u8);
+            return Ok(DEFAULT_ALIGNMENT);
         }
 
         let alignment = self.constant(name)?;
         expect!(self, Tag::RightParen);
 
+        Self::checked_alignment(alignment, name)
+    }
+
+    fn checked_alignment(alignment: i64, name: &Token) -> Result<u32, Error> {
         if (1..=MAX_ALIGNMENT).contains(&alignment)
             && alignment.count_ones() == 1
         {
-            Ok(alignment as u8)
+            Ok(alignment as u32)
         } else {
             Err(error_at(
                 name.loc,
@@ -1858,7 +1943,10 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         let attributes = self.attributes()?;
 
         let type_spec = match &self.arena[decl].kind {
-            AstKind::Variable { type_spec, .. } => *type_spec,
+            AstKind::Variable { sym, .. } => {
+                self.align_symbol(*sym, attributes.alignment);
+                return Ok(());
+            }
             AstKind::Typedef { type_spec, .. } => {
                 // This is the only name which the struct has.
                 if let AstKind::Struct {
@@ -1876,32 +1964,103 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             _ => decl,
         };
 
-        self.expect_natural(type_spec, attributes, &token)
+        self.expect_natural(type_spec, attributes.alignment, &token)
     }
 
     // The only alignment which can be asked for is what the type already has.
     fn expect_natural(
         &mut self,
         type_spec: AstId,
-        attributes: Attributes,
+        alignment: u32,
         token: &Token,
     ) -> Result<(), Error> {
-        if attributes.alignment <= 1 {
-            return Ok(());
-        }
-
-        let natural = self.alloc(AstKind::AlignOf {
-            type_spec,
-            alignment: 0,
-        });
-
-        if self.constant_value(natural, token)? < attributes.alignment as i64 {
+        if alignment > 1
+            && self.natural_alignment(type_spec, token)? < alignment as i64
+        {
             Err(error_at(
                 token.loc,
                 Parsing(ParsingError::UnsupportedAlignment),
             ))
         } else {
             Ok(())
+        }
+    }
+
+    fn natural_alignment(
+        &mut self,
+        type_spec: AstId,
+        token: &Token,
+    ) -> Result<i64, Error> {
+        let natural = self.alloc(AstKind::AlignOf {
+            type_spec,
+            alignment: 0,
+        });
+        self.constant_value(natural, token)
+    }
+
+    // Finds what a variable or member has to be aligned to, or zero if that's
+    // only up to its type.
+    fn object_alignment(
+        &mut self,
+        type_spec: AstId,
+        specs: &DeclSpecs,
+    ) -> Result<u32, Error> {
+        let Some(alignment) = &specs.alignment else {
+            return Ok(0);
+        };
+
+        if alignment.is_alignas && alignment.value > 0 {
+            // The type might not be complete yet, and need no more than this
+            // so far.
+            let ty =
+                type_while_parsing(&mut self.arena, self.symtab, type_spec)?;
+
+            if alignment_of(&ty) > alignment.value as usize {
+                return Err(error_at(
+                    alignment.token.loc,
+                    Parsing(ParsingError::AlignmentTooSmall),
+                ));
+            }
+        }
+
+        Ok(alignment.value)
+    }
+
+    fn expect_no_alignment(&mut self, specs: &DeclSpecs) -> Result<(), Error> {
+        match &specs.alignment {
+            None => Ok(()),
+            Some(alignment) if alignment.is_alignas => Err(error_at(
+                alignment.token.loc,
+                Parsing(ParsingError::MisplacedAlignment),
+            )),
+            Some(alignment) => self.expect_natural(
+                specs.type_spec,
+                alignment.value,
+                &alignment.token,
+            ),
+        }
+    }
+
+    fn align_declaration(
+        &mut self,
+        decl: AstId,
+        specs: &DeclSpecs,
+    ) -> Result<(), Error> {
+        if let AstKind::Variable { sym, type_spec, .. } = self.arena[decl].kind
+            && specs.storage_class != Some(StorageClass::Register)
+        {
+            let alignment = self.object_alignment(type_spec, specs)?;
+            self.align_symbol(sym, alignment);
+            Ok(())
+        } else {
+            self.expect_no_alignment(specs)
+        }
+    }
+
+    fn align_symbol(&mut self, sym: Option<SymId>, alignment: u32) {
+        if let Some(sym) = sym {
+            let sym = &mut self.symtab[sym];
+            sym.alignment = sym.alignment.max(alignment);
         }
     }
 
@@ -1951,9 +2110,13 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
         if self.is_anonymous_member(&specs) {
             expect!(self, Tag::Semicolon);
+            let alignment = self.object_alignment(type_spec, &specs)?;
             members.push(MemberDecl {
                 node: type_spec,
-                attributes: Attributes::default(),
+                attributes: Attributes {
+                    is_packed: false,
+                    alignment,
+                },
             });
             return Ok(());
         }
@@ -1966,11 +2129,19 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             };
 
             let node = if accept!(self, Tag::Colon) {
+                if specs.alignment.is_some_and(|a| a.is_alignas) {
+                    self.expect_no_alignment(&specs)?;
+                }
                 self.bit_field(type_spec, member)?
             } else {
                 member.unwrap()
             };
-            let attributes = self.attributes()?;
+            let mut attributes = self.attributes()?;
+            let member_type_spec = self.arena.type_spec_of_member(node);
+            attributes.merge(Attributes {
+                is_packed: false,
+                alignment: self.object_alignment(member_type_spec, &specs)?,
+            });
             members.push(MemberDecl { node, attributes });
 
             if !accept!(self, Tag::Comma) {
@@ -2110,6 +2281,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 return Err(error(Parsing(ParsingError::InvalidStorageClass)));
             }
         }
+
+        self.expect_no_alignment(&specs)?;
 
         let param =
             self.declarator(specs.type_spec, specs.storage_class, true)?;
@@ -3698,13 +3871,14 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             return self.align_of();
         } else if accept!(self, Tag::LeftParen) {
             if self.is_declspec() {
-                let type_spec = self.type_name()?;
+                let (type_spec, specs) = self.literal_type_name()?;
                 expect!(self, Tag::RightParen);
 
                 if !peek!(self, Tag::LeftBrace) {
+                    self.expect_no_alignment(&specs)?;
                     return self.cast_expr(type_spec);
                 }
-                self.compound_literal(type_spec)?
+                self.compound_literal(type_spec, &specs)?
             } else {
                 let inner_expr = self.expr(0)?;
                 expect!(self, Tag::RightParen);
@@ -3992,7 +4166,11 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-    fn compound_literal(&mut self, type_spec: AstId) -> Result<AstId, Error> {
+    fn compound_literal(
+        &mut self,
+        type_spec: AstId,
+        specs: &DeclSpecs,
+    ) -> Result<AstId, Error> {
         if matches!(self.arena[type_spec].kind, AstKind::Function { .. }) {
             return Err(self.error_at_next(ParsingError::InvalidTypeSpecifier));
         }
@@ -4001,7 +4179,12 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         let init = self.build_initialiser_for(type_spec);
         self.variable_initialiser(init, type_spec)?;
 
-        Ok(self.alloc(AstKind::CompoundLiteral { type_spec, init }))
+        let alignment = self.object_alignment(type_spec, specs)?;
+        Ok(self.alloc(AstKind::CompoundLiteral {
+            type_spec,
+            init,
+            alignment,
+        }))
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
@@ -4011,13 +4194,14 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
         let operand = if is_type_name {
             expect!(self, Tag::LeftParen);
-            let type_spec = self.type_name()?;
+            let (type_spec, specs) = self.literal_type_name()?;
             expect!(self, Tag::RightParen);
 
             if peek!(self, Tag::LeftBrace) {
-                let literal = self.compound_literal(type_spec)?;
+                let literal = self.compound_literal(type_spec, &specs)?;
                 self.postfix(literal)?
             } else {
+                self.expect_no_alignment(&specs)?;
                 type_spec
             }
         } else {

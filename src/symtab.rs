@@ -164,6 +164,8 @@ pub struct Symbol {
     pub definition: Option<Definition>,
     // Whether this declaration uses inline without extern.
     pub is_inline: bool,
+    // What a variable was asked to be aligned to, or zero if it wasn't.
+    pub alignment: u32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -608,6 +610,7 @@ impl SymTab {
             storage_class: final_storage_class,
             definition,
             is_inline: false,
+            alignment: 0,
         });
         self.add_sym_entry(name, sym_id);
 
@@ -661,6 +664,7 @@ impl SymTab {
             storage_class,
             definition,
             is_inline: false,
+            alignment: 0,
         });
         self.add_sym_entry(&unique_name, sym_id);
 
@@ -669,6 +673,17 @@ impl SymTab {
             .insert(name.to_string(), unique_name);
 
         Ok(sym_id)
+    }
+
+    // What the variables which asked for an alignment need. Any declaration of
+    // one can ask.
+    pub fn alignments(&self) -> HashMap<String, usize> {
+        let mut alignments = HashMap::new();
+        for sym in self.arena.iter().filter(|sym| sym.alignment > 0) {
+            let alignment = alignments.entry(sym.name.clone()).or_default();
+            *alignment = (sym.alignment as usize).max(*alignment);
+        }
+        alignments
     }
 
     // Whether a function is only defined for use in this file, so another file

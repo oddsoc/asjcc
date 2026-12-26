@@ -1,0 +1,59 @@
+tests/alignment_errors.c:2:1: error: unsupported alignment
+  1 │  /* Each line with a comment has a mistake with an alignment. */
+  2 │  _Alignas(3) int a;              /* not a power of two */
+    │  ~~~~~~~^
+tests/alignment_errors.c:3:1: error: alignment is less than the type needs
+  1 │  /* Each line with a comment has a mistake with an alignment. */
+  2 │  _Alignas(3) int a;              /* not a power of two */
+  3 │  _Alignas(2) int b;              /* less than an int needs */
+    │  ~~~~~~~^
+tests/alignment_errors.c:4:1: error: only variables and members can have an alignment
+  2 │  _Alignas(3) int a;              /* not a power of two */
+  3 │  _Alignas(2) int b;              /* less than an int needs */
+  4 │  _Alignas(8) typedef int c;      /* a typedef */
+    │  ~~~~~~~^
+tests/alignment_errors.c:5:1: error: only variables and members can have an alignment
+  3 │  _Alignas(2) int b;              /* less than an int needs */
+  4 │  _Alignas(8) typedef int c;      /* a typedef */
+  5 │  _Alignas(8) int d(void);        /* a function */
+    │  ~~~~~~~^
+tests/alignment_errors.c:6:7: error: only variables and members can have an alignment
+  4 │  _Alignas(8) typedef int c;      /* a typedef */
+  5 │  _Alignas(8) int d(void);        /* a function */
+  6 │  int e(_Alignas(8) int a);       /* a parameter */
+    │        ~~~~~~~^
+tests/alignment_errors.c:8:5: error: only variables and members can have an alignment
+  6 │  int e(_Alignas(8) int a);       /* a parameter */
+  7 │  struct f {
+  8 │      _Alignas(8) int a : 3;      /* a bit-field */
+    │      ~~~~~~~^
+tests/alignment_errors.c:9:5: error: alignment is less than the type needs
+  7 │  struct f {
+  8 │      _Alignas(8) int a : 3;      /* a bit-field */
+  9 │      _Alignas(2) int b;          /* less than an int needs */
+    │      ~~~~~~~^
+tests/alignment_errors.c:11:16: error: only variables and members can have an alignment
+  9 │      _Alignas(2) int b;          /* less than an int needs */
+ 10 │  };
+ 11 │  int g = sizeof(_Alignas(8) int);    /* a type name */
+    │                 ~~~~~~~^
+tests/alignment_errors.c:12:8: error: expected a name to declare
+ 10 │  };
+ 11 │  int g = sizeof(_Alignas(8) int);    /* a type name */
+ 12 │  int h, _Alignas(8) i;           /* only part of the declaration */
+    │         ~~~~~~~^
+tests/alignment_errors.c:12:20: error: invalid type specifier
+ 10 │  };
+ 11 │  int g = sizeof(_Alignas(8) int);    /* a type name */
+ 12 │  int h, _Alignas(8) i;           /* only part of the declaration */
+    │                     ^
+tests/alignment_errors.c:14:14: error: only variables and members can have an alignment
+ 12 │  int h, _Alignas(8) i;           /* only part of the declaration */
+ 13 │  int j(void) {
+ 14 │      register _Alignas(8) int a = 1; /* a register variable */
+    │               ~~~~~~~^
+tests/alignment_errors.c:15:13: error: only variables and members can have an alignment
+ 13 │  int j(void) {
+ 14 │      register _Alignas(8) int a = 1; /* a register variable */
+ 15 │      return (_Alignas(8) int)a;  /* a cast */
+    │              ~~~~~~~^
