@@ -106,6 +106,7 @@ impl AstArena<'_> {
             | AstKind::AlignOf {
                 type_spec: expr, ..
             }
+            | AstKind::CompoundLiteral { init: expr, .. }
             | AstKind::AtomicLoad { pointer: expr } => {
                 if index == 0 {
                     Some(*expr)
@@ -291,6 +292,9 @@ pub trait AstVisitor {
                 self.visit_const_long_double(stage, id)
             }
             AstKind::ConstString(_) => self.visit_const_string(stage, id),
+            AstKind::CompoundLiteral { .. } => {
+                self.visit_compound_literal(stage, id)
+            }
             AstKind::Void => self.visit_void(stage, id),
             AstKind::Char => self.visit_char(stage, id),
             AstKind::Int => self.visit_int(stage, id),
@@ -449,6 +453,14 @@ pub trait AstVisitor {
     }
 
     fn visit_const_long_double(
+        &mut self,
+        _stage: &mut AstStage<'_>,
+        _id: AstId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn visit_compound_literal(
         &mut self,
         _stage: &mut AstStage<'_>,
         _id: AstId,

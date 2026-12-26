@@ -407,6 +407,7 @@ pub fn is_lvalue(arena: &AstArena, id: AstId) -> bool {
         AstKind::Identifier { .. }
         | AstKind::Deref { .. }
         | AstKind::Subscript { .. }
+        | AstKind::CompoundLiteral { .. }
         | AstKind::ConstString(_) => true,
         AstKind::Member { expr, .. } => is_lvalue(arena, *expr),
         _ => false,
@@ -500,7 +501,7 @@ pub fn is_const_string_expr(arena: &AstArena, id: AstId) -> bool {
 // What the address of something with static storage is relative to.
 #[derive(Clone, Copy)]
 pub enum AddressBase {
-    // The identifier of a variable or function.
+    // The identifier of a variable or function, or a compound literal.
     Name(AstId),
     String(AstId),
     // There isn't one, so the offset is the whole address.
@@ -595,6 +596,11 @@ fn step_size(ty: &TypeRef) -> usize {
     }
 }
 
+// Whether a compound literal lasts for the whole of the program.
+pub fn is_static_literal(arena: &AstArena, id: AstId) -> bool {
+    arena[id].scope == ScopeId(0)
+}
+
 fn object_address(
     arena: &AstArena,
     symtab: &SymTab,
@@ -611,6 +617,11 @@ fn object_address(
                 offset: 0,
             })
         }
+        AstKind::CompoundLiteral { .. } => is_static_literal(arena, id)
+            .then_some(Address {
+                base: AddressBase::Name(id),
+                offset: 0,
+            }),
         AstKind::ConstString(_) => Some(Address {
             base: AddressBase::String(id),
             offset: 0,

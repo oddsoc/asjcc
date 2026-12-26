@@ -1273,6 +1273,21 @@ impl TypeAnnotator {
                 }
             }
 
+            AstKind::CompoundLiteral { type_spec, init } => {
+                let (_, ty) = self.annotate(arena, symtab, *type_spec)?;
+
+                if is_void_type(&ty) {
+                    return Err(arena.node_error(
+                        id,
+                        TypeChecking(TypeCheckingError::VoidVariable),
+                    ));
+                }
+                expect_complete_struct(arena, id, &ty)?;
+
+                self.annotate(arena, symtab, *init)?;
+                node_ty = ty;
+            }
+
             AstKind::Typedef {
                 type_spec,
                 previous,

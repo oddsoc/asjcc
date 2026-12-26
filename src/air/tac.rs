@@ -21,7 +21,7 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::abi::abi;
@@ -29,7 +29,7 @@ use crate::air::AirGenerator;
 use crate::ast::*;
 use crate::expr::{
     AddressBase, const_address, const_int_value, const_unsigned_int_value,
-    convert_const, is_const_unsigned_int_expr,
+    convert_const, is_const_unsigned_int_expr, is_static_literal,
 };
 use crate::long_double::LongDouble;
 use crate::symtab::*;
@@ -437,6 +437,8 @@ pub struct TacGenerator {
     tmp_idx: usize,
     label_map: HashMap<String, usize>,
     str_consts: HashMap<Vec<u8>, usize>,
+    // The compound literals with static storage which have been used.
+    literals: Vec<AstId>,
     pub arena: Vec<Tac>,
     tac_code: Vec<TacId>,
     symtab: Option<Rc<SymTab>>,
@@ -451,6 +453,7 @@ impl AirGenerator for TacGenerator {
             tmp_idx: 0,
             label_map: HashMap::new(),
             str_consts: HashMap::new(),
+            literals: Vec::new(),
             arena: Vec::new(),
             tac_code: Vec::new(),
             symtab: None,
@@ -559,9 +562,13 @@ impl TacGenerator {
     }
 
     fn tmp_var(&mut self, ty: TypeRef) -> TacId {
+        self.tmp_object(unqualified_type(&ty))
+    }
+
+    fn tmp_object(&mut self, ty: TypeRef) -> TacId {
         let name = format!(".tmp.{}", self.tmp_idx);
         self.tmp_idx += 1;
-        self.alloc(Tac::Operand(Operand::Pseudo(unqualified_type(&ty), name)))
+        self.alloc(Tac::Operand(Operand::Pseudo(ty, name)))
     }
 
     fn pseudo_name(symtab: &SymTab, sym: SymId) -> String {
@@ -2511,6 +2518,9 @@ impl TacGenerator {
             AstKind::Identifier { name, .. } => {
                 result = self.identifier(arena, node, expr_id, name);
             }
+            AstKind::CompoundLiteral { init, .. } => {
+                result = self.compound_literal(arena, expr_id, *init);
+            }
             AstKind::Comma {
                 left: lhs,
                 right: rhs,
@@ -3065,20 +3075,49 @@ impl TacGenerator {
             let var = self
                 .alloc(Tac::Operand(Operand::Pseudo(node.ty.clone(), name)));
 
-            if matches!(arena[init].kind, AstKind::CompoundInitialiser(_))
-                || Self::array_string_init(arena, init).is_some()
-            {
-                self.initialise(arena, init, var, 0);
-            } else {
-                let src = self.expr_and_convert(arena, init);
-                let copy = self.alloc(Tac::Op(Op::Copy {
-                    ty: node.ty.clone(),
-                    src,
-                    dst: var,
-                }));
-                self.emit(copy);
-            }
+            self.initialise_object(arena, &node.ty, init, var);
         }
+    }
+
+    fn initialise_object(
+        &mut self,
+        arena: &AstArena,
+        ty: &TypeRef,
+        init: AstId,
+        dst: TacId,
+    ) {
+        if matches!(arena[init].kind, AstKind::CompoundInitialiser(_))
+            || Self::array_string_init(arena, init).is_some()
+        {
+            self.initialise(arena, init, dst, 0);
+        } else {
+            let src = self.expr_and_convert(arena, init);
+            let copy = self.alloc(Tac::Op(Op::Copy {
+                ty: ty.clone(),
+                src,
+                dst,
+            }));
+            self.emit(copy);
+        }
+    }
+
+    fn compound_literal(
+        &mut self,
+        arena: &AstArena,
+        id: AstId,
+        init: AstId,
+    ) -> TacId {
+        let ty = arena[id].ty.clone();
+
+        if is_static_literal(arena, id) {
+            self.literals.push(id);
+            let name = format!(".LC{}", id.0);
+            return self.alloc(Tac::Operand(Operand::Sym(ty, name)));
+        }
+
+        let object = self.tmp_object(ty.clone());
+        self.initialise_object(arena, &ty, init, object);
+        object
     }
 
     fn stmt_or_decl(&mut self, arena: &AstArena, ast: AstId) {
@@ -3233,6 +3272,29 @@ impl TacGenerator {
         None
     }
 
+    // One can refer to others, which are then done as well.
+    fn emit_literals(&mut self, arena: &AstArena) -> Vec<TacId> {
+        let mut code = vec![];
+        let mut done = HashSet::new();
+
+        while let Some(id) = self.literals.pop() {
+            if !done.insert(id.0) {
+                continue;
+            }
+            let AstKind::CompoundLiteral { init, .. } = arena[id].kind else {
+                unreachable!()
+            };
+            let name = format!(".LC{}", id.0);
+            let ty = arena[id].ty.clone();
+            let value = self.static_init(arena, &ty, init);
+            code.push(self.alloc(Tac::Object(Object::Data(
+                ty, name, false, false, value,
+            ))));
+        }
+
+        code
+    }
+
     fn emit_str_consts(&mut self) -> Vec<TacId> {
         let mut str_consts: Vec<_> =
             std::mem::take(&mut self.str_consts).into_iter().collect();
@@ -3279,6 +3341,7 @@ impl TacGenerator {
             }
         }
 
+        code.extend(self.emit_literals(arena));
         code.extend(self.emit_str_consts());
 
         code

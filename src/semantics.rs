@@ -178,6 +178,23 @@ impl AstVisitor for Analyser {
         Ok(())
     }
 
+    fn visit_compound_literal(
+        &mut self,
+        stage: &mut AstStage<'_>,
+        id: AstId,
+    ) -> Result<(), Error> {
+        if let AstKind::CompoundLiteral { init, .. } = stage.arena[id].kind
+            && is_static_literal(&stage.arena, id)
+            && !is_const_expr(&stage.arena, &stage.symtab, init)
+        {
+            return Err(stage
+                .arena
+                .node_error(id, Semantic(SemanticError::NotAConstExpression)));
+        }
+
+        Ok(())
+    }
+
     fn visit_case(
         &mut self,
         stage: &mut AstStage<'_>,

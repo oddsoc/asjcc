@@ -128,6 +128,11 @@ pub enum AstKind {
     ConstDouble(f64),
     ConstLongDouble(LongDouble),
     ConstString(Vec<u8>),
+    // An object without a name, which is made where it's used.
+    CompoundLiteral {
+        type_spec: AstId,
+        init: AstId,
+    },
     Void,
     Char,
     Int,
@@ -547,6 +552,7 @@ impl<'src> AstArena<'src> {
             AstKind::CompoundInitialiser(inner) => {
                 self.key_token(inner.type_spec)
             }
+            AstKind::CompoundLiteral { init, .. } => self.key_token(*init),
             AstKind::Array { type_spec, .. } => self.key_token(*type_spec),
             AstKind::Pointer { base_type_spec, .. } => {
                 self.key_token(*base_type_spec)

@@ -910,6 +910,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             | AstKind::PostDecr { expr } => self.expr_type_spec(*expr),
             AstKind::Comma { right, .. } => self.expr_type_spec(*right),
             AstKind::Cast { type_spec, .. } => *type_spec,
+            AstKind::CompoundLiteral { type_spec, .. } => Some(*type_spec),
             _ => None,
         }
     }
@@ -2616,6 +2617,17 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         }
     }
 
+    // The length of an array can come from its initialiser, so its type can't be
+    // shared with other objects which use the same typedef.
+    fn own_type_spec(&mut self, type_spec: AstId) -> AstId {
+        match &self.arena[type_spec].kind {
+            AstKind::Array {
+                dimension: None, ..
+            } => self.arena.alloc_clone(type_spec),
+            _ => type_spec,
+        }
+    }
+
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
     fn variable(
         &mut self,
@@ -2627,14 +2639,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             return self.typedef(type_spec, name);
         }
 
-        // The length of an array can come from the initialiser, so it can't be
-        // shared with other variables which use the same typedef.
-        let type_spec = match &self.arena[type_spec].kind {
-            AstKind::Array {
-                dimension: None, ..
-            } => self.arena.alloc_clone(type_spec),
-            _ => type_spec,
-        };
+        let type_spec = self.own_type_spec(type_spec);
 
         let sym = if !self.state.backtracking {
             Some(self.symtab.declare_sym(SymDecl {
@@ -3645,12 +3650,18 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             return self.align_of();
         } else if accept!(self, Tag::LeftParen) {
             if self.is_declspec() {
-                return self.cast_expr();
-            }
+                let type_spec = self.type_name()?;
+                expect!(self, Tag::RightParen);
 
-            let inner_expr = self.expr(0)?;
-            expect!(self, Tag::RightParen);
-            inner_expr
+                if !peek!(self, Tag::LeftBrace) {
+                    return self.cast_expr(type_spec);
+                }
+                self.compound_literal(type_spec)?
+            } else {
+                let inner_expr = self.expr(0)?;
+                expect!(self, Tag::RightParen);
+                inner_expr
+            }
         } else if peek!(self, Tag::Builtin, _) {
             self.builtin()?
         } else if accept!(self, Tag::FunctionName) {
@@ -3846,16 +3857,26 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-    fn cast_expr(&mut self) -> Result<AstId, Error> {
-        let type_spec = self.type_name()?;
-        expect!(self, Tag::RightParen);
-
+    fn cast_expr(&mut self, type_spec: AstId) -> Result<AstId, Error> {
         let expr = self.factor()?;
 
         Ok(self.alloc(AstKind::Cast {
             type_spec: Some(type_spec),
             expr,
         }))
+    }
+
+    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
+    fn compound_literal(&mut self, type_spec: AstId) -> Result<AstId, Error> {
+        if matches!(self.arena[type_spec].kind, AstKind::Function { .. }) {
+            return Err(self.error_at_next(ParsingError::InvalidTypeSpecifier));
+        }
+
+        let type_spec = self.own_type_spec(type_spec);
+        let init = self.build_initialiser_for(type_spec);
+        self.variable_initialiser(init, type_spec)?;
+
+        Ok(self.alloc(AstKind::CompoundLiteral { type_spec, init }))
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
@@ -3867,7 +3888,13 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             expect!(self, Tag::LeftParen);
             let type_spec = self.type_name()?;
             expect!(self, Tag::RightParen);
-            type_spec
+
+            if peek!(self, Tag::LeftBrace) {
+                let literal = self.compound_literal(type_spec)?;
+                self.postfix(literal)?
+            } else {
+                type_spec
+            }
         } else {
             self.factor()?
         };
