@@ -472,7 +472,10 @@ impl Preprocessor {
                     matches!(tag, Ok(TokenTag::Builtin(_)))
                 }
                 // There isn't an _Atomic, but there are atomic loads and stores.
-                Builtin::HasExtension => self.text(operand) == "c_atomic",
+                Builtin::HasExtension => matches!(
+                    self.text(operand),
+                    "c_atomic" | "c_generic_selections" | "c_static_assert"
+                ),
                 // There aren't any attributes like this before C23.
                 _ => false,
             } as usize);

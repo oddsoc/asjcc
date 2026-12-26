@@ -3710,6 +3710,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 expect!(self, Tag::RightParen);
                 inner_expr
             }
+        } else if accept!(self, Tag::Generic) {
+            self.generic_selection()?
         } else if peek!(self, Tag::Builtin, _) {
             self.builtin()?
         } else if accept!(self, Tag::FunctionName) {
@@ -3912,6 +3914,81 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             type_spec: Some(type_spec),
             expr,
         }))
+    }
+
+    // The rest of a _Generic. The type is known already, so all that's left of it is
+    // the expression which that chooses.
+    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
+    fn generic_selection(&mut self) -> Result<AstId, Error> {
+        let token = self.state.tokens[0].unwrap();
+
+        expect!(self, Tag::LeftParen);
+        let control = self.assignment_expr()?;
+        let control_ty =
+            value_type_while_parsing(&mut self.arena, self.symtab, control)?;
+
+        let mut types: Vec<TypeRef> = vec![];
+        let mut default = None;
+        let mut chosen = None;
+        let mut unused = vec![];
+
+        while accept!(self, Tag::Comma) {
+            let start = self.state.tokens[1];
+            let ty = self.association_type()?;
+
+            let error = match &ty {
+                None if default.is_some() => {
+                    Some(ParsingError::DuplicateDefaultAssociation)
+                }
+                Some(ty) if !is_complete_type(ty) => {
+                    Some(ParsingError::InvalidAssociation)
+                }
+                Some(ty) if types.iter().any(|t| is_same_type(t, ty)) => {
+                    Some(ParsingError::DuplicateAssociation)
+                }
+                _ => None,
+            };
+            if let (Some(error), Some(start)) = (error, start) {
+                return Err(error_at(start.loc, Parsing(error)));
+            }
+
+            expect!(self, Tag::Colon);
+            let expr = self.assignment_expr()?;
+
+            let Some(ty) = ty else {
+                default = Some(expr);
+                continue;
+            };
+            if is_same_type(&ty, &control_ty) {
+                chosen = Some(expr);
+            } else {
+                unused.push(expr);
+            }
+            types.push(ty);
+        }
+        expect!(self, Tag::RightParen);
+
+        if chosen.is_some() {
+            unused.extend(default);
+        }
+        // These still have to be valid.
+        for expr in unused {
+            value_type_while_parsing(&mut self.arena, self.symtab, expr)?;
+        }
+
+        chosen
+            .or(default)
+            .ok_or(error_at(token.loc, Parsing(ParsingError::NoAssociation)))
+    }
+
+    // The type before the : in a _Generic, or nothing if it's the default.
+    fn association_type(&mut self) -> Result<Option<TypeRef>, Error> {
+        if accept!(self, Tag::Default) {
+            return Ok(None);
+        }
+
+        let type_spec = self.type_name()?;
+        type_while_parsing(&mut self.arena, self.symtab, type_spec).map(Some)
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]

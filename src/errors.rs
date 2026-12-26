@@ -122,6 +122,10 @@ pub enum ParsingError {
     EmptyInitialiserList,
     NeedsC23(&'static str),
     StaticAssertionFailed(String),
+    NoAssociation,
+    DuplicateAssociation,
+    DuplicateDefaultAssociation,
+    InvalidAssociation,
     ExpectedMessage,
     InvalidDesignator,
     DesignatorOutOfRange,
@@ -483,6 +487,19 @@ impl ParsingError {
             }
             ParsingError::EmptyInitialiserList => {
                 "cannot have an empty initialiser list".to_string()
+            }
+            ParsingError::NoAssociation => {
+                "no association for this type".to_string()
+            }
+            ParsingError::DuplicateAssociation => {
+                "more than one association for this type".to_string()
+            }
+            ParsingError::DuplicateDefaultAssociation => {
+                "more than one default association".to_string()
+            }
+            ParsingError::InvalidAssociation => {
+                "cannot have an association for a function or an incomplete type"
+                    .to_string()
             }
             ParsingError::ExpectedMessage => {
                 "expected a message in quotes".to_string()

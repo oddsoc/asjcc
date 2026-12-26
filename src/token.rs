@@ -146,6 +146,7 @@ pub enum TokenTag {
     Extension,
     Attribute,
     AlignOf,
+    Generic,
     StaticAssert,
     Builtin(BuiltinFn),
     // The name of the function which it's used in.
@@ -263,6 +264,7 @@ impl std::fmt::Display for TokenTag {
             TokenTag::Extension => write!(f, "__extension__"),
             TokenTag::Attribute => write!(f, "__attribute__"),
             TokenTag::AlignOf => write!(f, "_Alignof"),
+            TokenTag::Generic => write!(f, "_Generic"),
             TokenTag::StaticAssert => write!(f, "_Static_assert"),
             TokenTag::Builtin(builtin) => write!(f, "{builtin}"),
             TokenTag::FunctionName => write!(f, "__func__"),

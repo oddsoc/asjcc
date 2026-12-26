@@ -377,6 +377,30 @@ fn fold_tree(arena: &mut AstArena, symtab: &SymTab, id: AstId) {
     fold_node(arena, symtab, id);
 }
 
+// Finds the type of an expression's value while its file is still being parsed.
+pub fn value_type_while_parsing(
+    arena: &mut AstArena,
+    symtab: &SymTab,
+    id: AstId,
+) -> Result<TypeRef, Error> {
+    let mut annotator = TypeAnnotator::while_parsing();
+    let ty = annotator.value_type(arena, symtab, id);
+    annotator.undo(arena);
+    ty
+}
+
+// Finds the type which a type name stands for in the same way.
+pub fn type_while_parsing(
+    arena: &mut AstArena,
+    symtab: &SymTab,
+    type_spec: AstId,
+) -> Result<TypeRef, Error> {
+    let mut annotator = TypeAnnotator::while_parsing();
+    let result = annotator.annotate(arena, symtab, type_spec);
+    annotator.undo(arena);
+    result.map(|(_, ty)| ty)
+}
+
 // Replaces an expression with its value while its file is still being parsed.
 // It's left as an expression if it isn't constant.
 pub fn eval_while_parsing(

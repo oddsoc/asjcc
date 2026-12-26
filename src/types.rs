@@ -629,6 +629,11 @@ pub fn is_unqualified_match(ty0: &TypeRef, ty1: &TypeRef) -> bool {
     }
 }
 
+// Whether types could be from declarations of the same thing.
+pub fn is_same_type(ty0: &TypeRef, ty1: &TypeRef) -> bool {
+    composite_type(ty0, ty1).is_some()
+}
+
 // Whether pointers are to the same type, which can be qualified differently.
 fn is_pointee_match(ty0: &TypeRef, ty1: &TypeRef) -> bool {
     common_pointee(ty0, ty1).is_some()
@@ -1102,6 +1107,17 @@ impl TypeAnnotator {
             is_parsing: true,
             ..Self::new()
         }
+    }
+
+    // The type which an expression has once its value is used.
+    pub fn value_type(
+        &mut self,
+        arena: &mut AstArena,
+        symtab: &SymTab,
+        id: AstId,
+    ) -> Result<TypeRef, Error> {
+        let (_, ty) = self.annotate_and_convert(arena, symtab, id)?;
+        Ok(unqualified_type(&ty))
     }
 
     pub fn undo(self, arena: &mut AstArena) {
