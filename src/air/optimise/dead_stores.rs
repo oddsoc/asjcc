@@ -21,10 +21,11 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
-use super::{VarId, Vars, is_volatile_access, sources};
+use super::{VarId, Vars, is_volatile_access};
 use crate::air::cfg;
 use crate::air::tac::*;
 use crate::bitset::BitSet;
+use crate::flow;
 
 // This is only for what's in memory. Whether a value is ever used doesn't
 // depend on where it's set.
@@ -57,7 +58,7 @@ impl Liveness<'_> {
             *live = self.statics.clone();
         }
 
-        for src in sources(op) {
+        for src in op.sources() {
             if let Some(var) = self.get(src) {
                 live.insert(var);
             }
@@ -107,7 +108,7 @@ fn remove_unused_values(
         let Tac::Op(op) = &tac[id] else {
             continue;
         };
-        for var in sources(op).into_iter().filter_map(value) {
+        for var in op.sources().into_iter().filter_map(value) {
             if !is_used[var] {
                 is_used[var] = true;
                 pending.extend(set_by[var]);
@@ -131,35 +132,18 @@ pub fn run(
         statics: BitSet::from_flags(&vars.is_static),
     };
     let blocks = cfg::build(tac, body);
-    let mut starts = vec![BitSet::empty(vars.len()); blocks.len()];
-    let mut ends = starts.clone();
-    let mut changed = true;
-
-    while changed {
-        changed = false;
-
-        for (idx, block) in blocks.iter().enumerate().rev() {
-            for succ in &block.succs {
-                ends[idx].union(&starts[*succ]);
-            }
-
-            let mut live = ends[idx].clone();
-            for id in body[block.ops.clone()].iter().rev() {
-                if let Tac::Op(op) = &tac[*id] {
-                    liveness.update(op, &mut live);
-                }
-            }
-
-            if live != starts[idx] {
-                starts[idx] = live;
-                changed = true;
+    let none = vec![BitSet::empty(vars.len()); blocks.len()];
+    let live = flow::find_live(&blocks, none, |idx, live| {
+        for id in body[blocks[idx].ops.clone()].iter().rev() {
+            if let Tac::Op(op) = &tac[*id] {
+                liveness.update(op, live);
             }
         }
-    }
+    });
 
     let mut keep = vec![true; body.len()];
 
-    for (block, mut live) in blocks.iter().zip(ends) {
+    for (block, mut live) in blocks.iter().zip(live.ends) {
         for pos in block.ops.clone().rev() {
             if let Tac::Op(op) = &tac[body[pos]] {
                 keep[pos] = !liveness.is_dead(tac, op, &live);

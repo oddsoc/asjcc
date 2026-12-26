@@ -23,9 +23,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::{
-    VarId, Vars, is_interchangeable, is_volatile_access, operand_type, sources,
-};
+use super::{VarId, Vars, is_interchangeable, is_volatile_access};
 use crate::air::cfg;
 use crate::air::tac::*;
 use crate::bitset::BitSet;
@@ -76,7 +74,7 @@ fn copy_of(
         return None;
     }
 
-    if !is_interchangeable(&operand_type(tac, *src), &operand_type(tac, *dst)) {
+    if !is_interchangeable(&tac.operand_type(*src), &tac.operand_type(*dst)) {
         return None;
     }
 
@@ -251,8 +249,9 @@ fn find_same(
     let mut same = vec![Same::Nothing; vars.len()];
     let mut to_check: Vec<(VarId, Vec<TacId>, TacId)> = Vec::new();
 
-    for block in cfg::build(tac, body) {
-        let nr_preds = block.nr_preds();
+    for (idx, block) in cfg::build(tac, body).into_iter().enumerate() {
+        // The first block can also be reached by calling the function.
+        let nr_preds = block.preds.len() + (idx == 0) as usize;
 
         for id in &body[block.ops.clone()] {
             let (srcs, dst) = match &tac[*id] {
@@ -312,8 +311,8 @@ fn find_same(
 
             if let Same::As(src) = found
                 && !is_interchangeable(
-                    &operand_type(tac, src),
-                    &operand_type(tac, *dst),
+                    &tac.operand_type(src),
+                    &tac.operand_type(*dst),
                 )
             {
                 found = Same::Nothing;
@@ -466,7 +465,7 @@ fn replace_in_memory(
             // A phi reads its values before getting here, and never from memory.
             let srcs = match op {
                 Op::Phi { .. } => Vec::new(),
-                _ => sources(op),
+                _ => op.sources(),
             };
             let new_srcs: Vec<Option<TacId>> = srcs
                 .into_iter()

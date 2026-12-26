@@ -34,7 +34,7 @@ struct Address<'a> {
 
 pub fn pseudo_name(tac: &TacArena, id: TacId) -> Option<&str> {
     match &tac[id] {
-        Tac::Operand(Operand::Pseudo(_, name)) => Some(name),
+        Tac::Operand(Operand::Pseudo { name, .. }) => Some(name),
         _ => None,
     }
 }

@@ -38,7 +38,7 @@ pub struct AstId(pub usize);
 pub struct Attributes {
     pub is_packed: bool,
     // This is zero if there isn't one.
-    pub alignment: u32,
+    pub alignment: usize,
 }
 
 impl Attributes {
@@ -133,7 +133,7 @@ pub enum AstKind {
         type_spec: AstId,
         init: AstId,
         // This is zero if it wasn't asked for.
-        alignment: u32,
+        alignment: usize,
     },
     Void,
     Char,
@@ -458,6 +458,11 @@ impl<'src> AstArena<'src> {
             AstKind::Struct { .. } => member,
             _ => unreachable!(),
         }
+    }
+
+    // Makes one node the same as another.
+    pub fn replace(&mut self, id: AstId, with: AstId) {
+        self[id] = self[with].clone();
     }
 
     pub fn alloc_clone(&mut self, node: AstId) -> AstId {

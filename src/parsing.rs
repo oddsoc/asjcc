@@ -197,7 +197,9 @@ struct ParserState<'buf> {
     tokeniser: Tokeniser<'buf>,
     tokens: [Option<Token>; 3],
     fn_param: bool,
-    backtracking: bool,
+    // For a declarator which is only being looked past, or is of a member, neither
+    // of which declares a symbol.
+    without_symbols: bool,
     scope: ScopeId,
     cases: Vec<Vec<AstId>>,
     // How many of these have been opened but not closed.
@@ -263,7 +265,7 @@ struct ParameterList {
 // What the variables or members in a declaration were asked to be aligned to.
 #[derive(Clone, Copy)]
 struct Alignment {
-    value: u32,
+    value: usize,
     // Whether it's from _Alignas, which is stricter than an attribute.
     is_alignas: bool,
     token: Token,
@@ -299,7 +301,7 @@ enum MemoryOrder {
 
 const MAX_ALIGNMENT: i64 = 1 << 28;
 // What an attribute asks for if it doesn't say.
-const DEFAULT_ALIGNMENT: u32 = 16;
+const DEFAULT_ALIGNMENT: usize = 16;
 
 // Attributes can also be spelled with underscores around them.
 pub fn attribute_name(name: &str) -> &str {
@@ -356,7 +358,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 tokeniser: Tokeniser::new(buf).with_standard(standard),
                 tokens: [None, None, None],
                 fn_param: false,
-                backtracking: false,
+                without_symbols: false,
                 scope: ScopeId(0),
                 cases: vec![],
                 braces: 0,
@@ -388,6 +390,10 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
     fn alloc(&mut self, kind: AstKind) -> AstId {
         self.arena.alloc(kind, None, self.state.scope)
+    }
+
+    fn alloc_typed(&mut self, kind: AstKind, ty: TypeRef) -> AstId {
+        self.arena.alloc(kind, Some(ty), self.state.scope)
     }
 
     pub fn parse(
@@ -630,7 +636,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                     unreachable!()
                 };
 
-                if !self.state.backtracking {
+                if !self.state.without_symbols {
                     let s = self.symtab.declare_sym(SymDecl {
                         id: self.state.scope,
                         name: ident.as_str(self.buf),
@@ -659,17 +665,13 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         let scope = self.state.scope;
         self.open_scope(ScopeKind::Block);
         let tmp_type_spec = self.alloc(AstKind::Void);
-        let backtracking = self.state.backtracking;
-        self.state.backtracking = true;
+        let without_symbols = self.state.without_symbols;
+        self.state.without_symbols = true;
         self.declarator(tmp_type_spec, None, allow_name)?;
-        self.state.backtracking = backtracking;
+        self.state.without_symbols = without_symbols;
 
-        loop {
-            if self.state.scope == scope {
-                break;
-            } else {
-                self.close_scope();
-            }
+        while self.state.scope != scope {
+            self.close_scope();
         }
 
         Ok(())
@@ -787,30 +789,19 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     }
 
     fn array_dimension(arena: &AstArena, expr: AstId) -> Result<usize, Error> {
-        if !is_int_type(&arena[expr].ty) {
-            return Err(error(Parsing(
+        let len = is_int_type(&arena[expr].ty)
+            .then(|| const_int_value(arena, expr))
+            .flatten();
+
+        match len {
+            Some(len) if len < 0 => Err(error(Parsing(
+                ParsingError::ArrayDimensionCannotBeNegative(len as i64),
+            ))),
+            Some(len) => Ok(len as usize),
+            None => Err(error(Parsing(
                 ParsingError::ArrayDimensionMustBeConstantIntegerExpression,
-            )));
+            ))),
         }
-
-        if is_const_unsigned_int_expr(arena, expr) {
-            return Ok(const_unsigned_int_value(arena, expr) as usize);
-        }
-
-        if is_const_int_expr(arena, expr) {
-            let v = const_int_value(arena, expr);
-            return if v < 0 {
-                Err(error(Parsing(
-                    ParsingError::ArrayDimensionCannotBeNegative(v),
-                )))
-            } else {
-                Ok(v as usize)
-            };
-        }
-
-        Err(error(Parsing(
-            ParsingError::ArrayDimensionMustBeConstantIntegerExpression,
-        )))
     }
 
     fn is_aggregate(&self, type_spec: AstId) -> bool {
@@ -822,6 +813,28 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
     fn is_struct(&self, type_spec: AstId) -> bool {
         matches!(&self.arena[type_spec].kind, AstKind::Struct { .. })
+    }
+
+    fn has_no_length(&self, type_spec: AstId) -> bool {
+        matches!(
+            &self.arena[type_spec].kind,
+            AstKind::Array {
+                dimension: None,
+                ..
+            }
+        )
+    }
+
+    // Gives an array a length if it wasn't declared with one.
+    fn set_length(&self, type_spec: AstId, new_len: usize) {
+        if let AstKind::Array {
+            dimension: None,
+            len,
+            ..
+        } = &self.arena[type_spec].kind
+        {
+            len.set(new_len);
+        }
     }
 
     // The members which can be initialised. An array without a length can't be.
@@ -836,13 +849,9 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             .copied()
             .filter(|member| match &self.arena[*member].kind {
                 AstKind::BitField { name, .. } => name.is_some(),
-                AstKind::Variable { type_spec, .. } => !matches!(
-                    &self.arena[*type_spec].kind,
-                    AstKind::Array {
-                        dimension: None,
-                        ..
-                    }
-                ),
+                AstKind::Variable { type_spec, .. } => {
+                    !self.has_no_length(*type_spec)
+                }
                 _ => true,
             })
     }
@@ -876,93 +885,6 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         }
     }
 
-    fn pointee_type_spec(&self, type_spec: AstId) -> Option<AstId> {
-        match &self.arena[type_spec].kind {
-            AstKind::Pointer { base_type_spec, .. } => Some(*base_type_spec),
-            AstKind::Array { type_spec, .. } => Some(*type_spec),
-            _ => None,
-        }
-    }
-
-    fn member_type_spec(
-        &self,
-        type_spec: AstId,
-        name: &Token,
-    ) -> Option<AstId> {
-        let AstKind::Struct { def, .. } = &self.arena[type_spec].kind else {
-            return None;
-        };
-
-        def.member_nodes.get()?.iter().find_map(|&member| {
-            match &self.arena[member].kind {
-                AstKind::Variable {
-                    name: member_name,
-                    type_spec,
-                    ..
-                } if member_name.as_str(self.buf) == name.as_str(self.buf) => {
-                    Some(*type_spec)
-                }
-                AstKind::Struct { .. } => self.member_type_spec(member, name),
-                _ => None,
-            }
-        })
-    }
-
-    // Finds the declared type of an expression, as far as is needed to tell
-    // which struct or union it has the type of. Types proper haven't been
-    // worked out yet, but where the braces around a nested initialiser are left
-    // out its meaning depends on this.
-    fn expr_type_spec(&self, expr: AstId) -> Option<AstId> {
-        match &self.arena[expr].kind {
-            AstKind::Identifier { sym, .. } => {
-                let node = self.symtab[(*sym)?].node?;
-                match &self.arena[node].kind {
-                    AstKind::Variable { type_spec, .. }
-                    | AstKind::Parameter { type_spec, .. } => Some(*type_spec),
-                    _ => Some(node),
-                }
-            }
-            AstKind::Call { expr, .. } => {
-                match &self.arena[self.expr_type_spec(*expr)?].kind {
-                    AstKind::Function { type_spec, .. } => Some(*type_spec),
-                    _ => None,
-                }
-            }
-            AstKind::Member { expr, name } => {
-                self.member_type_spec(self.expr_type_spec(*expr)?, name)
-            }
-            AstKind::Deref { expr } => match &self.arena[*expr].kind {
-                AstKind::AddrOf { expr } => self.expr_type_spec(*expr),
-                _ => self.pointee_type_spec(self.expr_type_spec(*expr)?),
-            },
-            AstKind::Subscript { left, right } => {
-                [*left, *right].into_iter().find_map(|expr| {
-                    self.pointee_type_spec(self.expr_type_spec(expr)?)
-                })
-            }
-            AstKind::Add { left, right }
-            | AstKind::Subtract { left, right } => {
-                [*left, *right].into_iter().find_map(|expr| {
-                    let type_spec = self.expr_type_spec(expr)?;
-                    self.pointee_type_spec(type_spec).and(Some(type_spec))
-                })
-            }
-            AstKind::Ternary { middle, right, .. } => self
-                .expr_type_spec(*middle)
-                .or_else(|| self.expr_type_spec(*right)),
-            AstKind::Assign { left: expr, .. }
-            | AstKind::CompoundAssign { left: expr, .. }
-            | AstKind::PreIncr { expr }
-            | AstKind::PreDecr { expr }
-            | AstKind::PostIncr { expr }
-            | AstKind::PostDecr { expr } => self.expr_type_spec(*expr),
-            AstKind::Comma { right, .. } => self.expr_type_spec(*right),
-            AstKind::Cast { type_spec, .. } => *type_spec,
-            AstKind::CompoundLiteral { type_spec, .. } => Some(*type_spec),
-            _ => None,
-        }
-    }
-
     // Whether the next initialiser is an expression for the whole of the struct
     // or union, rather than one for its first member.
     fn is_struct_value_next(
@@ -981,12 +903,11 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         self.close_scope();
         self.restore_state(&start);
 
-        Ok(self.expr_type_spec(expr).is_some_and(|type_spec| {
-            matches!(
-                &self.arena[type_spec].kind,
-                AstKind::Struct { def: other, .. } if *other == def
-            )
-        }))
+        // Any mistakes in it are found once it's used.
+        Ok(value_type_while_parsing(&mut self.arena, self.symtab, expr)
+            .is_ok_and(|ty| {
+                matches!(&ty.kind, TypeKind::Struct(other) if *other == def)
+            }))
     }
 
     fn build_initialiser_for_aggregate(&mut self, type_spec: AstId) -> AstId {
@@ -1206,12 +1127,10 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                         if other.as_str(self.buf) == name)
             });
             let Some(param) = param else {
-                let class =
-                    Parsing(ParsingError::UndeclaredIdentifier(name.into()));
-                return Err(match token {
-                    Some(token) => error_at(token.loc, class),
-                    None => error(class),
-                });
+                return Err(Self::error_at_token(
+                    token,
+                    ParsingError::UndeclaredIdentifier(name.into()),
+                ));
             };
             *param = decl;
 
@@ -1229,28 +1148,20 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         initialiser: AstId,
         ts: AstId,
     ) -> Result<(), Error> {
-        if matches!(
-            &self.arena[initialiser].kind,
-            AstKind::CompoundInitialiser(_)
-        ) {
-            if self.string_initialiser(initialiser, ts)? {
-            } else if peek!(self, Tag::ConstString, _)
-                || (self.is_struct(ts) && !peek!(self, Tag::LeftBrace))
-            {
-                // A string which can't initialise this is left to
-                // the type checker to reject.
-                let value = Some(self.assignment_expr()?);
-                self.arena[initialiser].kind = AstKind::Initialiser {
-                    type_spec: ts,
-                    value,
-                };
-            } else {
-                self.aggregate_initialiser_braced(initialiser)?;
-            }
-        } else {
-            self.initialiser(initialiser, ts)?;
+        if !self.is_aggregate(ts) || peek!(self, Tag::LeftBrace) {
+            return self.initialiser(initialiser, ts);
         }
-        Ok(())
+
+        if self.string_initialiser(initialiser, ts)? {
+            Ok(())
+        } else if peek!(self, Tag::ConstString, _) || self.is_struct(ts) {
+            // A string which can't initialise this is left to the type checker
+            // to reject.
+            self.expr_initialiser(initialiser, ts)
+        } else {
+            // The braces can only be left out inside others.
+            self.aggregate_initialiser_braced(initialiser)
+        }
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
@@ -1401,171 +1312,65 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         }
     }
 
-    fn normalise_type_spec(
-        &mut self,
-        type_specs: &[String],
-    ) -> Result<AstId, Error> {
-        let mut is_signed = false;
-        let mut is_unsigned = false;
-        let mut has_int = false;
-        let mut long_count = 0;
-        let mut has_double = false;
-        let mut has_char = false;
-        let mut has_short = false;
-
-        for spec in type_specs {
-            match spec.as_str() {
-                "signed" => {
-                    if is_unsigned || is_signed || has_double {
-                        return Err(error(Parsing(
-                            ParsingError::InvalidTypeSpecifier,
-                        )));
-                    }
-                    is_signed = true;
-                }
-                "unsigned" => {
-                    if is_signed || is_unsigned || has_double {
-                        return Err(error(Parsing(
-                            ParsingError::InvalidTypeSpecifier,
-                        )));
-                    }
-                    is_unsigned = true;
-                }
-                "int" => {
-                    if has_int || has_double || has_char {
-                        return Err(error(Parsing(
-                            ParsingError::InvalidTypeSpecifier,
-                        )));
-                    }
-                    has_int = true;
-                }
-                "long" => {
-                    if long_count >= 2 || has_double || has_char || has_short {
-                        return Err(error(Parsing(
-                            ParsingError::InvalidTypeSpecifier,
-                        )));
-                    }
-                    long_count += 1;
-                }
-                "short" => {
-                    if has_short || has_double || has_char || long_count > 0 {
-                        return Err(error(Parsing(
-                            ParsingError::InvalidTypeSpecifier,
-                        )));
-                    }
-                    has_short = true;
-                }
-                "float" => {
-                    if type_specs.len() > 1 {
-                        return Err(error(Parsing(
-                            ParsingError::InvalidTypeSpecifier,
-                        )));
-                    }
-                    let node = self.alloc(AstKind::Double);
-                    self.arena[node].ty = float_type();
-                    return Ok(node);
-                }
-                "double" => {
-                    if has_double || has_short {
-                        return Err(error(Parsing(
-                            ParsingError::InvalidTypeSpecifier,
-                        )));
-                    }
-                    has_double = true;
-                }
-                "char" => {
-                    if has_char
-                        || has_int
-                        || has_double
-                        || has_short
-                        || long_count > 0
-                    {
-                        return Err(error(Parsing(
-                            ParsingError::InvalidTypeSpecifier,
-                        )));
-                    }
-                    has_char = true;
-                }
-                "void" => {
-                    if type_specs.len() > 1 {
-                        return Err(error(Parsing(
-                            ParsingError::InvalidTypeSpecifier,
-                        )));
-                    }
-                    return Ok(self.alloc(AstKind::Void));
-                }
-                "_Bool" => {
-                    if type_specs.len() > 1 {
-                        return Err(error(Parsing(
-                            ParsingError::InvalidTypeSpecifier,
-                        )));
-                    }
-                    let node = self.alloc(AstKind::Int);
-                    self.arena[node].ty = bool_type();
-                    return Ok(node);
-                }
-                "__builtin_va_list" => {
-                    if type_specs.len() > 1 {
-                        return Err(error(Parsing(
-                            ParsingError::InvalidTypeSpecifier,
-                        )));
-                    }
-                    let node = self.alloc(AstKind::VaList);
-                    self.arena[node].ty = abi().va_list_type();
-                    return Ok(node);
-                }
-                _ => unreachable!("unexpected token tag"),
-            }
-        }
-
-        if has_double {
-            if is_signed || is_unsigned || has_int || has_char {
-                return Err(error(Parsing(ParsingError::InvalidTypeSpecifier)));
-            }
-
-            let ty = if long_count == 1 {
-                long_double_type()
-            } else if long_count == 0 {
-                double_type()
-            } else {
-                return Err(error(Parsing(ParsingError::InvalidTypeSpecifier)));
-            };
-
-            let node = self.alloc(AstKind::Double);
-            self.arena[node].ty = ty;
-            return Ok(node);
-        }
-
-        if has_char {
-            // Plain char is a distinct type from both signed and unsigned char.
-            let ty = if is_signed {
-                signed_char_type()
-            } else if is_unsigned {
-                unsigned_char_type()
-            } else {
-                char_type()
-            };
-
-            let node = self.alloc(AstKind::Char);
-            self.arena[node].ty = ty;
-            return Ok(node);
-        }
-
-        if !is_unsigned {
-            is_signed = true;
-        }
-
-        let ty = match long_count {
-            _ if has_short => short_type(is_signed),
-            0 => int_type(is_signed),
-            1 => long_type(is_signed),
-            2 => long_long_type(is_signed),
-            _ => unreachable!(),
+    // The type which some specifiers stand for, whatever order they're in.
+    fn normalise_type_spec(&mut self, specs: &[Tag]) -> Result<AstId, Error> {
+        let (kind, ty) = match specs {
+            [Tag::Void] => (AstKind::Void, void_type()),
+            [Tag::_Bool] => (AstKind::Int, bool_type()),
+            [Tag::Float] => (AstKind::Double, float_type()),
+            [Tag::VaList] => (AstKind::VaList, abi().va_list_type()),
+            _ => Self::combined_type(specs)
+                .ok_or(error(Parsing(ParsingError::InvalidTypeSpecifier)))?,
         };
 
-        let node = self.alloc(AstKind::Int);
-        self.arena[node].ty = ty;
-        Ok(node)
+        Ok(self.alloc_typed(kind, ty))
+    }
+
+    fn combined_type(specs: &[Tag]) -> Option<(AstKind, TypeRef)> {
+        let count = |tag: Tag| specs.iter().filter(|t| **t == tag).count();
+        let nr_ints = count(Tag::Int);
+        let nr_longs = count(Tag::Long);
+
+        let sign = match (count(Tag::Signed), count(Tag::Unsigned)) {
+            (0, 0) => None,
+            (1, 0) => Some(true),
+            (0, 1) => Some(false),
+            _ => return None,
+        };
+        let is_signed = sign.unwrap_or(true);
+
+        let mut rest = specs.iter().filter(|tag| {
+            !matches!(tag, Tag::Signed | Tag::Unsigned | Tag::Int | Tag::Long)
+        });
+        let base = rest.next();
+        if rest.next().is_some() || nr_ints > 1 {
+            return None;
+        }
+
+        match (base, nr_longs, sign) {
+            (None, 0, _) => Some((AstKind::Int, int_type(is_signed))),
+            (None, 1, _) => Some((AstKind::Int, long_type(is_signed))),
+            (None, 2, _) => Some((AstKind::Int, long_long_type(is_signed))),
+            (Some(Tag::Short), 0, _) => {
+                Some((AstKind::Int, short_type(is_signed)))
+            }
+            _ if nr_ints > 0 => None,
+            // Plain char is a distinct type from both signed and unsigned char.
+            (Some(Tag::Char), 0, None) => Some((AstKind::Char, char_type())),
+            (Some(Tag::Char), 0, Some(true)) => {
+                Some((AstKind::Char, signed_char_type()))
+            }
+            (Some(Tag::Char), 0, Some(false)) => {
+                Some((AstKind::Char, unsigned_char_type()))
+            }
+            (Some(Tag::Double), 0, None) => {
+                Some((AstKind::Double, double_type()))
+            }
+            (Some(Tag::Double), 1, None) => {
+                Some((AstKind::Double, long_double_type()))
+            }
+            _ => None,
+        }
     }
 
     // Those of anything which can't be inline or thread-local.
@@ -1588,7 +1393,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
     fn declaration_specifiers(&mut self) -> Result<DeclSpecs, Error> {
-        let mut type_specs: Vec<String> = vec![];
+        let mut type_specs: Vec<Tag> = vec![];
         let mut storage_classes: Vec<StorageClass> = vec![];
         // A struct, union, enum or typedef, which can't be combined with others.
         let mut complete_spec: Option<AstId> = None;
@@ -1620,7 +1425,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 } else if is_tagged {
                     complete_spec = Some(self.struct_specifier()?);
                 } else {
-                    type_specs.push(self.type_specifier()?);
+                    type_specs.push(peek_tag!(self));
+                    self.advance()?;
                 }
             } else if type_specs.is_empty()
                 && complete_spec.is_none()
@@ -1693,10 +1499,25 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     }
 
     fn error_at_next(&self, class: ParsingError) -> Error {
-        match &self.state.tokens[1] {
-            Some(tok) => error_at(tok.loc, Parsing(class)),
+        Self::error_at_token(self.state.tokens[1], class)
+    }
+
+    // There isn't a token to point at if the file ends too early.
+    fn error_at_token(token: Option<Token>, class: ParsingError) -> Error {
+        match token {
+            Some(token) => error_at(token.loc, Parsing(class)),
             None => error(Parsing(class)),
         }
+    }
+
+    // The name of a struct, union or enum, which its definition doesn't need.
+    fn optional_tag(&mut self) -> Result<Option<Token>, Error> {
+        if peek!(self, Tag::LeftBrace) {
+            return Ok(None);
+        }
+
+        expect!(self, Tag::Identifier);
+        Ok(self.state.tokens[0])
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
@@ -1707,12 +1528,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         }
         let mut attributes = self.attributes()?;
 
-        let tag = if peek!(self, Tag::LeftBrace) {
-            None
-        } else {
-            expect!(self, Tag::Identifier);
-            self.state.tokens[0]
-        };
+        let tag = self.optional_tag()?;
 
         let is_definition = peek!(self, Tag::LeftBrace);
         let scope = self.state.scope;
@@ -1784,12 +1600,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         expect!(self, Tag::Enum);
         self.ignored_attributes()?;
 
-        let tag = if peek!(self, Tag::LeftBrace) {
-            None
-        } else {
-            expect!(self, Tag::Identifier);
-            self.state.tokens[0]
-        };
+        let tag = self.optional_tag()?;
         let scope = self.state.scope;
 
         let ty = if peek!(self, Tag::LeftBrace) {
@@ -1829,8 +1640,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             }
         };
 
-        let node = self.alloc(AstKind::Enum);
-        self.arena[node].ty = ty;
+        let node = self.alloc_typed(AstKind::Enum, ty);
         Ok(node)
     }
 
@@ -1865,8 +1675,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 ));
             };
 
-            let node = self.alloc(AstKind::ConstInt(int_value));
-            self.arena[node].ty = int_type(true);
+            let node =
+                self.alloc_typed(AstKind::ConstInt(int_value), int_type(true));
             self.symtab.declare_sym(SymDecl {
                 id: self.state.scope,
                 name,
@@ -1902,14 +1712,10 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     ) -> Result<i64, Error> {
         eval_while_parsing(&mut self.arena, self.symtab, expr)?;
 
-        if is_int_type(&self.arena[expr].ty) {
-            if is_const_int_expr(&self.arena, expr) {
-                return Ok(const_int_value(&self.arena, expr));
-            }
-            if is_const_unsigned_int_expr(&self.arena, expr) {
-                let value = const_unsigned_int_value(&self.arena, expr);
-                return Ok(i64::try_from(value).unwrap_or(i64::MAX));
-            }
+        if is_int_type(&self.arena[expr].ty)
+            && let Some(value) = const_int_value(&self.arena, expr)
+        {
+            return Ok(value.min(i64::MAX as i128) as i64);
         }
 
         Err(error_at(
@@ -1941,8 +1747,10 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                     "packed" => attributes.is_packed = true,
                     "aligned" => {
                         let alignment = self.alignment(&name)?;
-                        attributes.alignment =
-                            attributes.alignment.max(alignment);
+                        attributes.merge(Attributes {
+                            is_packed: false,
+                            alignment,
+                        });
                     }
                     _ if UNSUPPORTED_ATTRIBUTES.contains(&name_str) => {
                         return Err(error_at(
@@ -2016,7 +1824,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         })
     }
 
-    fn alignment(&mut self, name: &Token) -> Result<u32, Error> {
+    fn alignment(&mut self, name: &Token) -> Result<usize, Error> {
         if !accept!(self, Tag::LeftParen) {
             return Ok(DEFAULT_ALIGNMENT);
         }
@@ -2027,11 +1835,11 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         Self::checked_alignment(alignment, name)
     }
 
-    fn checked_alignment(alignment: i64, name: &Token) -> Result<u32, Error> {
+    fn checked_alignment(alignment: i64, name: &Token) -> Result<usize, Error> {
         if (1..=MAX_ALIGNMENT).contains(&alignment)
             && alignment.count_ones() == 1
         {
-            Ok(alignment as u32)
+            Ok(alignment as usize)
         } else {
             Err(error_at(
                 name.loc,
@@ -2092,7 +1900,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     fn expect_natural(
         &mut self,
         type_spec: AstId,
-        alignment: u32,
+        alignment: usize,
         token: &Token,
     ) -> Result<(), Error> {
         if alignment > 1
@@ -2125,7 +1933,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         &mut self,
         type_spec: AstId,
         specs: &DeclSpecs,
-    ) -> Result<u32, Error> {
+    ) -> Result<usize, Error> {
         let Some(alignment) = &specs.alignment else {
             return Ok(0);
         };
@@ -2136,7 +1944,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             let ty =
                 type_while_parsing(&mut self.arena, self.symtab, type_spec)?;
 
-            if alignment_of(&ty) > alignment.value as usize {
+            if alignment_of(&ty) > alignment.value {
                 return Err(error_at(
                     alignment.token.loc,
                     Parsing(ParsingError::AlignmentTooSmall),
@@ -2213,7 +2021,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         Ok(())
     }
 
-    fn align_symbol(&mut self, sym: Option<SymId>, alignment: u32) {
+    fn align_symbol(&mut self, sym: Option<SymId>, alignment: usize) {
         if let Some(sym) = sym {
             let sym = &mut self.symtab[sym];
             sym.alignment = sym.alignment.max(alignment);
@@ -2325,16 +2133,16 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     fn member_declarator(&mut self, type_spec: AstId) -> Result<AstId, Error> {
         let scope = self.state.scope;
         let fn_param = self.state.fn_param;
-        let backtracking = self.state.backtracking;
+        let without_symbols = self.state.without_symbols;
 
         // Members aren't symbols, so the declarator mustn't declare any.
         self.state.fn_param = false;
-        self.state.backtracking = true;
+        self.state.without_symbols = true;
         let decl = self.declarator(type_spec, None, true);
 
         self.state.scope = scope;
         self.state.fn_param = fn_param;
-        self.state.backtracking = backtracking;
+        self.state.without_symbols = without_symbols;
 
         let decl = decl?;
         if matches!(&self.arena[decl].kind, AstKind::Variable { .. }) {
@@ -2482,11 +2290,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     fn parameter_specifiers(&mut self) -> Result<DeclSpecs, Error> {
         let specs = self.object_specifiers()?;
 
-        if specs.storage_class.is_some() {
-            if let Some(StorageClass::Register) = specs.storage_class {
-            } else {
-                return Err(error(Parsing(ParsingError::InvalidStorageClass)));
-            }
+        if !matches!(specs.storage_class, None | Some(StorageClass::Register)) {
+            return Err(error(Parsing(ParsingError::InvalidStorageClass)));
         }
 
         self.expect_no_alignment(&specs)?;
@@ -2524,7 +2329,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         let is_param = self.state.fn_param;
 
         if let Some(ident) = &name
-            && !self.state.backtracking
+            && !self.state.without_symbols
             && !is_typedef
             && !is_param
         {
@@ -2706,8 +2511,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         let elem_type_spec = self.elem_type_spec(type_spec, 0);
         let mut initialisers = Vec::new();
         for (index, byte) in bytes.into_iter().take(len).enumerate() {
-            let char = self.alloc(AstKind::ConstInt(byte as i32));
-            self.arena[char].ty = int_type(true);
+            let char = self
+                .alloc_typed(AstKind::ConstInt(byte as i32), int_type(true));
             let value = self.alloc(AstKind::Initialiser {
                 type_spec: elem_type_spec,
                 value: Some(char),
@@ -2808,13 +2613,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
         if peek!(self, Tag::RightBrace) {
             // It doesn't say how long an array is.
-            if matches!(
-                self.arena[ci.type_spec].kind,
-                AstKind::Array {
-                    dimension: None,
-                    ..
-                }
-            ) {
+            if self.has_no_length(ci.type_spec) {
                 return Err(error(Parsing(ParsingError::EmptyInitialiserList)));
             }
             self.expect_c23("an empty initialiser", self.state.tokens[1])?;
@@ -2831,15 +2630,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
         expect!(self, Tag::RightBrace);
 
-        // An array without a length is as long as it needs to be.
-        if let AstKind::Array {
-            dimension: None,
-            len,
-            ..
-        } = &self.arena[ci.type_spec].kind
-        {
-            len.set(ci.initialisers.last().map_or(0, |elem| elem.index + 1));
-        }
+        let len = ci.initialisers.last().map_or(0, |elem| elem.index + 1);
+        self.set_length(ci.type_spec, len);
 
         self.arena[initialiser].kind = AstKind::CompoundInitialiser(ci);
 
@@ -2936,14 +2728,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             return Ok(false);
         };
 
-        if let AstKind::Array {
-            dimension: None,
-            len,
-            ..
-        } = &self.arena[type_spec].kind
-            && let AstKind::ConstString(bytes) = &self.arena[string].kind
-        {
-            len.set(bytes.len() + 1);
+        if let AstKind::ConstString(bytes) = &self.arena[string].kind {
+            self.set_length(type_spec, bytes.len() + 1);
         }
 
         self.arena[initialiser].kind = AstKind::Initialiser {
@@ -3005,21 +2791,11 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     fn expr_initialiser(
         &mut self,
         initialiser: AstId,
-        _type_spec: AstId,
+        type_spec: AstId,
     ) -> Result<(), Error> {
-        let expr = self.assignment_expr()?;
-
-        match &mut self.arena[initialiser].kind {
-            AstKind::Initialiser {
-                type_spec: _,
-                value,
-            } => {
-                *value = Some(expr);
-            }
-            _ => {
-                todo!()
-            }
-        }
+        let value = Some(self.assignment_expr()?);
+        self.arena[initialiser].kind =
+            AstKind::Initialiser { type_spec, value };
 
         Ok(())
     }
@@ -3041,10 +2817,6 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             } else if peek!(self, Tag::LeftBrace) {
                 self.aggregate_initialiser_braced(initialiser)
             } else if self.is_struct_value_next(type_spec)? {
-                self.arena[initialiser].kind = AstKind::Initialiser {
-                    type_spec,
-                    value: None,
-                };
                 self.expr_initialiser(initialiser, type_spec)
             } else {
                 self.aggregate_initialiser(initialiser)
@@ -3059,11 +2831,10 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     // The length of an array can come from its initialiser, so its type can't be
     // shared with other objects which use the same typedef.
     fn own_type_spec(&mut self, type_spec: AstId) -> AstId {
-        match &self.arena[type_spec].kind {
-            AstKind::Array {
-                dimension: None, ..
-            } => self.arena.alloc_clone(type_spec),
-            _ => type_spec,
+        if self.has_no_length(type_spec) {
+            self.arena.alloc_clone(type_spec)
+        } else {
+            type_spec
         }
     }
 
@@ -3080,7 +2851,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
         let type_spec = self.own_type_spec(type_spec);
 
-        let sym = if !self.state.backtracking {
+        let sym = if !self.state.without_symbols {
             Some(self.symtab.declare_sym(SymDecl {
                 id: self.state.scope,
                 name: name.as_str(self.buf),
@@ -3125,7 +2896,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         let scope = self.state.scope;
         let mut previous = None;
 
-        if !self.state.backtracking {
+        if !self.state.without_symbols {
             let existing = self
                 .symtab
                 .current_scope_decl(scope, name.as_str(self.buf))
@@ -3198,35 +2969,6 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             Ok(RESTRICT)
         } else {
             Err(error(Parsing(ParsingError::InvalidTypeQualifier)))
-        }
-    }
-
-    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-    fn type_specifier(&mut self) -> Result<String, Error> {
-        if accept!(self, Tag::Char) {
-            Ok("char".to_string())
-        } else if accept!(self, Tag::Short) {
-            Ok("short".to_string())
-        } else if accept!(self, Tag::Int) {
-            Ok("int".to_string())
-        } else if accept!(self, Tag::Long) {
-            Ok("long".to_string())
-        } else if accept!(self, Tag::Signed) {
-            Ok("signed".to_string())
-        } else if accept!(self, Tag::Unsigned) {
-            Ok("unsigned".to_string())
-        } else if accept!(self, Tag::Float) {
-            Ok("float".to_string())
-        } else if accept!(self, Tag::Double) {
-            Ok("double".to_string())
-        } else if accept!(self, Tag::VaList) {
-            Ok("__builtin_va_list".to_string())
-        } else if accept!(self, Tag::Void) {
-            Ok("void".to_string())
-        } else if accept!(self, Tag::_Bool) {
-            Ok("_Bool".to_string())
-        } else {
-            Err(error(Parsing(ParsingError::InvalidTypeSpecifier)))
         }
     }
 
@@ -3850,13 +3592,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         } else if accept!(self, Tag::GreaterOrEq) {
             let right = self.expr(prec + 1)?;
             Ok(self.alloc(AstKind::GreaterOrEq { left, right }))
-        } else if let Some(tok) = &self.state.tokens[1] {
-            Err(error_at(
-                tok.loc,
-                Parsing(ParsingError::MalformedBinaryExpression),
-            ))
         } else {
-            Err(error(Parsing(ParsingError::MalformedBinaryExpression)))
+            Err(self.error_at_next(ParsingError::MalformedBinaryExpression))
         }
     }
 
@@ -4030,26 +3767,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
     fn factor(&mut self) -> Result<AstId, Error> {
-        let mut expr = if peek!(self, Tag::ConstInt, _) {
-            self.const_int()?
-        } else if peek!(self, Tag::ConstUnsignedInt, _) {
-            self.const_unsigned_int()?
-        } else if peek!(self, Tag::ConstLong, _) {
-            self.const_long()?
-        } else if peek!(self, Tag::ConstLongLong, _) {
-            self.const_long_long()?
-        } else if peek!(self, Tag::ConstUnsignedLong, _) {
-            self.const_unsigned_long()?
-        } else if peek!(self, Tag::ConstUnsignedLongLong, _) {
-            self.const_unsigned_long_long()?
-        } else if peek!(self, Tag::ConstFloat, _) {
-            self.const_float()?
-        } else if peek!(self, Tag::ConstDouble, _) {
-            self.const_double()?
-        } else if peek!(self, Tag::ConstLongDouble) {
-            self.const_long_double()?
-        } else if peek!(self, Tag::ConstChar, _) {
-            self.const_char()?
+        let mut expr = if let Some(number) = self.number()? {
+            number
         } else if peek!(self, Tag::ConstString, _) {
             self.const_string()?
         } else if accept!(self, Tag::False) {
@@ -4138,13 +3857,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                     sym: Some(sym),
                 }),
             }
-        } else if let Some(tok) = &self.state.tokens[1] {
-            return Err(error_at(
-                tok.loc,
-                Parsing(ParsingError::MalformedExpression),
-            ));
         } else {
-            return Err(error(Parsing(ParsingError::MalformedExpression)));
+            return Err(self.error_at_next(ParsingError::MalformedExpression));
         };
 
         while self.peek_postfix_op() {
@@ -4226,8 +3940,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         let base_type_spec = self.type_name()?;
         expect!(self, Tag::Comma);
 
-        let zero = self.alloc(AstKind::ConstInt(0));
-        self.arena[zero].ty = int_type(true);
+        let zero = self.alloc_typed(AstKind::ConstInt(0), int_type(true));
         let pointer = self.alloc(AstKind::Pointer { base_type_spec });
         let pointer = self.alloc(AstKind::Cast {
             type_spec: Some(pointer),
@@ -4247,8 +3960,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         }
 
         let address = self.alloc(AstKind::AddrOf { expr: member });
-        let type_spec = self.alloc(AstKind::Int);
-        self.arena[type_spec].ty = long_type(false);
+        let type_spec = self.alloc_typed(AstKind::Int, long_type(false));
 
         Ok(AstKind::Cast {
             type_spec: Some(type_spec),
@@ -4441,126 +4153,76 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         }))
     }
 
-    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-    fn const_int(&mut self) -> Result<AstId, Error> {
-        expect!(self, Tag::ConstInt, _);
-        let value = yank!(self, Tag::ConstInt);
-        let node = self.alloc(AstKind::ConstInt(value as i32));
-        self.arena[node].ty = int_type(true);
+    // This is kept out of factor(), so that it doesn't make each level of a nested
+    // expression use more of the stack.
+    #[inline(never)]
+    fn number(&mut self) -> Result<Option<AstId>, Error> {
+        let Some((kind, ty)) = self.next_number() else {
+            return Ok(None);
+        };
 
-        Ok(node)
+        self.advance()?;
+        Ok(Some(self.alloc_typed(kind, ty)))
     }
 
-    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-    fn const_unsigned_int(&mut self) -> Result<AstId, Error> {
-        expect!(self, Tag::ConstUnsignedInt, _);
-        let value = yank!(self, Tag::ConstUnsignedInt);
-        let node = self.alloc(AstKind::ConstUnsignedInt(value as u32));
-        self.arena[node].ty = int_type(false);
+    // The constant and its type which the next token stands for, if it's a number
+    // or a character.
+    fn next_number(&self) -> Option<(AstKind, TypeRef)> {
+        let token = self.state.tokens[1].as_ref()?;
 
-        Ok(node)
-    }
-
-    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-    fn const_long(&mut self) -> Result<AstId, Error> {
-        expect!(self, Tag::ConstLong, _);
-        let value = yank!(self, Tag::ConstLong);
-        let node = self.alloc(AstKind::ConstLong(value));
-        self.arena[node].ty = long_type(true);
-
-        Ok(node)
-    }
-
-    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-    fn const_long_long(&mut self) -> Result<AstId, Error> {
-        expect!(self, Tag::ConstLongLong, _);
-        let value = yank!(self, Tag::ConstLongLong);
-        let node = self.alloc(AstKind::ConstLong(value));
-        self.arena[node].ty = long_long_type(true);
-
-        Ok(node)
-    }
-
-    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-    fn const_unsigned_long_long(&mut self) -> Result<AstId, Error> {
-        expect!(self, Tag::ConstUnsignedLongLong, _);
-        let value = yank!(self, Tag::ConstUnsignedLongLong);
-        let node = self.alloc(AstKind::ConstUnsignedLong(value));
-        self.arena[node].ty = long_long_type(false);
-
-        Ok(node)
-    }
-
-    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-    fn const_unsigned_long(&mut self) -> Result<AstId, Error> {
-        expect!(self, Tag::ConstUnsignedLong, _);
-        let value = yank!(self, Tag::ConstUnsignedLong);
-        let node = self.alloc(AstKind::ConstUnsignedLong(value));
-        self.arena[node].ty = long_type(false);
-
-        Ok(node)
-    }
-
-    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-    fn const_float(&mut self) -> Result<AstId, Error> {
-        expect!(self, Tag::ConstFloat, _);
-        let value = yank!(self, Tag::ConstFloat);
-        let node = self.alloc(AstKind::ConstFloat(value));
-        self.arena[node].ty = float_type();
-
-        Ok(node)
-    }
-
-    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-    fn const_double(&mut self) -> Result<AstId, Error> {
-        expect!(self, Tag::ConstDouble, _);
-        let value = yank!(self, Tag::ConstDouble);
-        let node = self.alloc(AstKind::ConstDouble(value));
-        self.arena[node].ty = double_type();
-
-        Ok(node)
-    }
-
-    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-    fn const_long_double(&mut self) -> Result<AstId, Error> {
-        expect!(self, Tag::ConstLongDouble);
-        let token = self.state.tokens[0].unwrap();
-        let text = token.as_str(self.buf).trim_end_matches(['l', 'L']);
-        let value = LongDouble::parse(text);
-        let node = self.alloc(AstKind::ConstLongDouble(value));
-        self.arena[node].ty = long_double_type();
-
-        Ok(node)
+        Some(match token.tag {
+            Tag::ConstInt(value) => {
+                (AstKind::ConstInt(value as i32), int_type(true))
+            }
+            Tag::ConstUnsignedInt(value) => {
+                (AstKind::ConstUnsignedInt(value as u32), int_type(false))
+            }
+            Tag::ConstLong(value) => {
+                (AstKind::ConstLong(value), long_type(true))
+            }
+            Tag::ConstUnsignedLong(value) => {
+                (AstKind::ConstUnsignedLong(value), long_type(false))
+            }
+            Tag::ConstLongLong(value) => {
+                (AstKind::ConstLong(value), long_long_type(true))
+            }
+            Tag::ConstUnsignedLongLong(value) => {
+                (AstKind::ConstUnsignedLong(value), long_long_type(false))
+            }
+            Tag::ConstFloat(value) => {
+                (AstKind::ConstFloat(value), float_type())
+            }
+            Tag::ConstDouble(value) => {
+                (AstKind::ConstDouble(value), double_type())
+            }
+            Tag::ConstLongDouble => {
+                let text = token.as_str(self.buf);
+                let value =
+                    LongDouble::parse(text.trim_end_matches(['l', 'L']));
+                (AstKind::ConstLongDouble(value), long_double_type())
+            }
+            // A character constant is an int, but the value of one that fits in
+            // a byte is that of a (signed) char converted to an int.
+            Tag::ConstChar(value) => {
+                let value = if (0..=0xFF).contains(&value) {
+                    value as i8 as i32
+                } else {
+                    value
+                };
+                (AstKind::ConstInt(value), int_type(true))
+            }
+            _ => return None,
+        })
     }
 
     // There aren't any constants with this type, so it's converted from an int.
     fn const_bool(&mut self, value: bool) -> AstId {
-        let type_spec = self.alloc(AstKind::Int);
-        self.arena[type_spec].ty = bool_type();
+        let type_spec = self.alloc_typed(AstKind::Int, bool_type());
         let expr = self.alloc(AstKind::ConstInt(value as i32));
         self.alloc(AstKind::Cast {
             type_spec: Some(type_spec),
             expr,
         })
-    }
-
-    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-    fn const_char(&mut self) -> Result<AstId, Error> {
-        expect!(self, Tag::ConstChar, _);
-        let value: i32 = yank!(self, Tag::ConstChar);
-
-        // A character constant is an int, but the value of one that fits in a
-        // byte is that of a (signed) char converted to an int.
-        let value = if (0..=0xFF).contains(&value) {
-            value as i8 as i32
-        } else {
-            value
-        };
-
-        let node = self.alloc(AstKind::ConstInt(value));
-        self.arena[node].ty = int_type(true);
-
-        Ok(node)
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
@@ -4608,9 +4270,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
     fn string(&mut self, bytes: Vec<u8>) -> AstId {
         let ty = array_type(&char_type(), bytes.len() + 1);
-        let node = self.alloc(AstKind::ConstString(bytes));
-        self.arena[node].ty = ty;
-        node
+        self.alloc_typed(AstKind::ConstString(bytes), ty)
     }
 
     fn eof(&self) -> bool {

@@ -69,12 +69,32 @@ struct OpenFile {
     directory: Option<usize>,
 }
 
+impl OpenFile {
+    fn new(scanner: Scanner, directory: Option<usize>) -> Self {
+        Self {
+            scanner,
+            conditions: Vec::new(),
+            directory,
+        }
+    }
+}
+
 // Tokens which are read before any more of the file.
 #[derive(Debug)]
 struct Layer {
     tokens: Vec<Token>,
     pos: usize,
     kind: LayerKind,
+}
+
+impl Layer {
+    fn new(tokens: Vec<Token>, kind: LayerKind) -> Self {
+        Self {
+            tokens,
+            pos: 0,
+            kind,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -85,6 +105,16 @@ enum LayerKind {
     Alone,
     // Some which were put back.
     Returned,
+}
+
+// What the command line asks for, in the order which it was given.
+#[derive(Debug, Clone)]
+pub enum PreprocessorOption {
+    // A name, and maybe = and what it becomes.
+    Define(String),
+    Undefine(String),
+    // Where to look for headers.
+    Directory(PathBuf),
 }
 
 #[derive(Debug, Default)]
@@ -121,22 +151,26 @@ impl Preprocessor {
         preprocessor
     }
 
-    // Takes the -D, -U and -I options, each followed by its value.
-    pub fn add_options(&mut self, options: &[String]) -> Result<()> {
+    pub fn add_options(
+        &mut self,
+        options: &[PreprocessorOption],
+    ) -> Result<()> {
         let mut text = String::new();
 
-        for [option, value] in options.as_chunks().0 {
-            text += &match (option.as_str(), value.split_once('=')) {
-                ("-D", Some((name, body))) => {
-                    format!("#define {name} {body}\n")
+        for option in options {
+            match option {
+                PreprocessorOption::Define(definition) => {
+                    let (name, body) =
+                        definition.split_once('=').unwrap_or((definition, "1"));
+                    text += &format!("#define {name} {body}\n");
                 }
-                ("-D", None) => format!("#define {value} 1\n"),
-                ("-U", _) => format!("#undef {value}\n"),
-                _ => {
-                    self.directories.add(Path::new(value));
-                    continue;
+                PreprocessorOption::Undefine(name) => {
+                    text += &format!("#undef {name}\n");
                 }
-            };
+                PreprocessorOption::Directory(path) => {
+                    self.directories.add(path);
+                }
+            }
         }
 
         let path = Path::new("<command line>");
@@ -152,11 +186,7 @@ impl Preprocessor {
     }
 
     fn process(&mut self, scanner: Scanner) -> Result<()> {
-        self.files.push(OpenFile {
-            scanner,
-            conditions: Vec::new(),
-            directory: None,
-        });
+        self.files.push(OpenFile::new(scanner, None));
 
         loop {
             let token = self.next_token()?;
@@ -241,6 +271,26 @@ impl Preprocessor {
         Ok(token)
     }
 
+    // The next token which isn't padding, once any macros have been expanded.
+    fn next_visible(&mut self) -> Result<Token> {
+        loop {
+            let token = self.next_token()?;
+            if !token.is_padding() {
+                return Ok(token);
+            }
+        }
+    }
+
+    // The next token which isn't padding or a new line, without expanding macros.
+    fn next_visible_unexpanded(&mut self) -> Result<Token> {
+        loop {
+            let token = self.next_unexpanded()?;
+            if !token.is_padding() && token.kind != Kind::Newline {
+                return Ok(token);
+            }
+        }
+    }
+
     fn next_from_file(&mut self) -> Result<Token> {
         loop {
             let token = self.scan()?;
@@ -316,11 +366,7 @@ impl Preprocessor {
         }
 
         let start = self.files.last().unwrap().scanner.clone();
-        let mut token = self.scan()?;
-        while token.kind == Kind::Newline {
-            token = self.scan()?;
-        }
-
+        let token = self.scan_with(Scanner::next_on_any_line)?;
         let found = self.is(&token, "(");
         if !found {
             self.files.last_mut().unwrap().scanner = start;
@@ -331,11 +377,8 @@ impl Preprocessor {
 
     fn return_padding(&mut self, padding: Option<Token>) {
         if let Some(token) = padding {
-            self.layers.push(Layer {
-                tokens: vec![token],
-                pos: 0,
-                kind: LayerKind::Returned,
-            });
+            self.layers
+                .push(Layer::new(vec![token], LayerKind::Returned));
         }
     }
 
@@ -387,9 +430,16 @@ fn combine_padding(last: Option<Token>, token: Token) -> Option<Token> {
     }
 }
 
-// The tokeniser can look past the end, so there are a few zeros there.
-pub fn decode(mut buf: Vec<u8>) -> Result<String, FromUtf8Error> {
-    buf.extend_from_slice(&[0u8; 4]);
+// The tokeniser and the scanner can look past the end, so all text has this there.
+const PADDING: &str = "\0\0\0\0";
+
+pub fn pad(mut text: String) -> String {
+    text.push_str(PADDING);
+    text
+}
+
+fn decode(mut buf: Vec<u8>) -> Result<String, FromUtf8Error> {
+    buf.extend_from_slice(PADDING.as_bytes());
     String::from_utf8(buf)
 }
 

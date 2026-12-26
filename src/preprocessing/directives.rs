@@ -23,6 +23,7 @@
 
 use std::path::Path;
 
+use super::macros::unquote;
 use super::scanner::{Kind, Scanner, Token};
 use super::source::ContextId;
 use super::{OpenFile, Preprocessor, Result};
@@ -304,35 +305,21 @@ impl Preprocessor {
         if !self.take_opening()? {
             return Err(invalid(self));
         }
-        let string = self.next_unpadded()?;
-        let closing = self.next_unpadded()?;
+        let string = self.next_visible_unexpanded()?;
+        let closing = self.next_visible_unexpanded()?;
         if string.kind != Kind::String || !self.is(&closing, ")") {
             return Err(invalid(self));
         }
 
         let text = self.text(&string);
-        let content = &text[text.find('"').unwrap() + 1..text.len() - 1];
-        let content = content.replace("\\\"", "\"").replace("\\\\", "\\");
+        let content = unquote(text);
 
         let file = self.sources.add(Path::new("<_Pragma>"), content.into());
-        self.files.push(OpenFile {
-            scanner: Scanner::new(file, Some(context)),
-            conditions: Vec::new(),
-            directory: None,
-        });
+        let scanner = Scanner::new(file, Some(context));
+        self.files.push(OpenFile::new(scanner, None));
         let line = self.rest_of_line();
         self.files.pop();
         self.pragma(&line?)
-    }
-
-    // The next token which isn't padding or a new line, without expanding macros.
-    fn next_unpadded(&mut self) -> Result<Token> {
-        loop {
-            let token = self.next_unexpanded()?;
-            if !token.is_padding() && token.kind != Kind::Newline {
-                return Ok(token);
-            }
-        }
     }
 }
 

@@ -158,11 +158,8 @@ impl Preprocessor {
             Some(n) => n >= self.directories.nr_added,
             None => self.current_file().scanner.file.is_system.get(),
         });
-        self.files.push(OpenFile {
-            scanner: Scanner::new(file, Some(context)),
-            conditions: Vec::new(),
-            directory,
-        });
+        let scanner = Scanner::new(file, Some(context));
+        self.files.push(OpenFile::new(scanner, directory));
         Ok(())
     }
 
@@ -173,11 +170,7 @@ impl Preprocessor {
             ..*directive
         }];
         tokens.extend(line);
-        self.layers.push(Layer {
-            tokens,
-            pos: 0,
-            kind: LayerKind::Alone,
-        });
+        self.layers.push(Layer::new(tokens, LayerKind::Alone));
     }
 
     // Reads the name of a header, once any macros have been expanded.
@@ -279,12 +272,8 @@ impl Preprocessor {
         let file = self.current_file().scanner.file.clone();
         let mut scanner = Scanner::new(file, None);
 
-        let hash = loop {
-            match scanner.next_token() {
-                Ok(token) if token.kind == Kind::Newline => {}
-                Ok(token) => break token,
-                Err(_) => return false,
-            }
+        let Ok(hash) = scanner.next_on_any_line() else {
+            return false;
         };
         self.is_hash(&hash)
             && scanner
@@ -325,11 +314,7 @@ impl Preprocessor {
             kind: Kind::Newline,
             ..*directive
         });
-        self.layers.push(Layer {
-            tokens,
-            pos: 0,
-            kind: LayerKind::Returned,
-        });
+        self.layers.push(Layer::new(tokens, LayerKind::Returned));
         Ok(())
     }
 
@@ -438,49 +423,23 @@ impl Preprocessor {
         builtin: Builtin,
         name: &Token,
     ) -> Result<usize> {
-        let needs_condition = matches!(
-            builtin,
-            Builtin::HasInclude | Builtin::HasIncludeNext | Builtin::HasEmbed
-        );
-        if needs_condition && !self.in_condition {
+        match builtin {
+            Builtin::HasInclude
+            | Builtin::HasIncludeNext
+            | Builtin::HasEmbed => self.has_file(builtin, name),
+            _ => self.has_feature(builtin, name).map(usize::from),
+        }
+    }
+
+    fn has_file(&mut self, builtin: Builtin, name: &Token) -> Result<usize> {
+        if !self.in_condition {
             let name_text = self.text(name).to_string();
             return Err(self.error(name, OnlyInCondition(name_text)));
         }
 
-        let unterminated = |this: &Self| this.error(name, UnterminatedOperand);
-        if !self.take_opening()? {
-            return Err(unterminated(self));
-        }
-        let header = if needs_condition {
-            Some(self.read_header(name)?)
-        } else {
-            None
-        };
-        let (operand, closing) = self.rest_of_operand()?;
-        if closing.is_none() {
-            return Err(unterminated(self));
-        }
-
-        let Some(header) = header else {
-            let mut operand = operand.iter().filter(|t| !t.is_padding());
-            let Some(operand) = operand.next() else {
-                return Err(self.error(name, ExpectedOperandName));
-            };
-            return Ok(match builtin {
-                Builtin::HasAttribute => supports_attribute(self.text(operand)),
-                Builtin::HasBuiltinFunction => {
-                    let tag = self.constant(operand, self.text(operand));
-                    matches!(tag, Ok(TokenTag::Builtin(_)))
-                }
-                // There isn't an _Atomic, but there are atomic loads and stores.
-                Builtin::HasExtension => matches!(
-                    self.text(operand),
-                    "c_atomic" | "c_generic_selections" | "c_static_assert"
-                ),
-                // There aren't any attributes like this before C23.
-                _ => false,
-            } as usize);
-        };
+        self.open_operand(name)?;
+        let header = self.read_header(name)?;
+        let operand = self.close_operand(name)?;
 
         if builtin != Builtin::HasEmbed {
             let next = builtin == Builtin::HasIncludeNext;
@@ -500,13 +459,41 @@ impl Preprocessor {
         })
     }
 
-    // The next token which isn't padding.
-    fn next_visible(&mut self) -> Result<Token> {
-        loop {
-            let token = self.next_token()?;
-            if !token.is_padding() {
-                return Ok(token);
+    fn has_feature(&mut self, builtin: Builtin, name: &Token) -> Result<bool> {
+        self.open_operand(name)?;
+        let operand = self.close_operand(name)?;
+        let Some(operand) = operand.iter().find(|t| !t.is_padding()) else {
+            return Err(self.error(name, ExpectedOperandName));
+        };
+
+        Ok(match builtin {
+            Builtin::HasAttribute => supports_attribute(self.text(operand)),
+            Builtin::HasBuiltinFunction => {
+                let tag = self.constant(operand, self.text(operand));
+                matches!(tag, Ok(TokenTag::Builtin(_)))
             }
+            // There isn't an _Atomic, but there are atomic loads and stores.
+            Builtin::HasExtension => matches!(
+                self.text(operand),
+                "c_atomic" | "c_generic_selections" | "c_static_assert"
+            ),
+            // There aren't any attributes like this before C23.
+            _ => false,
+        })
+    }
+
+    fn open_operand(&mut self, name: &Token) -> Result<()> {
+        if self.take_opening()? {
+            Ok(())
+        } else {
+            Err(self.error(name, UnterminatedOperand))
+        }
+    }
+
+    fn close_operand(&mut self, name: &Token) -> Result<Vec<Token>> {
+        match self.rest_of_operand()? {
+            (operand, Some(_)) => Ok(operand),
+            (_, None) => Err(self.error(name, UnterminatedOperand)),
         }
     }
 }

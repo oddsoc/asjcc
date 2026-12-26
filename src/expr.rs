@@ -113,23 +113,8 @@ impl Value {
         let bits = match self {
             Value::Signed(n) => n as u64,
             Value::Unsigned(n) => n,
-            Value::Double(n) => match (size_of(ty), is_signed(ty)) {
-                (8, true) => n as i64 as u64,
-                (8, false) => n as u64,
-                (4, false) => n as u32 as u64,
-                _ => n as i32 as u64,
-            },
-            Value::LongDouble(n) => {
-                let n = n.to_integer();
-                match (size_of(ty), is_signed(ty)) {
-                    (8, true) => {
-                        n.clamp(i64::MIN as i128, i64::MAX as i128) as u64
-                    }
-                    (8, false) => n.clamp(0, u64::MAX as i128) as u64,
-                    (4, false) => n.clamp(0, u32::MAX as i128) as u64,
-                    _ => n.clamp(i32::MIN as i128, i32::MAX as i128) as u64,
-                }
-            }
+            Value::Double(n) => clamped_bits(n as i128, ty),
+            Value::LongDouble(n) => clamped_bits(n.to_integer(), ty),
         };
 
         match (&ty.kind, is_signed(ty)) {
@@ -160,6 +145,18 @@ impl Value {
             _ => None,
         }
     }
+}
+
+// The closest value to a number which an integer type has, or for those which
+// are smaller than an int, which that does.
+fn clamped_bits(value: i128, ty: &TypeRef) -> u64 {
+    let (min, max) = match (size_of(ty), is_signed(ty)) {
+        (8, true) => (i64::MIN as i128, i64::MAX as i128),
+        (8, false) => (0, u64::MAX as i128),
+        (4, false) => (0, u32::MAX as i128),
+        _ => (i32::MIN as i128, i32::MAX as i128),
+    };
+    value.clamp(min, max) as u64
 }
 
 fn fold_arithmetic(kind: &AstKind, lhs: Value, rhs: Value) -> Option<Value> {
@@ -438,69 +435,22 @@ pub fn is_lvalue(arena: &AstArena, id: AstId) -> bool {
     }
 }
 
-pub fn is_const_unsigned_int_expr(arena: &AstArena, id: AstId) -> bool {
+// The value of a constant, however it's converted.
+fn const_value(arena: &AstArena, id: AstId) -> Option<Value> {
     match &arena[id].kind {
         AstKind::Initialiser {
-            type_spec: _,
-            value,
-        } => {
-            if let Some(subexpr) = value {
-                is_const_unsigned_int_expr(arena, *subexpr)
-            } else {
-                true
-            }
+            value: Some(expr), ..
         }
-        AstKind::Cast { expr: subexpr, .. } => {
-            is_const_unsigned_int_expr(arena, *subexpr)
-        }
-        AstKind::ConstUnsignedChar(_)
-        | AstKind::ConstUnsignedInt(_)
-        | AstKind::ConstUnsignedLong(_) => true,
-        _ => false,
+        | AstKind::Cast { expr, .. } => const_value(arena, *expr),
+        kind => Value::from_kind(kind),
     }
 }
 
-pub fn is_const_int_expr(arena: &AstArena, id: AstId) -> bool {
-    match &arena[id].kind {
-        AstKind::Initialiser {
-            type_spec: _,
-            value,
-        } => {
-            if let Some(subexpr) = value {
-                is_const_int_expr(arena, *subexpr)
-            } else {
-                true
-            }
-        }
-        AstKind::Cast { expr: subexpr, .. } => {
-            is_const_int_expr(arena, *subexpr)
-        }
-        AstKind::ConstChar(_)
-        | AstKind::ConstInt(_)
-        | AstKind::ConstLong(_) => true,
-        _ => false,
-    }
-}
-
-pub fn is_const_fp_expr(arena: &AstArena, id: AstId) -> bool {
-    match &arena[id].kind {
-        AstKind::Initialiser {
-            type_spec: _,
-            value,
-        } => {
-            if let Some(subexpr) = value {
-                is_const_fp_expr(arena, *subexpr)
-            } else {
-                true
-            }
-        }
-        AstKind::Cast { expr: subexpr, .. } => {
-            is_const_fp_expr(arena, *subexpr)
-        }
-        AstKind::ConstFloat(_)
-        | AstKind::ConstDouble(_)
-        | AstKind::ConstLongDouble(_) => true,
-        _ => false,
+pub fn const_int_value(arena: &AstArena, id: AstId) -> Option<i128> {
+    match const_value(arena, id)? {
+        Value::Signed(n) => Some(n as i128),
+        Value::Unsigned(n) => Some(n as i128),
+        Value::Double(_) | Value::LongDouble(_) => None,
     }
 }
 
@@ -572,22 +522,20 @@ pub fn const_address(
                 return Some(address);
             }
 
-            // Nothing has an address of zero.
-            let is_number = matches!(address.base, AddressBase::None);
-            if is_bool_type(ty) && !is_number {
-                return Some(Address {
-                    base: AddressBase::None,
-                    offset: 1,
-                });
-            }
-
-            // Only a number can be made smaller.
-            let AddressBase::None = address.base else {
-                return None;
+            // Nothing has an address of zero, and only a number can be made
+            // smaller.
+            let offset = match address.base {
+                AddressBase::None => {
+                    let kind = Value::Signed(address.offset).convert_to(ty)?;
+                    Value::from_kind(&kind)?.bits()? as i64
+                }
+                _ if is_bool_type(ty) => 1,
+                _ => return None,
             };
-            let kind = Value::Signed(address.offset).convert_to(ty)?;
-            let offset = Value::from_kind(&kind)?.bits()? as i64;
-            Some(Address { offset, ..address })
+            Some(Address {
+                base: AddressBase::None,
+                offset,
+            })
         }
         AstKind::Add { left, right } => {
             if let Some(count) = const_offset(arena, *right) {
@@ -673,19 +621,13 @@ fn object_address(
 
 pub fn is_const_expr(arena: &AstArena, symtab: &SymTab, id: AstId) -> bool {
     match &arena[id].kind {
-        AstKind::CompoundInitialiser(initialiser) => {
-            for elem in &initialiser.initialisers {
-                if !is_const_expr(arena, symtab, elem.value) {
-                    return false;
-                }
-            }
-
-            true
-        }
+        AstKind::CompoundInitialiser(init) => init
+            .initialisers
+            .iter()
+            .all(|elem| is_const_expr(arena, symtab, elem.value)),
+        AstKind::Initialiser { value: None, .. } => true,
         _ => {
-            is_const_int_expr(arena, id)
-                || is_const_unsigned_int_expr(arena, id)
-                || is_const_fp_expr(arena, id)
+            const_value(arena, id).is_some()
                 || is_const_string_expr(arena, id)
                 || const_address(arena, symtab, id).is_some()
         }
@@ -698,54 +640,8 @@ pub fn is_null_pointer_const_expr(arena: &AstArena, id: AstId) -> bool {
     let is_void_pointer =
         is_void_pointer_type(ty) && qualifiers_of(&as_base_type(ty)) == 0;
 
-    if !is_int_type(ty) && !is_void_pointer {
-        false
-    } else if is_const_int_expr(arena, id) && const_int_value(arena, id) == 0 {
-        true
-    } else {
-        is_const_unsigned_int_expr(arena, id)
-            && const_unsigned_int_value(arena, id) == 0
-    }
-}
-
-pub fn const_int_value(arena: &AstArena, id: AstId) -> i64 {
-    assert!(is_const_int_expr(arena, id));
-    match &arena[id].kind {
-        AstKind::Initialiser {
-            type_spec: _,
-            value: Some(subexpr),
-        } => const_int_value(arena, *subexpr),
-        AstKind::Cast { expr: subexpr, .. } => const_int_value(arena, *subexpr),
-        AstKind::ConstChar(value) => *value as i64,
-        AstKind::ConstInt(value) => *value as i64,
-        AstKind::ConstLong(value) => *value,
-        _ => {
-            unreachable!()
-        }
-    }
-}
-
-pub fn const_unsigned_int_value(arena: &AstArena, id: AstId) -> u64 {
-    assert!(is_const_unsigned_int_expr(arena, id));
-    match &arena[id].kind {
-        AstKind::Initialiser {
-            type_spec: _,
-            value,
-        } => {
-            if let Some(subexpr) = value {
-                const_unsigned_int_value(arena, *subexpr)
-            } else {
-                unreachable!()
-            }
-        }
-        AstKind::Cast { expr: subexpr, .. } => {
-            const_unsigned_int_value(arena, *subexpr)
-        }
-        AstKind::ConstUnsignedChar(value) => *value as u64,
-        AstKind::ConstUnsignedInt(value) => *value as u64,
-        AstKind::ConstUnsignedLong(value) => *value,
-        _ => unreachable!(),
-    }
+    (is_int_type(ty) || is_void_pointer)
+        && const_int_value(arena, id) == Some(0)
 }
 
 // The constant which has the same value as another one but a different type.
@@ -759,223 +655,15 @@ impl Folder {
     pub fn new() -> Folder {
         Folder
     }
+}
 
-    fn fold(
+impl AstVisitor for Folder {
+    fn visit(
         &mut self,
         stage: &mut AstStage<'_>,
         id: AstId,
     ) -> Result<(), Error> {
         fold_node(&mut stage.arena, &stage.symtab, id);
         Ok(())
-    }
-}
-
-impl AstVisitor for Folder {
-    fn visit_logic_and(
-        &mut self,
-        s: &mut AstStage<'_>,
-        id: AstId,
-    ) -> Result<(), Error> {
-        self.fold(s, id)
-    }
-
-    fn visit_logic_or(
-        &mut self,
-        s: &mut AstStage<'_>,
-        id: AstId,
-    ) -> Result<(), Error> {
-        self.fold(s, id)
-    }
-
-    fn visit_add(
-        &mut self,
-        s: &mut AstStage<'_>,
-        id: AstId,
-    ) -> Result<(), Error> {
-        self.fold(s, id)
-    }
-
-    fn visit_subtract(
-        &mut self,
-        s: &mut AstStage<'_>,
-        id: AstId,
-    ) -> Result<(), Error> {
-        self.fold(s, id)
-    }
-
-    fn visit_multiply(
-        &mut self,
-        s: &mut AstStage<'_>,
-        id: AstId,
-    ) -> Result<(), Error> {
-        self.fold(s, id)
-    }
-
-    fn visit_divide(
-        &mut self,
-        s: &mut AstStage<'_>,
-        id: AstId,
-    ) -> Result<(), Error> {
-        self.fold(s, id)
-    }
-
-    fn visit_modulo(
-        &mut self,
-        s: &mut AstStage<'_>,
-        id: AstId,
-    ) -> Result<(), Error> {
-        self.fold(s, id)
-    }
-
-    fn visit_left_shift(
-        &mut self,
-        s: &mut AstStage<'_>,
-        id: AstId,
-    ) -> Result<(), Error> {
-        self.fold(s, id)
-    }
-
-    fn visit_right_shift(
-        &mut self,
-        s: &mut AstStage<'_>,
-        id: AstId,
-    ) -> Result<(), Error> {
-        self.fold(s, id)
-    }
-
-    fn visit_and(
-        &mut self,
-        s: &mut AstStage<'_>,
-        id: AstId,
-    ) -> Result<(), Error> {
-        self.fold(s, id)
-    }
-
-    fn visit_or(
-        &mut self,
-        s: &mut AstStage<'_>,
-        id: AstId,
-    ) -> Result<(), Error> {
-        self.fold(s, id)
-    }
-
-    fn visit_xor(
-        &mut self,
-        s: &mut AstStage<'_>,
-        id: AstId,
-    ) -> Result<(), Error> {
-        self.fold(s, id)
-    }
-
-    fn visit_equal(
-        &mut self,
-        s: &mut AstStage<'_>,
-        id: AstId,
-    ) -> Result<(), Error> {
-        self.fold(s, id)
-    }
-
-    fn visit_not_eq(
-        &mut self,
-        s: &mut AstStage<'_>,
-        id: AstId,
-    ) -> Result<(), Error> {
-        self.fold(s, id)
-    }
-
-    fn visit_less(
-        &mut self,
-        s: &mut AstStage<'_>,
-        id: AstId,
-    ) -> Result<(), Error> {
-        self.fold(s, id)
-    }
-
-    fn visit_less_or_eq(
-        &mut self,
-        s: &mut AstStage<'_>,
-        id: AstId,
-    ) -> Result<(), Error> {
-        self.fold(s, id)
-    }
-
-    fn visit_greater(
-        &mut self,
-        s: &mut AstStage<'_>,
-        id: AstId,
-    ) -> Result<(), Error> {
-        self.fold(s, id)
-    }
-
-    fn visit_greater_or_eq(
-        &mut self,
-        s: &mut AstStage<'_>,
-        id: AstId,
-    ) -> Result<(), Error> {
-        self.fold(s, id)
-    }
-
-    fn visit_ternary(
-        &mut self,
-        s: &mut AstStage<'_>,
-        id: AstId,
-    ) -> Result<(), Error> {
-        self.fold(s, id)
-    }
-
-    fn visit_not(
-        &mut self,
-        s: &mut AstStage<'_>,
-        id: AstId,
-    ) -> Result<(), Error> {
-        self.fold(s, id)
-    }
-
-    fn visit_negate(
-        &mut self,
-        s: &mut AstStage<'_>,
-        id: AstId,
-    ) -> Result<(), Error> {
-        self.fold(s, id)
-    }
-
-    fn visit_plus(
-        &mut self,
-        s: &mut AstStage<'_>,
-        id: AstId,
-    ) -> Result<(), Error> {
-        self.fold(s, id)
-    }
-
-    fn visit_complement(
-        &mut self,
-        s: &mut AstStage<'_>,
-        id: AstId,
-    ) -> Result<(), Error> {
-        self.fold(s, id)
-    }
-
-    fn visit_size_of(
-        &mut self,
-        s: &mut AstStage<'_>,
-        id: AstId,
-    ) -> Result<(), Error> {
-        self.fold(s, id)
-    }
-
-    fn visit_align_of(
-        &mut self,
-        s: &mut AstStage<'_>,
-        id: AstId,
-    ) -> Result<(), Error> {
-        self.fold(s, id)
-    }
-
-    fn visit_cast(
-        &mut self,
-        s: &mut AstStage<'_>,
-        id: AstId,
-    ) -> Result<(), Error> {
-        self.fold(s, id)
     }
 }

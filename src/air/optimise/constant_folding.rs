@@ -21,7 +21,6 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
-use super::operand_type;
 use crate::air::cfg;
 use crate::air::tac::*;
 use crate::types::*;
@@ -212,7 +211,7 @@ fn fold_unary(tac: &TacArena, op: &Op, src: TacId) -> Option<Const> {
 
     // Conversions to a long double are left until run time.
     let dst = op.target()?;
-    if is_long_double_type(&operand_type(tac, dst)) {
+    if is_long_double_type(&tac.operand_type(dst)) {
         return None;
     }
 
@@ -225,7 +224,7 @@ fn fold_unary(tac: &TacArena, op: &Op, src: TacId) -> Option<Const> {
             fp_to_int(value, size_of(ty))
         }
         Op::FpToFp { dst, .. } => {
-            Some(Const::fp(&operand_type(tac, *dst), value))
+            Some(Const::fp(&tac.operand_type(*dst), value))
         }
         _ => None,
     };
@@ -234,7 +233,7 @@ fn fold_unary(tac: &TacArena, op: &Op, src: TacId) -> Option<Const> {
         Const::Float(value) => fold_fp(value as f64),
         Const::Double(value) => fold_fp(value),
         Const::Int { bits, size } => {
-            let signed = is_signed(&operand_type(tac, src));
+            let signed = is_signed(&tac.operand_type(src));
             let value = extend(bits, size, signed);
 
             Some(match op {
@@ -250,7 +249,7 @@ fn fold_unary(tac: &TacArena, op: &Op, src: TacId) -> Option<Const> {
                 Op::Truncate { .. } => Const::Int { bits: value, size },
                 Op::IntToFp { dst, .. } => {
                     // Going via double could round to a float twice.
-                    match (is_float_type(&operand_type(tac, *dst)), signed) {
+                    match (is_float_type(&tac.operand_type(*dst)), signed) {
                         (true, true) => Const::Float(value as i64 as f32),
                         (true, false) => Const::Float(value as f32),
                         (false, true) => Const::Double(value as i64 as f64),
@@ -259,9 +258,9 @@ fn fold_unary(tac: &TacArena, op: &Op, src: TacId) -> Option<Const> {
                 }
                 Op::Copy { dst, .. } => {
                     // Give the constant the type of what it's copied to.
-                    let dst_ty = operand_type(tac, *dst);
+                    let dst_ty = tac.operand_type(*dst);
                     if super::is_interchangeable(
-                        &operand_type(tac, src),
+                        &tac.operand_type(src),
                         &dst_ty,
                     ) {
                         return None;
@@ -384,7 +383,7 @@ pub fn run(tac: &mut TacArena, body: &mut Vec<TacId>) -> bool {
             }
             Folded::Value(value) => {
                 let dst = op.target().unwrap();
-                let ty = operand_type(tac, dst);
+                let ty = tac.operand_type(dst);
                 let operand = match value {
                     Const::Float(value) => Operand::Float(value),
                     Const::Double(value) => Operand::Double(value),

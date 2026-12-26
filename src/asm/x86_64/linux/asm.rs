@@ -28,10 +28,9 @@ use std::path::Path;
 
 use crate::air::tac::Section;
 use crate::asm::syntax::pad_inst;
-use crate::mir::abi::Abi;
-use crate::mir::x86_64::sysv::abi::SysvAbi;
 use crate::mir::x86_64::sysv::mir::{
     FpuOp, Meta, Mir, MirArena, MirId, MirStage, Object, Op, Operand,
+    operand_size,
 };
 
 fn fmt_inst(
@@ -67,13 +66,6 @@ impl Display for FpSuffix {
             8 => write!(f, "sd"),
             _ => unreachable!(),
         }
-    }
-}
-
-fn operand_size(arena: &MirArena, id: MirId) -> usize {
-    match &arena[id] {
-        Mir::Operand(_, size) => *size,
-        _ => unreachable!(),
     }
 }
 
@@ -151,53 +143,33 @@ impl<'a> Display for AsmMir<'a> {
                     writeln!(f, "\t.globl {}", name)?;
                 }
 
-                let is_thread_local = *section == Section::ThreadLocal;
-                if *section == Section::ReadOnly {
-                    writeln!(f, "\t.section .rodata")?;
-                    writeln!(f, "\t.balign {}", alignment)?;
-                    writeln!(f, "{}:", name)?;
+                // What's left out is zero.
+                let nr_set = inits
+                    .iter()
+                    .rposition(|init| !is_init_zero(arena, *init))
+                    .map_or(0, |idx| idx + 1);
+                let (directive, inits) = match section {
+                    Section::ReadOnly => (".section .rodata", &inits[..]),
+                    Section::ThreadLocal if nr_set == 0 => {
+                        (".section .tbss,\"awT\",@nobits", &[][..])
+                    }
+                    Section::ThreadLocal => {
+                        (".section .tdata,\"awT\",@progbits", &inits[..nr_set])
+                    }
+                    Section::Data if nr_set == 0 => (".bss", &[][..]),
+                    Section::Data => (".data", &inits[..nr_set]),
+                };
 
-                    let mut emitted_bytes = 0usize;
-                    for init in inits {
-                        emitted_bytes += fmt_init_value(f, arena, *init);
-                    }
+                writeln!(f, "\t{}", directive)?;
+                writeln!(f, "\t.balign {}", alignment)?;
+                writeln!(f, "{}:", name)?;
 
-                    let trailing_zeros = total_size - emitted_bytes;
-                    if trailing_zeros > 0 {
-                        writeln!(f, "\t.zero {}", trailing_zeros)?;
-                    }
-                } else if inits.iter().all(|init| is_init_zero(arena, *init)) {
-                    if is_thread_local {
-                        writeln!(f, "\t.section .tbss,\"awT\",@nobits")?;
-                    } else {
-                        writeln!(f, "\t.bss")?;
-                    }
-                    writeln!(f, "\t.balign {}", alignment)?;
-                    writeln!(f, "{}:", name)?;
-                    writeln!(f, "\t.zero {}", total_size)?;
-                } else {
-                    if is_thread_local {
-                        writeln!(f, "\t.section .tdata,\"awT\",@progbits")?;
-                    } else {
-                        writeln!(f, "\t.data")?;
-                    }
-                    writeln!(f, "\t.balign {}", alignment)?;
-                    writeln!(f, "{}:", name)?;
-
-                    let last_nonzero = inits
-                        .iter()
-                        .rposition(|init| !is_init_zero(arena, *init));
-                    let emit_up_to = last_nonzero.map(|i| i + 1).unwrap_or(0);
-                    let mut emitted_bytes = 0usize;
-
-                    for init in &inits[..emit_up_to] {
-                        emitted_bytes += fmt_init_value(f, arena, *init);
-                    }
-
-                    let trailing_zeros = total_size - emitted_bytes;
-                    if trailing_zeros > 0 {
-                        writeln!(f, "\t.zero {}", trailing_zeros)?;
-                    }
+                let mut size = 0;
+                for init in inits {
+                    size += fmt_init_value(f, arena, *init);
+                }
+                if size < *total_size {
+                    writeln!(f, "\t.zero {}", total_size - size)?;
                 }
 
                 Ok(())
@@ -289,18 +261,18 @@ impl<'a> AsmMir<'a> {
 
             // Conversion
             Op::CvtFpToInt(src, dst, size) => {
-                let from = FpSuffix(operand_size(arena, *src));
+                let from = FpSuffix(operand_size(&arena.arena, *src));
                 let mnemonic = format!("cvtt{from}2si");
                 fmt_binary_size(f, arena, &mnemonic, *size, *src, *dst)
             }
             Op::CvtIntToFp(src, dst, size) => {
-                let to = FpSuffix(operand_size(arena, *dst));
+                let to = FpSuffix(operand_size(&arena.arena, *dst));
                 let mnemonic = format!("cvtsi2{to}");
                 fmt_binary_size(f, arena, &mnemonic, *size, *src, *dst)
             }
             Op::CvtFpToFp(src, dst) => {
-                let from = FpSuffix(operand_size(arena, *src));
-                let to = FpSuffix(operand_size(arena, *dst));
+                let from = FpSuffix(operand_size(&arena.arena, *src));
+                let to = FpSuffix(operand_size(&arena.arena, *dst));
                 let mnemonic = format!("cvt{from}2{to}");
                 fmt_binary(f, arena, &mnemonic, *src, *dst)
             }
@@ -357,11 +329,11 @@ impl<'a> AsmMir<'a> {
                 fmt_unary(f, arena, &format!("fstp{suffix}"), *dst)
             }
             Op::Fild(src, size) => {
-                let suffix = if *size == 8 { "ll" } else { "l" };
+                let suffix = fpu_int_suffix(*size);
                 fmt_unary(f, arena, &format!("fild{suffix}"), *src)
             }
             Op::Fistp(dst, size) => {
-                let suffix = if *size == 8 { "ll" } else { "l" };
+                let suffix = fpu_int_suffix(*size);
                 fmt_unary(f, arena, &format!("fistp{suffix}"), *dst)
             }
             Op::Fldcw(src) => fmt_unary(f, arena, "fldcw", *src),
@@ -398,15 +370,7 @@ impl<'a> AsmMir<'a> {
             }
 
             // Return
-            Op::Ret(_, is_aligned) => {
-                fmt_inst(f, format_args!("\tpopq\t%rbp"))?;
-                f.write_char('\n')?;
-                if *is_aligned {
-                    fmt_inst(f, format_args!("\tpopq\t%rsp"))?;
-                    f.write_char('\n')?;
-                }
-                fmt_inst(f, format_args!("\tret"))
-            }
+            Op::Ret(_) => fmt_inst(f, format_args!("\tret")),
         }
     }
 }
@@ -470,6 +434,14 @@ fn fpu_suffix(size: usize) -> &'static str {
     }
 }
 
+fn fpu_int_suffix(size: usize) -> &'static str {
+    match size {
+        4 => "l",
+        8 => "ll",
+        _ => unreachable!(),
+    }
+}
+
 fn fmt_unary(
     f: &mut std::fmt::Formatter<'_>,
     arena: &MirArena,
@@ -508,19 +480,12 @@ fn fmt_extend(
     dst: MirId,
     dst_size: usize,
 ) -> std::fmt::Result {
-    let src_size = operand_size(arena, src);
-    let src_suffix = match src_size {
-        1 => "b",
-        2 => "w",
-        4 => "l",
-        _ => unreachable!(),
-    };
     fmt_inst(
         f,
         format_args!(
             "\t{}{}{}\t{}, {}",
             mnemonic,
-            src_suffix,
+            SizeSuffix(operand_size(&arena.arena, src)),
             SizeSuffix(dst_size),
             AsmMir { arena, id: src },
             AsmMir { arena, id: dst }
@@ -637,12 +602,7 @@ pub fn emit(filepath: &str, stage: &MirStage) {
     for instr in &stage.mir.top_level {
         match &stage.mir[*instr] {
             Mir::Object(Object::Function {
-                name,
-                global,
-                stack,
-                alignment,
-                mir,
-                ..
+                name, global, mir, ..
             }) => {
                 writeln!(file, "\t.text").unwrap();
                 if *global {
@@ -650,29 +610,6 @@ pub fn emit(filepath: &str, stage: &MirStage) {
                 }
                 writeln!(file, "\t.type {}, @function", name).unwrap();
                 writeln!(file, "{}:", name).unwrap();
-
-                // The frame starts at a multiple of the alignment, with what
-                // rsp was above the saved rbp.
-                if *alignment > SysvAbi.stack_alignment() {
-                    for inst in [
-                        "\tmovq\t%rsp, %r10",
-                        &format!("\tandq\t$-{}, %rsp", alignment),
-                        &format!("\tsubq\t${}, %rsp", alignment - 16),
-                        "\tpushq\t%r10",
-                    ] {
-                        writeln!(file, "{}", pad_inst(inst)).unwrap();
-                    }
-                }
-                writeln!(file, "{}", pad_inst("\tpushq\t%rbp")).unwrap();
-                writeln!(file, "{}", pad_inst("\tmovq\t%rsp, %rbp")).unwrap();
-                if *stack > 0 {
-                    writeln!(
-                        file,
-                        "{}",
-                        pad_inst(&format!("\tsubq\t${}, %rsp", stack))
-                    )
-                    .unwrap();
-                }
 
                 for instr in mir {
                     emit_op(&mut file, &stage.mir, *instr);

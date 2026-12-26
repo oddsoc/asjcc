@@ -21,8 +21,10 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
+use super::abi::SysvAbi;
 use super::mir::*;
 use crate::errors::Error;
+use crate::mir::abi::Abi;
 use crate::walk::Pass;
 use crate::walk::mir::MirVisitor;
 
@@ -32,9 +34,10 @@ pub struct Fixup {
     body: Vec<MirId>,
     saved: Vec<Register>,
     stack: usize,
+    // What the frame has to be aligned to, if that's more than the caller makes
+    // sure of.
+    alignment: Option<usize>,
 }
-
-const XMM_SCRATCH: [Register; 2] = [Register::Xmm14, Register::Xmm15];
 
 impl Fixup {
     pub fn run(stage: &mut MirStage) {
@@ -42,6 +45,7 @@ impl Fixup {
             body: Vec::new(),
             saved: Vec::new(),
             stack: 0,
+            alignment: None,
         };
         fixup.walk_roots(stage).expect("fixup pass is infallible");
     }
@@ -246,7 +250,7 @@ impl Fixup {
         writes: bool,
     ) {
         let reg = if is_memory(&stage.mir[dst]) {
-            self.load(stage, dst, XMM_SCRATCH[1])
+            self.load(stage, dst, Register::Xmm15)
         } else {
             dst
         };
@@ -267,7 +271,7 @@ impl Fixup {
     ) {
         // This would need a memory operand to be 16 byte aligned.
         let src = if is_memory(&stage.mir[src]) {
-            self.load(stage, src, XMM_SCRATCH[0])
+            self.load(stage, src, Register::Xmm14)
         } else {
             src
         };
@@ -323,6 +327,55 @@ impl Fixup {
     ) {
         let operand = self.address(stage, operand, Register::R10);
         self.emit(stage, op(operand, size));
+    }
+
+    fn prologue(&mut self, stage: &mut MirStage) {
+        let rbp = Self::reg(stage, Register::Rbp, 8);
+        let rsp = Self::reg(stage, Register::Rsp, 8);
+
+        // The frame starts at a multiple of the alignment, with what rsp was
+        // above the saved rbp.
+        if let Some(alignment) = self.alignment {
+            let old_rsp = Self::reg(stage, Register::R10, 8);
+            let mask = alloc_mir(
+                &mut stage.mir.arena,
+                Mir::Operand(Operand::Imm(-(alignment as i64) as u64), 8),
+            );
+            self.emit(stage, Op::Mov(rsp, old_rsp, 8));
+            self.emit(stage, Op::And(mask, rsp, 8));
+            self.emit(stage, Op::PushBytes(alignment - 16));
+            self.emit(stage, Op::Push(old_rsp, 8));
+        }
+
+        self.emit(stage, Op::Push(rbp, 8));
+        self.emit(stage, Op::Mov(rsp, rbp, 8));
+        if self.stack > 0 {
+            self.emit(stage, Op::PushBytes(self.stack));
+        }
+
+        for reg in self.saved.clone() {
+            let reg = Self::reg(stage, reg, 8);
+            self.emit(stage, Op::Push(reg, 8));
+        }
+    }
+
+    fn epilogue(&mut self, stage: &mut MirStage) {
+        let rbp = Self::reg(stage, Register::Rbp, 8);
+        let rsp = Self::reg(stage, Register::Rsp, 8);
+
+        for reg in self.saved.clone().into_iter().rev() {
+            let reg = Self::reg(stage, reg, 8);
+            self.emit(stage, Op::Pop(reg, 8));
+        }
+
+        // What's left is the space made at the start, if there was any.
+        if self.stack > 0 {
+            self.emit(stage, Op::Mov(rbp, rsp, 8));
+        }
+        self.emit(stage, Op::Pop(rbp, 8));
+        if self.alignment.is_some() {
+            self.emit(stage, Op::Pop(rsp, 8));
+        }
     }
 
     fn op(&mut self, stage: &mut MirStage, id: MirId) {
@@ -407,16 +460,7 @@ impl Fixup {
                 self.emit(stage, Op::Push(src, size));
             }
             Op::Ret(..) => {
-                for reg in self.saved.clone().into_iter().rev() {
-                    let reg = Self::reg(stage, reg, 8);
-                    self.emit(stage, Op::Pop(reg, 8));
-                }
-                // What's left is the space made at the start, if there was any.
-                if self.stack > 0 {
-                    let rbp = Self::reg(stage, Register::Rbp, 8);
-                    let rsp = Self::reg(stage, Register::Rsp, 8);
-                    self.emit(stage, Op::Mov(rbp, rsp, 8));
-                }
+                self.epilogue(stage);
                 self.body.push(id);
             }
             Op::JmpIndirect(target, labels) => {
@@ -449,15 +493,18 @@ impl Fixup {
 
 impl MirVisitor for Fixup {
     fn enter(&mut self, stage: &mut MirStage, id: MirId) -> Result<(), Error> {
-        if let Mir::Object(Object::Function { saved, stack, .. }) =
-            &stage.mir[id]
+        if let Mir::Object(Object::Function {
+            saved,
+            stack,
+            alignment,
+            ..
+        }) = &stage.mir[id]
         {
             self.saved = saved.clone();
             self.stack = *stack;
-            for reg in self.saved.clone() {
-                let reg = Self::reg(stage, reg, 8);
-                self.emit(stage, Op::Push(reg, 8));
-            }
+            self.alignment = Some(*alignment)
+                .filter(|alignment| *alignment > SysvAbi.stack_alignment());
+            self.prologue(stage);
         }
         Ok(())
     }

@@ -422,7 +422,7 @@ impl std::ops::Div for LongDouble {
             (Magnitude::Finite(m0, e0), Magnitude::Finite(m1, e1)) => {
                 let (m0, m1) = ((m0 as u128) << 64, m1 as u128);
                 let rest = (m0 % m1) << 32;
-                let quotient = (m0 / m1) << 32 | rest / m1;
+                let quotient = ((m0 / m1) << 32) | (rest / m1);
                 let is_inexact = rest % m1 != 0;
                 Self::rounded(negative, quotient, e0 - e1 - 96, is_inexact)
             }

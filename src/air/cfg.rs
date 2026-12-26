@@ -22,25 +22,11 @@
  */
 
 use std::collections::{HashMap, HashSet};
-use std::ops::Range;
 
 use crate::air::tac::*;
+use crate::flow::{self, Flow};
 
-pub struct Block {
-    pub ops: Range<usize>,
-    pub preds: Vec<usize>,
-    pub succs: Vec<usize>,
-}
-
-impl Block {
-    // One can lead here in more than one way, but only counts once.
-    pub fn nr_preds(&self) -> usize {
-        let mut preds = self.preds.clone();
-        preds.sort();
-        preds.dedup();
-        preds.len()
-    }
-}
+pub use crate::flow::Block;
 
 pub fn label_idx(tac: &TacArena, id: TacId) -> Option<usize> {
     match &tac[id] {
@@ -60,55 +46,22 @@ pub fn jump_targets(tac: &TacArena, id: TacId) -> Vec<usize> {
     }
 }
 
-// Splits a function into basic blocks, the first of which is where it starts.
 pub fn build(tac: &TacArena, body: &[TacId]) -> Vec<Block> {
-    let mut blocks: Vec<Block> = Vec::new();
-    let mut labels: HashMap<usize, usize> = HashMap::new();
-    let mut start = 0;
+    let flow: Vec<Flow<usize>> = body
+        .iter()
+        .map(|id| match &tac[*id] {
+            Tac::Meta(Meta::Label(idx)) => Flow::Label(*idx),
+            Tac::Op(Op::Jump(_) | Op::Switch { .. } | Op::Return(..)) => {
+                Flow::Jump(jump_targets(tac, *id), false)
+            }
+            Tac::Op(Op::JumpOnZero { .. } | Op::JumpOnNotZero { .. }) => {
+                Flow::Jump(jump_targets(tac, *id), true)
+            }
+            _ => Flow::Next,
+        })
+        .collect();
 
-    let mut push = |ops: Range<usize>| {
-        if !ops.is_empty() {
-            blocks.push(Block {
-                ops,
-                preds: Vec::new(),
-                succs: Vec::new(),
-            });
-        }
-        blocks.len()
-    };
-
-    for (pos, id) in body.iter().enumerate() {
-        if let Some(label) = label_idx(tac, *id) {
-            labels.insert(label, push(start..pos));
-            start = pos;
-        } else if !jump_targets(tac, *id).is_empty()
-            || matches!(&tac[*id], Tac::Op(Op::Return(..)))
-        {
-            push(start..pos + 1);
-            start = pos + 1;
-        }
-    }
-    push(start..body.len());
-
-    for idx in 0..blocks.len() {
-        let last = body[blocks[idx].ops.end - 1];
-        let falls_through = !matches!(
-            &tac[last],
-            Tac::Op(Op::Jump(_) | Op::Switch { .. } | Op::Return(..))
-        );
-
-        for label in jump_targets(tac, last) {
-            let target = labels[&label];
-            blocks[idx].succs.push(target);
-            blocks[target].preds.push(idx);
-        }
-        if falls_through && idx + 1 < blocks.len() {
-            blocks[idx].succs.push(idx + 1);
-            blocks[idx + 1].preds.push(idx);
-        }
-    }
-
-    blocks
+    flow::find_blocks(&flow)
 }
 
 pub fn remove_unreachable_blocks(tac: &mut TacArena, body: &mut Vec<TacId>) {
@@ -138,8 +91,7 @@ fn next_op(body: &[TacId], pos: usize) -> &[TacId] {
 }
 
 fn has_phis(tac: &TacArena, body: &[TacId]) -> bool {
-    body.iter()
-        .any(|id| matches!(&tac[*id], Tac::Op(Op::Phi { .. })))
+    body.iter().any(|id| tac[*id].is_phi())
 }
 
 // Makes phis forget about the blocks which no longer lead to them.

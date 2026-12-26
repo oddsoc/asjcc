@@ -36,10 +36,7 @@ fn remove_useless_jumps(tac: &TacArena, body: &mut Vec<TacId>) {
             // Going through another block would change what a phi gets.
             nr_skipped.is_some_and(|nr_skipped| {
                 let after = body.get(pos + nr_skipped + 2);
-                nr_skipped == 0
-                    || !after.is_some_and(|id| {
-                        matches!(&tac[*id], Tac::Op(Op::Phi { .. }))
-                    })
+                nr_skipped == 0 || !after.is_some_and(|id| tac[*id].is_phi())
             })
         };
         !targets.is_empty() && targets.iter().all(is_next)

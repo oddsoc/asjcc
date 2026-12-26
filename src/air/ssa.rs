@@ -33,9 +33,10 @@ mod phis;
 use std::collections::HashSet;
 
 use crate::air::cfg::{self, Block};
-use crate::air::optimise::{VarId, Vars, sources};
+use crate::air::optimise::{VarId, Vars};
 use crate::air::tac::*;
 use crate::bitset::BitSet;
+use crate::flow::{self, Live};
 use crate::types::fits_in_register;
 
 pub use phis::remove_phis;
@@ -51,7 +52,7 @@ pub(super) fn find_values(
         vars.aliased.iter().map(|aliased| !aliased).collect();
 
     for (id, var) in &vars.ids {
-        if let Tac::Operand(Operand::Pseudo(ty, _)) = &tac[*id]
+        if let Tac::Operand(Operand::Pseudo { ty, .. }) = &tac[*id]
             && !fits_in_register(ty)
         {
             is_value[*var] = false;
@@ -73,12 +74,11 @@ pub(super) fn find_values(
     BitSet::from_flags(&is_value)
 }
 
-// The values variables which are live at each end of each block. A phi
+// The variables which are values, and which of them are live at each end of each block. A phi
 // reads its values at the end of the blocks which they come from.
 struct Liveness {
     values: BitSet,
-    starts: Vec<BitSet>,
-    ends: Vec<BitSet>,
+    blocks: Live,
 }
 
 impl Liveness {
@@ -111,7 +111,7 @@ impl Liveness {
                         }
                     }
                 } else {
-                    for var in sources(op).into_iter().filter_map(get) {
+                    for var in op.sources().into_iter().filter_map(get) {
                         if !writes[idx].contains(var) {
                             reads[idx].insert(var);
                         }
@@ -123,32 +123,14 @@ impl Liveness {
             }
         }
 
-        let mut starts = reads.clone();
-        let mut changed = true;
-
-        while changed {
-            changed = false;
-
-            for (idx, block) in blocks.iter().enumerate().rev() {
-                for succ in &block.succs {
-                    ends[idx].union(&starts[*succ]);
-                }
-
-                let mut live = ends[idx].clone();
-                live.subtract(&writes[idx]);
-                live.union(&reads[idx]);
-
-                if live != starts[idx] {
-                    starts[idx] = live;
-                    changed = true;
-                }
-            }
-        }
+        let live = flow::find_live(blocks, ends, |idx, live| {
+            live.subtract(&writes[idx]);
+            live.union(&reads[idx]);
+        });
 
         Self {
             values,
-            starts,
-            ends,
+            blocks: live,
         }
     }
 }
@@ -186,7 +168,7 @@ impl Builder<'_> {
     fn alloc_phi(&mut self, var: VarId) -> Phi {
         Phi {
             var,
-            dst: self.tac.alloc(Tac::Operand(Operand::Pseudo(
+            dst: self.tac.alloc(Tac::Operand(Operand::pseudo(
                 self.vars.types[var].clone(),
                 self.vars.names[var].clone(),
             ))),
@@ -227,7 +209,8 @@ impl Builder<'_> {
             let mut placed = HashSet::new();
             while let Some(idx) = pending.pop() {
                 for meet in &frontiers[idx] {
-                    if live.starts[*meet].contains(var) && placed.insert(*meet)
+                    if live.blocks.starts[*meet].contains(var)
+                        && placed.insert(*meet)
                     {
                         let phi = self.alloc_phi(var);
                         self.phis[*meet].push(phi);
@@ -265,11 +248,8 @@ impl Builder<'_> {
 
     // An operand with the same type as another, but the name of a value.
     fn rename(&mut self, id: TacId, name: String) -> TacId {
-        let Tac::Operand(Operand::Pseudo(ty, _)) = &self.tac[id] else {
-            unreachable!()
-        };
-        let ty = ty.clone();
-        self.tac.alloc(Tac::Operand(Operand::Pseudo(ty, name)))
+        let ty = self.tac.operand_type(id);
+        self.tac.alloc(Tac::Operand(Operand::pseudo(ty, name)))
     }
 
     fn new_value(&mut self, var: VarId, dst: TacId) -> TacId {
@@ -288,7 +268,8 @@ impl Builder<'_> {
         else {
             return id;
         };
-        let Tac::Operand(Operand::Pseudo(_, name)) = &self.tac[value] else {
+        let Tac::Operand(Operand::Pseudo { name, .. }) = &self.tac[value]
+        else {
             unreachable!()
         };
         let name = name.clone();
@@ -309,7 +290,7 @@ impl Builder<'_> {
                 continue;
             };
             let is_split = |id| self.split_var(id).is_some();
-            if !sources(op).into_iter().chain(op.target()).any(is_split) {
+            if !op.sources().into_iter().chain(op.target()).any(is_split) {
                 continue;
             }
 
@@ -326,11 +307,8 @@ impl Builder<'_> {
             self.tac.arena[id.0] = Tac::Op(op);
         }
 
-        let mut succs = self.blocks[idx].succs.clone();
-        succs.sort();
-        succs.dedup();
-        for succ in succs {
-            for phi in &mut self.phis[succ] {
+        for succ in &self.blocks[idx].succs {
+            for phi in &mut self.phis[*succ] {
                 if let Some(value) = self.values[phi.var].last() {
                     phi.srcs.push((self.labels[idx].unwrap(), *value));
                 }
@@ -427,7 +405,8 @@ pub(super) fn build_function(
 
     let to_split: Vec<bool> = (0..vars.len())
         .map(|var| {
-            let is_maybe_unset = live.starts[0].contains(var) && !is_param[var];
+            let is_maybe_unset =
+                live.blocks.starts[0].contains(var) && !is_param[var];
             live.values.contains(var)
                 && (nr_sets[var] > 1 || (nr_sets[var] == 1 && is_maybe_unset))
         })
@@ -490,7 +469,7 @@ pub(super) fn is_valid(
             return true;
         };
         !std::mem::replace(&mut is_set[var], true)
-            && !live.starts[0].contains(var)
+            && !live.blocks.starts[0].contains(var)
     })
 }
 

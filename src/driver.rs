@@ -29,7 +29,7 @@ use std::process::Command;
 
 use crate::errors::Error;
 use crate::expr::Folder;
-use crate::preprocessing::{Preprocessor, decode};
+use crate::preprocessing::{Preprocessor, PreprocessorOption, pad};
 use crate::standard::Standard;
 use crate::tokenising::*;
 use crate::walk::Pass;
@@ -52,7 +52,7 @@ pub struct Config {
     pub output_asm: bool,
     pub output_dir: Option<PathBuf>,
     pub link_to: Vec<String>,
-    pub preprocessor_args: Vec<String>,
+    pub preprocessor_options: Vec<PreprocessorOption>,
     pub optimise: Optimisations,
     pub standard: Standard,
 }
@@ -149,11 +149,23 @@ pub fn parse_args(args: &[String]) -> (Vec<Translation>, Config) {
                 let lib = parse_option_arg(args, &mut i, "-l");
                 config.link_to.push(lib.to_string());
             }
-            _ if ["-D", "-U", "-I"].iter().any(|o| arg.starts_with(o)) => {
-                let option = &arg[..2];
-                let value = parse_option_arg(args, &mut i, option);
-                config.preprocessor_args.push(option.to_string());
-                config.preprocessor_args.push(value.to_string());
+            _ if arg.starts_with("-D") => {
+                let definition = parse_option_arg(args, &mut i, "-D");
+                config
+                    .preprocessor_options
+                    .push(PreprocessorOption::Define(definition.to_string()));
+            }
+            _ if arg.starts_with("-U") => {
+                let name = parse_option_arg(args, &mut i, "-U");
+                config
+                    .preprocessor_options
+                    .push(PreprocessorOption::Undefine(name.to_string()));
+            }
+            _ if arg.starts_with("-I") => {
+                let path = parse_option_arg(args, &mut i, "-I");
+                config
+                    .preprocessor_options
+                    .push(PreprocessorOption::Directory(PathBuf::from(path)));
             }
             _ if arg.starts_with("-std=") => {
                 let name = &arg["-std=".len()..];
@@ -240,7 +252,9 @@ impl Source {
         let mut preprocessor = Preprocessor::new(config.standard);
         let result = preprocessor
             .add_predefined()
-            .and_then(|()| preprocessor.add_options(&config.preprocessor_args))
+            .and_then(|()| {
+                preprocessor.add_options(&config.preprocessor_options)
+            })
             .and_then(|()| {
                 preprocessor.run(c_file).unwrap_or_else(|e| {
                     eprintln!("failed to read {}: {}", c_file.display(), e);
@@ -261,7 +275,7 @@ impl Source {
     fn load_for_tokeniser(c_file: &Path, config: &Config) -> Self {
         let source = Self::load(c_file, config);
         Self {
-            text: decode(source.text.into_bytes()).unwrap(),
+            text: pad(source.text),
             ..source
         }
     }

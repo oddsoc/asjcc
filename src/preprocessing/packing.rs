@@ -77,11 +77,10 @@ impl Preprocessor {
         }
 
         let is_name = |token: &Token| token.kind == Kind::Name;
-        let first = args.first().map_or("", |token| self.text(token));
 
-        match (first, args) {
-            ("", _) => self.packing.current = None,
-            ("push", [_, rest @ ..]) => {
+        match args {
+            [] => self.packing.current = None,
+            [push, rest @ ..] if self.text(push) == "push" => {
                 let (label, rest) = match rest {
                     [comma, label, rest @ ..]
                         if self.is(comma, ",") && is_name(label) =>
@@ -100,7 +99,7 @@ impl Preprocessor {
                 self.packing.saved.push((label, self.packing.current));
                 self.packing.current = limit;
             }
-            ("pop", [pop, rest @ ..]) => {
+            [pop, rest @ ..] if self.text(pop) == "pop" => {
                 let label = match rest {
                     [] => None,
                     [comma, label] if self.is(comma, ",") && is_name(label) => {
@@ -112,8 +111,8 @@ impl Preprocessor {
                     return Err(self.error(pop, PopWithoutPush));
                 }
             }
-            (_, [limit]) => self.packing.current = self.pack_limit(limit)?,
-            _ => return Err(self.error(&args[1], InvalidPack)),
+            [limit] => self.packing.current = self.pack_limit(limit)?,
+            [_, token, ..] => return Err(self.error(token, InvalidPack)),
         }
 
         let limit = self.packing.current;

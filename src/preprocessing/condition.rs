@@ -24,7 +24,7 @@
 use std::mem;
 
 use super::scanner::{Kind, Token};
-use super::{Failure, Layer, LayerKind, Preprocessor, Result};
+use super::{Failure, Layer, LayerKind, Preprocessor, Result, pad};
 use crate::errors::PreprocessingError::*;
 use crate::standard::Standard;
 use crate::tokenising::{TokenTag, Tokeniser};
@@ -86,11 +86,8 @@ impl Preprocessor {
 
         let was_in_condition = mem::replace(&mut self.in_condition, true);
 
-        self.layers.push(Layer {
-            tokens: line.to_vec(),
-            pos: 0,
-            kind: LayerKind::Alone,
-        });
+        self.layers
+            .push(Layer::new(line.to_vec(), LayerKind::Alone));
         let mut evaluator = Evaluator {
             preprocessor: self,
             token: *directive,
@@ -120,7 +117,7 @@ impl Preprocessor {
         token: &Token,
         text: &str,
     ) -> Result<TokenTag> {
-        let padded = format!("{text}\0\0\0\0");
+        let padded = pad(text.to_string());
         let mut tokeniser =
             Tokeniser::new(&padded).with_standard(self.standard);
 
@@ -160,23 +157,15 @@ fn precedence(operator: &str) -> Option<u32> {
 // is fine.
 impl Evaluator<'_> {
     fn advance(&mut self) -> Result<()> {
-        self.last = self.token;
-        loop {
-            self.token = self.preprocessor.next_token()?;
-            if !self.token.is_padding() {
-                return Ok(());
-            }
-        }
+        let next = self.preprocessor.next_visible()?;
+        self.last = mem::replace(&mut self.token, next);
+        Ok(())
     }
 
     fn advance_unexpanded(&mut self) -> Result<()> {
-        self.last = self.token;
-        loop {
-            self.token = self.preprocessor.next_unexpanded()?;
-            if !self.token.is_padding() {
-                return Ok(());
-            }
-        }
+        let next = self.preprocessor.next_visible_unexpanded()?;
+        self.last = mem::replace(&mut self.token, next);
+        Ok(())
     }
 
     fn text(&self) -> &str {

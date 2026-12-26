@@ -21,6 +21,7 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
+use super::macros::unquote;
 use super::scanner::token_end;
 use super::source::{Context, Origin};
 use super::{Failure, Preprocessor};
@@ -172,9 +173,7 @@ impl Preprocessor {
     }
 
     fn name_of_file(&self, place: &Origin) -> String {
-        let quoted = self.output.map.file_name(place, &self.sources);
-        let name = &quoted[1..quoted.len() - 1];
-        name.replace("\\\"", "\"").replace("\\\\", "\\")
+        unquote(&self.output.map.file_name(place, &self.sources))
     }
 
     fn main_file_name(&self) -> String {

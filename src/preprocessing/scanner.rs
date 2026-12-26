@@ -21,10 +21,12 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
+use std::mem;
 use std::rc::Rc;
 
 use unicode_ident::{is_xid_continue, is_xid_start};
 
+use super::PADDING;
 use super::source::{ContextId, FileId, Origin, SourceFile};
 use crate::errors::{
     Error, ErrorClass::Tokenising, SourceLoc, TokenisingError, error_at,
@@ -109,20 +111,40 @@ impl Scanner {
         let spaced = cursor.skip_space()?;
         let start = cursor.pos;
         let kind = cursor.scan();
-        self.pos = cursor.pos;
-        let first = self.first;
-        self.first = kind == Kind::Newline;
+        let end = cursor.pos;
 
-        Ok(Token {
+        Ok(self.take(kind, spaced, start, end))
+    }
+
+    // The next token which isn't a new line.
+    pub fn next_on_any_line(&mut self) -> Result<Token, Error> {
+        loop {
+            let token = self.next_token()?;
+            if token.kind != Kind::Newline {
+                return Ok(token);
+            }
+        }
+    }
+
+    fn take(
+        &mut self,
+        kind: Kind,
+        spaced: bool,
+        start: usize,
+        end: usize,
+    ) -> Token {
+        self.pos = end;
+
+        Token {
             kind,
             spaced,
-            first,
+            first: mem::replace(&mut self.first, kind == Kind::Newline),
             no_expand: false,
             file: self.file.id,
             start: start as u32,
-            end: self.pos as u32,
+            end: end as u32,
             context: self.context,
-        })
+        }
     }
 
     // Takes a name such as <stdio.h> or "file.h" if it's next. Nothing in it is
@@ -134,18 +156,9 @@ impl Scanner {
         if !cursor.take_header_name() {
             return Ok(None);
         }
-        self.pos = cursor.pos;
+        let end = cursor.pos;
 
-        Ok(Some(Token {
-            kind: Kind::Header,
-            spaced,
-            first: false,
-            no_expand: false,
-            file: self.file.id,
-            start: start as u32,
-            end: self.pos as u32,
-            context: self.context,
-        }))
+        Ok(Some(self.take(Kind::Header, spaced, start, end)))
     }
 
     pub fn origin(&self, offset: usize) -> Origin {
@@ -163,14 +176,9 @@ impl Scanner {
 
     // Whether there's nothing left but blank lines and comments.
     pub fn is_finished(&self) -> bool {
-        let mut rest = self.clone();
-        loop {
-            match rest.next_token() {
-                Ok(token) if token.kind == Kind::Newline => {}
-                Ok(token) => return token.kind == Kind::End,
-                Err(_) => return false,
-            }
-        }
+        self.clone()
+            .next_on_any_line()
+            .is_ok_and(|token| token.kind == Kind::End)
     }
 
     // Goes to the next directive, passing over what's left of this line.
@@ -183,8 +191,7 @@ impl Scanner {
     }
 }
 
-// The kind of token which some text is, if it's just one. The text must have a few
-// zeros after it.
+// The kind of token which some padded text is, if it's just one.
 pub fn kind_of(text: &str) -> Option<Kind> {
     let mut cursor = Cursor::new(text, 0);
     if cursor.skip_space().ok()? {
@@ -211,14 +218,14 @@ impl<'a> Cursor<'a> {
         Self { text, pos }
     }
 
-    // There are always a few zeros after the end of a file.
+    // This can be past the end, because of the padding.
     #[inline(always)]
     fn peek(&self, n: usize) -> u8 {
         self.text.as_bytes()[self.pos + n]
     }
 
     fn at_end(&self) -> bool {
-        self.pos + 4 == self.text.len()
+        self.pos + PADDING.len() == self.text.len()
     }
 
     fn peek_char(&self) -> char {

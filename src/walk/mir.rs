@@ -35,7 +35,6 @@ impl Tree for MirStage {
     fn child(&self, id: MirId, index: usize) -> Option<MirId> {
         match &self.mir[id] {
             Mir::Op(op) => match op {
-                Op::JmpIndirect(target, _) => (index == 0).then_some(*target),
                 Op::Ret(..)
                 | Op::PushBytes(_)
                 | Op::PopBytes(_)
@@ -59,7 +58,14 @@ impl Tree for MirStage {
                 | Op::And(a, b, ..)
                 | Op::Or(a, b, ..)
                 | Op::Xor(a, b, ..)
-                | Op::Cmp(a, b, ..) => match index {
+                | Op::Cmp(a, b, ..)
+                | Op::MovFp(a, b, _)
+                | Op::XorFp(a, b, _)
+                | Op::CmpFp(a, b, _)
+                | Op::AddFp(a, b, _)
+                | Op::SubFp(a, b, _)
+                | Op::MulFp(a, b, _)
+                | Op::DivFp(a, b, _) => match index {
                     0 => Some(*a),
                     1 => Some(*b),
                     _ => None,
@@ -71,42 +77,14 @@ impl Tree for MirStage {
                 | Op::Fstp(a, _)
                 | Op::Fistp(a, _)
                 | Op::Fldcw(a)
-                | Op::Fnstcw(a) => {
-                    if index == 0 {
-                        Some(*a)
-                    } else {
-                        None
-                    }
-                }
-                Op::MovFp(a, b, _)
-                | Op::XorFp(a, b, _)
-                | Op::CmpFp(a, b, _)
-                | Op::AddFp(a, b, _)
-                | Op::SubFp(a, b, _)
-                | Op::MulFp(a, b, _)
-                | Op::DivFp(a, b, _) => match index {
-                    0 => Some(*a),
-                    1 => Some(*b),
-                    _ => None,
-                },
-                Op::Not(a, ..)
+                | Op::Fnstcw(a)
+                | Op::Not(a, ..)
                 | Op::Neg(a, ..)
                 | Op::Idiv(a, ..)
                 | Op::Div(a, ..)
-                | Op::Call(a, _) => {
-                    if index == 0 {
-                        Some(*a)
-                    } else {
-                        None
-                    }
-                }
-                Op::Setcc { dst, .. } => {
-                    if index == 0 {
-                        Some(*dst)
-                    } else {
-                        None
-                    }
-                }
+                | Op::Call(a, _)
+                | Op::JmpIndirect(a, _)
+                | Op::Setcc { dst: a, .. } => (index == 0).then_some(*a),
             },
             Mir::Operand(op, _) => match op {
                 Operand::Imm(_)

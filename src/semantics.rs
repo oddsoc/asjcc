@@ -202,9 +202,7 @@ impl AstVisitor for Analyser {
     ) -> Result<(), Error> {
         if let AstKind::Case { expr, .. } = &stage.arena[id].kind {
             let expr = *expr;
-            if !is_const_int_expr(&stage.arena, expr)
-                && !is_const_unsigned_int_expr(&stage.arena, expr)
-            {
+            if const_int_value(&stage.arena, expr).is_none() {
                 return Err(stage.arena.node_error(
                     id,
                     Semantic(SemanticError::NotAConstExpression),
@@ -220,61 +218,30 @@ impl AstVisitor for Analyser {
         stage: &mut AstStage<'_>,
         id: AstId,
     ) -> Result<(), Error> {
-        let cases = if let AstKind::Switch { cases, .. } = &stage.arena[id].kind
-        {
-            cases.clone()
-        } else {
+        let AstKind::Switch { cases, .. } = &stage.arena[id].kind else {
             unreachable!()
         };
 
-        let mut case_values: HashSet<u64> = HashSet::new();
+        let mut case_values: HashSet<i128> = HashSet::new();
         let mut has_default = false;
 
-        for &case in &cases {
-            let case_kind = stage.arena[case].kind.clone();
-            match &case_kind {
+        for &case in cases {
+            let error = match &stage.arena[case].kind {
                 AstKind::Case { expr, .. } => {
-                    if is_const_unsigned_int_expr(&stage.arena, *expr) {
-                        if !case_values.insert(const_unsigned_int_value(
-                            &stage.arena,
-                            *expr,
-                        )) {
-                            return Err(stage.arena.node_error(
-                                id,
-                                Semantic(
-                                    SemanticError::DuplicateCaseExpression,
-                                ),
-                            ));
-                        }
-                    } else if is_const_int_expr(&stage.arena, *expr) {
-                        if !case_values
-                            .insert(const_int_value(&stage.arena, *expr) as u64)
-                        {
-                            return Err(stage.arena.node_error(
-                                id,
-                                Semantic(
-                                    SemanticError::DuplicateCaseExpression,
-                                ),
-                            ));
-                        }
-                    } else {
-                        return Err(stage.arena.node_error(
-                            id,
-                            Semantic(SemanticError::NotAConstExpression),
-                        ));
+                    match const_int_value(&stage.arena, *expr) {
+                        Some(value) if case_values.insert(value) => continue,
+                        Some(_) => SemanticError::DuplicateCaseExpression,
+                        None => SemanticError::NotAConstExpression,
                     }
                 }
-                AstKind::Default { .. } => {
-                    if has_default {
-                        return Err(stage.arena.node_error(
-                            id,
-                            Semantic(SemanticError::DuplicateDefaultCase),
-                        ));
-                    }
+                AstKind::Default { .. } if !has_default => {
                     has_default = true;
+                    continue;
                 }
+                AstKind::Default { .. } => SemanticError::DuplicateDefaultCase,
                 _ => unreachable!(),
-            }
+            };
+            return Err(stage.arena.node_error(id, Semantic(error)));
         }
 
         Ok(())

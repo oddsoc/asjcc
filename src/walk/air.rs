@@ -125,8 +125,9 @@ impl Tree for AirStage {
                 | Operand::Double(_)
                 | Operand::LongDouble(_)
                 | Operand::Str(_)
-                | Operand::Pseudo(..)
-                | Operand::Sym(..) => None,
+                | Operand::Pseudo { .. }
+                | Operand::Sym(..)
+                | Operand::ThreadLocal(..) => None,
                 Operand::PlainOperand(id)
                 | Operand::DereferencedPtr(id)
                 | Operand::SubObject { base: id, .. }
@@ -241,7 +242,9 @@ pub trait AirVisitor {
                 self.visit_long_double(stage, id)
             }
             Tac::Operand(Operand::Str(_)) => self.visit_str(stage, id),
-            Tac::Operand(Operand::Pseudo(..)) => self.visit_pseudo(stage, id),
+            Tac::Operand(Operand::Pseudo { .. }) => {
+                self.visit_pseudo(stage, id)
+            }
             Tac::Operand(Operand::PlainOperand(_)) => {
                 self.visit_plain_operand(stage, id)
             }
@@ -255,6 +258,9 @@ pub trait AirVisitor {
                 self.visit_sub_object(stage, id)
             }
             Tac::Operand(Operand::Sym(..)) => self.visit_sym(stage, id),
+            Tac::Operand(Operand::ThreadLocal(..)) => {
+                self.visit_thread_local(stage, id)
+            }
             Tac::Object(Object::StaticInit(..)) => {
                 self.visit_static_init(stage, id)
             }
@@ -690,6 +696,14 @@ pub trait AirVisitor {
     }
 
     fn visit_sym(
+        &mut self,
+        _s: &mut AirStage,
+        _id: TacId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn visit_thread_local(
         &mut self,
         _s: &mut AirStage,
         _id: TacId,

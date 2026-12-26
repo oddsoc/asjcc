@@ -25,9 +25,7 @@ use std::collections::HashMap;
 
 use super::{Liveness, find_values};
 use crate::air::cfg::{self, Block};
-use crate::air::optimise::{
-    VarId, Vars, is_interchangeable, operand_type, sources,
-};
+use crate::air::optimise::{VarId, Vars, is_interchangeable};
 use crate::air::tac::*;
 use crate::bitset::BitSet;
 
@@ -92,7 +90,7 @@ impl Names {
         let get = |id| vars.get(id).filter(|var| live.values.contains(*var));
 
         for (idx, block) in blocks.iter().enumerate() {
-            let mut live = live.ends[idx].clone();
+            let mut live = live.blocks.ends[idx].clone();
             let mut phis = Vec::new();
 
             for id in body[block.ops.clone()].iter().rev() {
@@ -106,7 +104,7 @@ impl Names {
                 }
 
                 let srcs: Vec<VarId> =
-                    sources(op).into_iter().filter_map(get).collect();
+                    op.sources().into_iter().filter_map(get).collect();
 
                 if let Some(dst) = dst {
                     live.remove(dst);
@@ -114,7 +112,7 @@ impl Names {
                     // has started to write its result.
                     let mut needed = live.clone();
                     let nr_done = nr_read_first(op);
-                    for src in sources(op).into_iter().skip(nr_done) {
+                    for src in op.sources().into_iter().skip(nr_done) {
                         if let Some(src) = get(src) {
                             needed.insert(src);
                         }
@@ -181,7 +179,7 @@ impl PhiRemover<'_> {
     }
 
     fn copy(&mut self, src: TacId, dst: TacId) -> TacId {
-        let ty = operand_type(self.tac, dst);
+        let ty = self.tac.operand_type(dst);
         self.tac.alloc(Tac::Op(Op::Copy { ty, src, dst }))
     }
 
@@ -202,10 +200,10 @@ impl PhiRemover<'_> {
             }
 
             // They go round in a circle, so keep one of the old values.
-            let ty = operand_type(self.tac, first_dst);
+            let ty = self.tac.operand_type(first_dst);
             let name = format!(".phi.{}", self.next_tmp);
             self.next_tmp += 1;
-            let tmp = self.tac.alloc(Tac::Operand(Operand::Pseudo(ty, name)));
+            let tmp = self.tac.alloc(Tac::Operand(Operand::pseudo(ty, name)));
             ops.push(self.copy(first_dst, tmp));
 
             let old = self.name(first_dst);
@@ -250,7 +248,8 @@ impl PhiRemover<'_> {
         let mut names = HashMap::new();
         for (id, var) in &self.vars.ids {
             if self.names.merged[*var] == *var
-                && let Tac::Operand(Operand::Pseudo(_, name)) = &self.tac[*id]
+                && let Tac::Operand(Operand::Pseudo { name, .. }) =
+                    &self.tac[*id]
             {
                 names.insert(*var, name.clone());
             }
@@ -259,7 +258,7 @@ impl PhiRemover<'_> {
         for (id, var) in &self.vars.ids {
             let new_var = self.names.find(*var);
             if new_var != *var
-                && let Tac::Operand(Operand::Pseudo(_, name)) =
+                && let Tac::Operand(Operand::Pseudo { name, .. }) =
                     &mut self.tac.arena[id.0]
             {
                 name.clone_from(&names[&new_var]);
@@ -274,17 +273,16 @@ impl PhiRemover<'_> {
         let mut new_blocks = Vec::new();
 
         for (idx, block) in blocks.iter().enumerate() {
-            new_body.extend(body[block.ops.clone()].iter().filter(|id| {
-                !matches!(&self.tac[**id], Tac::Op(Op::Phi { .. }))
-            }));
+            new_body.extend(
+                body[block.ops.clone()]
+                    .iter()
+                    .filter(|id| !self.tac[**id].is_phi()),
+            );
 
             let last = body[block.ops.end - 1];
             let targets = cfg::jump_targets(self.tac, last);
-            let mut succs = block.succs.clone();
-            succs.sort();
-            succs.dedup();
 
-            for succ in succs {
+            for succ in block.succs.iter().copied() {
                 let copies = self.copies_between(body, block, &blocks[succ]);
                 if copies.is_empty() {
                     continue;
@@ -345,7 +343,7 @@ fn remove_from_function(
     body: &mut Vec<TacId>,
     next_label: &mut usize,
 ) {
-    let is_phi = |id: &TacId| matches!(&tac[*id], Tac::Op(Op::Phi { .. }));
+    let is_phi = |id: &TacId| tac[*id].is_phi();
     if !body.iter().any(is_phi) {
         return;
     }
@@ -360,13 +358,13 @@ fn remove_from_function(
         _ => None,
     });
     for (srcs, dst) in phis {
-        let dst_ty = operand_type(tac, dst);
+        let dst_ty = tac.operand_type(dst);
         let dst = vars.get(dst).unwrap();
         in_phis.insert(dst);
         for (_, src) in srcs {
             if let Some(var) = vars.get(*src)
                 && values.contains(var)
-                && is_interchangeable(&operand_type(tac, *src), &dst_ty)
+                && is_interchangeable(&tac.operand_type(*src), &dst_ty)
             {
                 in_phis.insert(var);
                 pairs.push((dst, var));
@@ -427,8 +425,6 @@ mod tests {
                         arena: Vec::new(),
                         top_level: Vec::new(),
                     },
-                    alignments: Alignments::new(),
-                    thread_locals: Default::default(),
                 },
                 params: Vec::new(),
                 body: Vec::new(),
@@ -438,7 +434,7 @@ mod tests {
         }
 
         fn var(&mut self, name: &str) -> TacId {
-            let var = Operand::Pseudo(int_type(true), name.to_string());
+            let var = Operand::pseudo(int_type(true), name.to_string());
             self.stage.tac.alloc(Tac::Operand(var))
         }
 
@@ -533,7 +529,7 @@ mod tests {
         fn run(&self, args: &[i64]) -> i64 {
             let tac = &self.stage.tac;
             let name = |id: TacId| match &tac[id] {
-                Tac::Operand(Operand::Pseudo(_, name)) => name.clone(),
+                Tac::Operand(Operand::Pseudo { name, .. }) => name.clone(),
                 _ => unreachable!(),
             };
             let mut vars: HashMap<String, i64> = HashMap::new();
@@ -693,7 +689,7 @@ mod tests {
         for op in code.ops() {
             if let Tac::Op(op) = op
                 && let Some(dst) = op.target()
-                && let Tac::Operand(Operand::Pseudo(_, name)) =
+                && let Tac::Operand(Operand::Pseudo { name, .. }) =
                     &code.stage.tac[dst]
             {
                 assert!(!names.contains(name), "{name} is set again");

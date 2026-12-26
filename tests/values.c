@@ -164,6 +164,20 @@ int old_and_new(int n) {
     return total * 100 + old * 10 + i;
 }
 
+static int count, total;
+
+/* Going round the loop is the only way for there to be an old value. */
+int only_set_by_loop(void) {
+    int old;
+    do {
+        int new = ++count;
+        if (new > 1)
+            total = total * 10 + old;
+        old = new;
+    } while (count < 4);
+    return total;
+}
+
 int main(void) {
     if (swaps(0) != 123) return 1;
     if (swaps(1) != 231) return 2;
@@ -190,5 +204,6 @@ int main(void) {
     if (same_constant(3) != 700) return 23;
     if (unused_address(6) != 64) return 24;
     if (old_and_new(5) != 3668) return 25;
+    if (only_set_by_loop() != 123) return 26;
     return 0;
 }

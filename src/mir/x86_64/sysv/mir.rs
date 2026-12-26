@@ -28,18 +28,15 @@ use super::addressing::{find_foldable, pseudo_name};
 use super::fixup::Fixup;
 use super::regalloc::RegisterAllocator;
 use crate::air::ssa;
-use crate::air::tac::{
-    self, AirStage, Alignments, Section, Tac, TacArena, TacId,
-};
+use crate::air::tac::{self, AirStage, Section, Tac, TacArena, TacId};
 use crate::mir::MirGenerator as AbstractMirGenerator;
 use crate::mir::abi::Abi;
 
 use crate::long_double::LongDouble;
 use crate::types::{
-    TypeKind, TypeRef, alignment_of, as_base_type, double_type,
-    fits_in_register, float_type, is_array_type, is_fp_type, is_function_type,
-    is_long_double_type, is_scalar_type, is_signed, is_struct_type,
-    long_double_type, long_type, size_of,
+    TypeKind, TypeRef, alignment_of, as_base_type, fits_in_register,
+    is_array_type, is_fp_type, is_function_type, is_long_double_type,
+    is_scalar_type, is_signed, is_struct_type, size_of,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -322,8 +319,7 @@ pub enum FpuOp {
 #[derive(Debug, PartialEq, Clone)]
 pub enum Op {
     // The registers which hold the result.
-    // The registers with the result, and whether the frame was aligned.
-    Ret(Vec<Register>, bool),
+    Ret(Vec<Register>),
     Lea(MirId, MirId, usize),
     Mov(MirId, MirId, usize),
     MovFp(MirId, MirId, usize),
@@ -485,9 +481,6 @@ const MAX_ENTRIES_PER_CASE: u64 = 4;
 // Any more than this are searched rather than being tried in turn.
 const MAX_CASES_IN_TURN: usize = 4;
 
-type VarMap = HashMap<String, MirId>;
-type LabelMap = HashMap<usize, MirId>;
-
 #[derive(Debug)]
 pub struct MirArena {
     pub arena: Vec<Mir>,
@@ -515,12 +508,12 @@ pub struct Pseudo {
     pub is_fp: bool,
 }
 
-pub struct MirGenerator {
-    arena: Vec<Mir>,
-    mir_ids: Vec<MirId>,
-    var_map: VarMap,
-    label_map: LabelMap,
-    next_label: usize,
+// What's kept while generating a function.
+#[derive(Default)]
+struct FunctionState {
+    variables: HashMap<String, MirId>,
+    labels: HashMap<usize, MirId>,
+    // The variables which have to stay in memory, as they're used by address.
     aliased: HashSet<String>,
     // How many times each variable is read.
     nr_uses: HashMap<String, usize>,
@@ -529,15 +522,25 @@ pub struct MirGenerator {
     foldable: HashSet<String>,
     pointees: HashMap<String, MirId>,
     var_args: Option<VarArgs>,
+    // Where to put a result which is returned in memory.
+    return_ptr: Option<MirId>,
+    // Places in memory for passing values to and from the x87 stack, and for
+    // part of an eightbyte.
+    fpu_slot: Option<MirId>,
+    eightbyte_slot: Option<MirId>,
+    stack_top: i32,
+    frame_alignment: usize,
+}
+
+pub struct MirGenerator {
+    arena: Vec<Mir>,
+    mir_ids: Vec<MirId>,
+    next_label: usize,
+    function: FunctionState,
     pseudos: Vec<Pseudo>,
     // The initialiser of each floating point constant, and its size.
     fp_consts: Vec<(Object, usize)>,
     jump_tables: Vec<MirId>,
-    stack_top: i32,
-    // What the frame of the current function is aligned to.
-    frame_alignment: usize,
-    alignments: Alignments,
-    thread_locals: HashSet<String>,
     tac_arena: TacArena,
     abi: SysvAbi,
 }
@@ -545,7 +548,7 @@ pub struct MirGenerator {
 impl MirGenerator {
     fn label(&mut self, idx: usize) -> MirId {
         let len = self.arena.len();
-        *self.label_map.entry(idx).or_insert_with(|| {
+        *self.function.labels.entry(idx).or_insert_with(|| {
             let id = MirId(len);
             self.arena.push(Mir::Meta(Meta::Label(idx)));
             id
@@ -583,6 +586,10 @@ impl MirGenerator {
         let id = self.pseudos.len();
         self.pseudos.push(Pseudo { size, is_fp });
         self.alloc(Mir::Operand(Operand::Pseudo(id), size))
+    }
+
+    fn mem(&mut self, base: MirId, off: i32, size: usize) -> MirId {
+        self.alloc(Mir::Operand(Operand::Mem(base, off), size))
     }
 
     // Immediates are always sign extended from their size.
@@ -664,22 +671,22 @@ impl MirGenerator {
 
     fn pointee(&mut self, ptr: TacId, size: usize) -> MirId {
         if let Some(pointee) = pseudo_name(&self.tac_arena, ptr)
-            .and_then(|name| self.pointees.get(name))
+            .and_then(|name| self.function.pointees.get(name))
         {
             return self.low_bytes(*pointee, size);
         }
 
         let ptr = self.operand(ptr);
         let base = self.address_in_reg(ptr);
-        self.alloc(Mir::Operand(Operand::Mem(base, 0), size))
+        self.mem(base, 0, size)
     }
 
     // Points a variable at something in memory.
     fn set_pointee(&mut self, ptr: TacId, pointee: MirId) {
         if let Some(name) = pseudo_name(&self.tac_arena, ptr)
-            && self.foldable.contains(name)
+            && self.function.foldable.contains(name)
         {
-            self.pointees.insert(name.to_string(), pointee);
+            self.function.pointees.insert(name.to_string(), pointee);
             return;
         }
 
@@ -692,29 +699,34 @@ impl MirGenerator {
     }
 
     fn stack_slot(&mut self, size: usize, align: usize) -> MirId {
-        self.stack_top -= size as i32;
-        self.stack_top &= !(align as i32 - 1);
+        self.function.stack_top -= size as i32;
+        self.function.stack_top &= !(align as i32 - 1);
         let rbp = self.reg(Register::Rbp, 8);
-        self.alloc(Mir::Operand(Operand::Mem(rbp, self.stack_top), size))
+        self.mem(rbp, self.function.stack_top, size)
     }
 
-    fn variable(&mut self, ty: &TypeRef, name: &str) -> MirId {
-        if let Some(var) = self.var_map.get(name) {
+    fn variable(
+        &mut self,
+        ty: &TypeRef,
+        name: &str,
+        alignment: usize,
+    ) -> MirId {
+        if let Some(var) = self.function.variables.get(name) {
             return *var;
         }
 
         let size = size_of(ty);
-        let is_in_reg = fits_in_register(ty) && !self.aliased.contains(name);
+        let is_in_reg =
+            fits_in_register(ty) && !self.function.aliased.contains(name);
         let var = if is_in_reg {
             self.pseudo(size, is_fp_type(ty))
         } else {
             let stack_align = self.abi.stack_alignment();
             let align = if size >= stack_align { stack_align } else { 1 };
-            let asked = self.alignments.get(name).copied().unwrap_or(1);
-            self.stack_slot(size, align.max(alignment_of(ty)).max(asked))
+            self.stack_slot(size, align.max(alignment))
         };
 
-        self.var_map.insert(name.to_string(), var);
+        self.function.variables.insert(name.to_string(), var);
         var
     }
 
@@ -779,12 +791,12 @@ impl MirGenerator {
             Tac::Operand(tac::Operand::LongDouble(value)) => {
                 self.fp_const(Object::InitLongDouble(value), 16)
             }
-            Tac::Operand(tac::Operand::Pseudo(ty, name)) => {
-                self.variable(&ty, &name)
-            }
-            Tac::Operand(tac::Operand::Sym(ty, name))
-                if self.thread_locals.contains(&name) =>
-            {
+            Tac::Operand(tac::Operand::Pseudo {
+                ty,
+                name,
+                alignment,
+            }) => self.variable(&ty, &name, alignment),
+            Tac::Operand(tac::Operand::ThreadLocal(ty, name)) => {
                 self.thread_local(name, size_of(&ty))
             }
             Tac::Operand(tac::Operand::Sym(ty, name)) => {
@@ -796,17 +808,7 @@ impl MirGenerator {
     }
 
     fn operand_type(&self, id: TacId) -> TypeRef {
-        match &self.tac_arena[id] {
-            Tac::Operand(
-                tac::Operand::Integer { ty, .. }
-                | tac::Operand::Pseudo(ty, _)
-                | tac::Operand::Sym(ty, _),
-            ) => ty.clone(),
-            Tac::Operand(tac::Operand::Float(_)) => float_type(),
-            Tac::Operand(tac::Operand::Double(_)) => double_type(),
-            Tac::Operand(tac::Operand::LongDouble(_)) => long_double_type(),
-            _ => unreachable!(),
-        }
+        self.tac_arena.operand_type(id)
     }
 
     fn is_fp(&self, id: TacId) -> bool {
@@ -817,15 +819,12 @@ impl MirGenerator {
         is_long_double_type(&self.operand_type(id))
     }
 
-    // A place in memory for passing values to and from the x87 stack.
     fn fpu_slot(&mut self, off: usize, size: usize) -> MirId {
-        let slot = if let Some(slot) = self.var_map.get(".fpu") {
-            *slot
-        } else {
-            let slot = self.stack_slot(16, 8);
-            self.var_map.insert(".fpu".to_string(), slot);
-            slot
-        };
+        let slot = self
+            .function
+            .fpu_slot
+            .unwrap_or_else(|| self.stack_slot(16, 8));
+        self.function.fpu_slot = Some(slot);
         self.part_of(slot, off, size)
     }
 
@@ -914,10 +913,7 @@ impl MirGenerator {
             let end = self.new_label();
             let zero = self.imm(0, size);
             self.cmp(zero, src);
-            self.emit_op(Op::Jcc {
-                cond: CondCode::GreaterOrEq,
-                label: end,
-            });
+            self.jcc(CondCode::GreaterOrEq, end);
             let bias = Object::InitFloat(2f32.powi(64));
             let bias = self.fp_const(bias, 4);
             self.emit_op(Op::Fld(bias, 4));
@@ -1114,21 +1110,34 @@ impl MirGenerator {
     fn store_cond(&mut self, cond: Cond, dst: MirId) {
         match cond {
             Cond::Code(code) => self.store_code(code, dst),
-            Cond::FpEqual => {
-                let parity = self.pseudo(1, false);
-                let low = self.low_bytes(dst, 1);
-                self.store_code(CondCode::Eq, dst);
-                self.setcc(CondCode::NoParity, parity);
-                self.emit_op(Op::And(parity, low, 1));
-            }
-            Cond::FpNotEqual => {
-                let parity = self.pseudo(1, false);
-                let low = self.low_bytes(dst, 1);
-                self.store_code(CondCode::NotEq, dst);
-                self.setcc(CondCode::Parity, parity);
-                self.emit_op(Op::Or(parity, low, 1));
-            }
+            Cond::FpEqual => self.store_fp_cond(
+                CondCode::Eq,
+                CondCode::NoParity,
+                Op::And,
+                dst,
+            ),
+            Cond::FpNotEqual => self.store_fp_cond(
+                CondCode::NotEq,
+                CondCode::Parity,
+                Op::Or,
+                dst,
+            ),
         }
+    }
+
+    // The parity flag says whether either of what was compared is a NaN.
+    fn store_fp_cond(
+        &mut self,
+        code: CondCode,
+        parity_code: CondCode,
+        combine: fn(MirId, MirId, usize) -> Op,
+        dst: MirId,
+    ) {
+        let parity = self.pseudo(1, false);
+        let low = self.low_bytes(dst, 1);
+        self.store_code(code, dst);
+        self.setcc(parity_code, parity);
+        self.emit_op(combine(parity, low, 1));
     }
 
     fn jcc(&mut self, cond: CondCode, label: MirId) {
@@ -1291,14 +1300,14 @@ impl MirGenerator {
             let (low, high) = groups.split_at(groups.len() / 2);
             let label = self.new_label();
             self.cmp_imm(high[0][0].0, value);
-            self.emit_op(Op::Jcc {
-                cond: if signed {
+            self.jcc(
+                if signed {
                     CondCode::GreaterOrEq
                 } else {
                     CondCode::AboveOrEq
                 },
                 label,
-            });
+            );
             self.switch_groups(value, signed, low, default);
             self.emit(label);
             self.switch_groups(value, signed, high, default);
@@ -1308,10 +1317,7 @@ impl MirGenerator {
         for group in groups {
             if let [(case, label)] = group {
                 self.cmp_imm(*case, value);
-                self.emit_op(Op::Jcc {
-                    cond: CondCode::Eq,
-                    label: *label,
-                });
+                self.jcc(CondCode::Eq, *label);
             } else {
                 let next = self.new_label();
                 self.jump_table(value, group, default, next);
@@ -1341,10 +1347,7 @@ impl MirGenerator {
             self.emit_op(Op::Sub(first, offset, size));
         }
         self.cmp_imm(last, offset);
-        self.emit_op(Op::Jcc {
-            cond: CondCode::Above,
-            label: next,
-        });
+        self.jcc(CondCode::Above, next);
 
         let mut labels = vec![default; last as usize + 1];
         for (case, label) in cases {
@@ -1401,7 +1404,7 @@ impl MirGenerator {
             && op.target().is_some_and(|dst| {
                 pseudo_name(&self.tac_arena, dst).is_some_and(|name| {
                     pseudo_name(&self.tac_arena, expr) == Some(name)
-                        && self.nr_uses.get(name) == Some(&1)
+                        && self.function.nr_uses.get(name) == Some(&1)
                 })
             });
         if !is_only_use {
@@ -1522,6 +1525,26 @@ impl MirGenerator {
         locs
     }
 
+    // Finds the type of each argument on the stack and where it goes, and the
+    // size of all of them.
+    fn stack_layout(
+        &self,
+        args: &[TacId],
+    ) -> (Vec<(TacId, TypeRef, usize)>, usize) {
+        let mut end: usize = 0;
+        let layout = args
+            .iter()
+            .map(|arg| {
+                let ty = self.operand_type(*arg);
+                let off = end.next_multiple_of(alignment_of(&ty).max(8));
+                end = off + stack_arg_size(&ty);
+                (*arg, ty, off)
+            })
+            .collect();
+
+        (layout, end)
+    }
+
     // The registers for a returned value, with the eightbytes which they hold.
     fn return_regs(classes: &[Class]) -> Vec<(usize, Register)> {
         let mut gp_regs = [Register::Rax, Register::Rdx].into_iter();
@@ -1593,12 +1616,11 @@ impl MirGenerator {
     }
 
     fn eightbyte_slot(&mut self) -> MirId {
-        if let Some(slot) = self.var_map.get(".eightbyte") {
-            return *slot;
-        }
-
-        let slot = self.stack_slot(8, 8);
-        self.var_map.insert(".eightbyte".to_string(), slot);
+        let slot = self
+            .function
+            .eightbyte_slot
+            .unwrap_or_else(|| self.stack_slot(8, 8));
+        self.function.eightbyte_slot = Some(slot);
         slot
     }
 
@@ -1622,7 +1644,7 @@ impl MirGenerator {
 
         self.emit_op(Op::PushBytes(stack_arg_size(&ty)));
         let rsp = self.reg(Register::Rsp, 8);
-        let v1 = self.alloc(Mir::Operand(Operand::Mem(rsp, 0), size_of(&ty)));
+        let v1 = self.mem(rsp, 0, size_of(&ty));
         self.copy(&ty, v0, v1);
     }
 
@@ -1639,13 +1661,9 @@ impl MirGenerator {
 
         let locs = self.assign_args(args, returns_in_memory as usize);
 
-        let stack_tys: Vec<TypeRef> = locs
-            .stack
-            .iter()
-            .map(|arg| self.operand_type(*arg))
-            .collect();
-        let (stack_offsets, stack_size) = stack_arg_layout(&stack_tys);
-        let stack_end = stack_size.next_multiple_of(self.frame_alignment);
+        let (stack, stack_size) = self.stack_layout(&locs.stack);
+        let stack_end =
+            stack_size.next_multiple_of(self.function.frame_alignment);
 
         // Either the name of a function, or a register which points to one.
         let is_direct = matches!(&self.tac_arena[func],
@@ -1672,13 +1690,12 @@ impl MirGenerator {
         }
 
         let mut top = stack_end;
-        for (idx, arg) in locs.stack.iter().enumerate().rev() {
-            let off = stack_offsets[idx];
-            let padding = top - off - stack_arg_size(&stack_tys[idx]);
+        for (arg, ty, off) in stack.into_iter().rev() {
+            let padding = top - off - stack_arg_size(&ty);
             if padding != 0 {
                 self.emit_op(Op::PushBytes(padding));
             }
-            self.push_arg(*arg);
+            self.push_arg(arg);
             top = off;
         }
 
@@ -1715,21 +1732,16 @@ impl MirGenerator {
         }
     }
 
-    fn ret(&mut self, results: Vec<Register>) {
-        let is_aligned = self.is_frame_aligned();
-        self.emit_op(Op::Ret(results, is_aligned));
-    }
-
     fn return_stmt(&mut self, ty: &TypeRef, value: Option<TacId>) {
         let Some(value) = value else {
-            self.ret(Vec::new());
+            self.emit_op(Op::Ret(Vec::new()));
             return;
         };
 
         let v0 = self.operand(value);
         if returns_long_double(ty) {
             self.emit_op(Op::Fld(v0, 16));
-            self.ret(Vec::new());
+            self.emit_op(Op::Ret(Vec::new()));
             return;
         }
 
@@ -1737,9 +1749,8 @@ impl MirGenerator {
         let mut regs: Vec<Register> = locs.iter().map(|loc| loc.1).collect();
 
         if regs.is_empty() {
-            let ptr = self.variable(&long_type(false), ".return_ptr");
-            let v1 =
-                self.alloc(Mir::Operand(Operand::Mem(ptr, 0), size_of(ty)));
+            let ptr = self.function.return_ptr.unwrap();
+            let v1 = self.mem(ptr, 0, size_of(ty));
             self.copy_bytes(v0, v1, size_of(ty));
             let rax = self.reg(Register::Rax, 8);
             self.mov(ptr, rax);
@@ -1750,7 +1761,7 @@ impl MirGenerator {
             }
         }
 
-        self.ret(regs);
+        self.emit_op(Op::Ret(regs));
     }
 
     fn op(&mut self, op: &tac::Op) {
@@ -1962,8 +1973,7 @@ impl MirGenerator {
             unreachable!()
         };
         let member = def.member(name).unwrap();
-        let mem = Operand::Mem(list, member.offset as i32);
-        self.alloc(Mir::Operand(mem, size_of(&member.ty)))
+        self.mem(list, member.offset as i32, size_of(&member.ty))
     }
 
     // Finds the arguments which this function was passed on the stack, giving
@@ -1976,7 +1986,7 @@ impl MirGenerator {
         }
 
         // What rsp was, which points at the return address.
-        let saved = self.alloc(Mir::Operand(Operand::Mem(rbp, 8), 8));
+        let saved = self.mem(rbp, 8, 8);
         let base = self.pseudo(8, false);
         self.mov(saved, base);
         (base, 8)
@@ -1988,19 +1998,18 @@ impl MirGenerator {
         off: usize,
         size: usize,
     ) -> MirId {
-        let mem = Operand::Mem(base, (start + off) as i32);
-        self.alloc(Mir::Operand(mem, size))
+        self.mem(base, (start + off) as i32, size)
     }
 
     // Whether the frame is aligned to more than the caller makes sure of.
     fn is_frame_aligned(&self) -> bool {
-        self.frame_alignment > self.abi.stack_alignment()
+        self.function.frame_alignment > self.abi.stack_alignment()
     }
 
     fn va_start(&mut self, list: TacId) {
         let list = self.operand(list);
         let list = self.address_in_reg(list);
-        let var_args = self.var_args.as_ref().unwrap();
+        let var_args = self.function.var_args.as_ref().unwrap();
         let (gp_offset, fp_offset) = (var_args.gp_offset, var_args.fp_offset);
         let (stack_offset, area) =
             (var_args.stack_offset, var_args.reg_save_area);
@@ -2053,10 +2062,7 @@ impl MirGenerator {
                     self.zero_extend(v0, offset);
                     let last = self.imm((limit - nr * step) as u64, 8);
                     self.cmp(last, offset);
-                    self.emit_op(Op::Jcc {
-                        cond: CondCode::Above,
-                        label: on_stack,
-                    });
+                    self.jcc(CondCode::Above, on_stack);
                 }
                 offsets.push(offset);
             }
@@ -2104,8 +2110,7 @@ impl MirGenerator {
             self.emit_op(Op::And(mask, address, 8));
         }
 
-        let v0 =
-            self.alloc(Mir::Operand(Operand::Mem(address, 0), size_of(ty)));
+        let v0 = self.mem(address, 0, size_of(ty));
         self.copy(ty, v0, dst);
         let size = self.imm(stack_arg_size(ty) as u64, 8);
         self.emit_op(Op::Add(size, address, 8));
@@ -2122,7 +2127,7 @@ impl MirGenerator {
         idx: usize,
     ) {
         let size = (size_of(ty) - idx * 8).min(8);
-        let v0 = self.alloc(Mir::Operand(Operand::Mem(address, 0), size));
+        let v0 = self.mem(address, 0, size);
 
         if is_scalar_type(ty) {
             self.copy(ty, v0, dst);
@@ -2132,15 +2137,14 @@ impl MirGenerator {
         }
     }
 
-    // Variables which have to stay in memory as they're used by address.
     fn count_uses(&self, body: &[TacId]) -> HashMap<String, usize> {
         let mut nr_uses = HashMap::new();
         for id in body {
             let Tac::Op(op) = &self.tac_arena[*id] else {
                 continue;
             };
-            for src in op.clone().sources_mut() {
-                if let Some(name) = pseudo_name(&self.tac_arena, *src) {
+            for src in op.sources() {
+                if let Some(name) = pseudo_name(&self.tac_arena, src) {
                     *nr_uses.entry(name.to_string()).or_insert(0) += 1;
                 }
             }
@@ -2154,12 +2158,8 @@ impl MirGenerator {
                 Tac::Op(tac::Op::GetAddr { src, .. }) => Some(*src),
                 _ => None,
             })
-            .filter_map(|src| match &self.tac_arena[src] {
-                Tac::Operand(tac::Operand::Pseudo(_, name)) => {
-                    Some(name.clone())
-                }
-                _ => None,
-            })
+            .filter_map(|src| pseudo_name(&self.tac_arena, src))
+            .map(str::to_string)
             .collect()
     }
 
@@ -2172,29 +2172,31 @@ impl MirGenerator {
         params: &[TacId],
         body: &[TacId],
     ) {
-        self.var_map.clear();
-        self.label_map.clear();
-        self.aliased = self.aliased_variables(body);
-        self.nr_uses = self.count_uses(body);
-        self.foldable =
-            find_foldable(&self.tac_arena, body, &self.nr_uses, &self.aliased);
-        self.pointees.clear();
-        self.stack_top = 0;
-        self.frame_alignment = alignment.max(self.abi.stack_alignment());
+        let aliased = self.aliased_variables(body);
+        let nr_uses = self.count_uses(body);
+        let foldable = find_foldable(&self.tac_arena, body, &nr_uses, &aliased);
+        self.function = FunctionState {
+            aliased,
+            nr_uses,
+            foldable,
+            frame_alignment: alignment.max(self.abi.stack_alignment()),
+            ..FunctionState::default()
+        };
         let saved_mir_len = self.mir_ids.len();
 
         let returns_in_memory =
             is_struct_type(return_ty) && classify(return_ty).is_empty();
 
         if returns_in_memory {
-            let v0 = self.variable(&long_type(false), ".return_ptr");
+            let v0 = self.pseudo(8, false);
+            self.function.return_ptr = Some(v0);
             let rdi = self.reg(Register::Rdi, 8);
             self.mov(rdi, v0);
         }
 
         let locs = self.assign_args(params, returns_in_memory as usize);
 
-        self.var_args = self.uses_va_start(body).then(|| {
+        self.function.var_args = self.uses_va_start(body).then(|| {
             let nr_fp = locs.regs.iter().filter(|(r, ..)| r.is_xmm()).count();
             let nr_gp = locs.regs.len() - nr_fp + returns_in_memory as usize;
             self.save_arg_regs(nr_gp, nr_fp)
@@ -2206,25 +2208,17 @@ impl MirGenerator {
             self.store_eightbyte(&ty, reg, v0, idx);
         }
 
-        let stack_tys: Vec<TypeRef> = locs
-            .stack
-            .iter()
-            .map(|param| self.operand_type(*param))
-            .collect();
-        let (stack_offsets, stack_size) = stack_arg_layout(&stack_tys);
-
-        if !stack_tys.is_empty() {
+        let (stack, stack_size) = self.stack_layout(&locs.stack);
+        if !stack.is_empty() {
             let base = self.incoming_args();
-            for (idx, param) in locs.stack.into_iter().enumerate() {
-                let ty = &stack_tys[idx];
+            for (param, ty, off) in stack {
                 let v0 = self.operand(param);
-                let v1 =
-                    self.incoming_arg(base, stack_offsets[idx], size_of(ty));
-                self.copy(ty, v1, v0);
+                let v1 = self.incoming_arg(base, off, size_of(&ty));
+                self.copy(&ty, v1, v0);
             }
         }
 
-        if let Some(var_args) = &mut self.var_args {
+        if let Some(var_args) = &mut self.function.var_args {
             var_args.stack_offset = stack_size;
         }
 
@@ -2243,55 +2237,47 @@ impl MirGenerator {
         let func = self.alloc(Mir::Object(Object::Function {
             name: name.to_owned(),
             global,
-            stack: -self.stack_top as usize,
-            alignment: self.frame_alignment,
+            stack: -self.function.stack_top as usize,
+            alignment: self.function.frame_alignment,
             saved: Vec::new(),
             mir: body_mir,
         }));
         self.emit(func);
     }
 
-    fn static_init(&mut self, init: TacId) -> Option<MirId> {
-        if let Tac::Object(tac::Object::StaticInit(ty, expr)) =
+    fn static_init(&mut self, init: TacId) -> MirId {
+        let Tac::Object(tac::Object::StaticInit(ty, value)) =
             &self.tac_arena[init]
-        {
-            match &self.tac_arena[*expr] {
-                Tac::Operand(tac::Operand::Integer { ty, value }) => {
-                    Some(self.alloc(Mir::Object(Object::InitInteger {
-                        size: size_of(ty),
-                        value: *value,
-                    })))
-                }
-                Tac::Operand(tac::Operand::Float(value)) => {
-                    Some(self.alloc(Mir::Object(Object::InitFloat(*value))))
-                }
-                Tac::Operand(tac::Operand::Double(value)) => {
-                    Some(self.alloc(Mir::Object(Object::InitDouble(*value))))
-                }
-                Tac::Operand(tac::Operand::LongDouble(value)) => {
-                    let init = Object::InitLongDouble(*value);
-                    Some(self.alloc(Mir::Object(init)))
-                }
-                Tac::Operand(tac::Operand::Str(value)) => {
-                    Some(self.alloc(Mir::Object(Object::InitString {
-                        size: size_of(ty),
-                        value: value.clone(),
-                    })))
-                }
-                Tac::Operand(tac::Operand::SubObject { base, off }) => {
-                    let Tac::Operand(tac::Operand::Sym(_, name)) =
-                        &self.tac_arena[*base]
-                    else {
-                        unreachable!()
-                    };
-                    let init = Object::InitSym(name.clone(), *off as i64);
-                    Some(self.alloc(Mir::Object(init)))
-                }
-                _ => None,
+        else {
+            unreachable!()
+        };
+        let Tac::Operand(value) = &self.tac_arena[*value] else {
+            unreachable!()
+        };
+
+        let init = match value {
+            tac::Operand::Integer { ty, value } => Object::InitInteger {
+                size: size_of(ty),
+                value: *value,
+            },
+            tac::Operand::Float(value) => Object::InitFloat(*value),
+            tac::Operand::Double(value) => Object::InitDouble(*value),
+            tac::Operand::LongDouble(value) => Object::InitLongDouble(*value),
+            tac::Operand::Str(value) => Object::InitString {
+                size: size_of(ty),
+                value: value.clone(),
+            },
+            tac::Operand::SubObject { base, off } => {
+                let Tac::Operand(tac::Operand::Sym(_, name)) =
+                    &self.tac_arena[*base]
+                else {
+                    unreachable!()
+                };
+                Object::InitSym(name.clone(), *off as i64)
             }
-        } else {
-            None
-        }
+            _ => unreachable!(),
+        };
+        self.alloc(Mir::Object(init))
     }
 
     fn data(
@@ -2303,11 +2289,10 @@ impl MirGenerator {
         init: TacId,
         ty: &TypeRef,
     ) {
-        let init_list = match &mut self.tac_arena.arena[init.0] {
-            Tac::Object(tac::Object::StaticInitList(list)) => {
-                std::mem::take(list)
-            }
-            _ => return,
+        let Tac::Object(tac::Object::StaticInitList(inits)) =
+            self.tac_arena[init].clone()
+        else {
+            unreachable!()
         };
 
         let stack_align = self.abi.stack_alignment();
@@ -2317,24 +2302,16 @@ impl MirGenerator {
             alignment
         };
 
-        let mut inits: Vec<MirId> = Vec::new();
-        for item in &init_list {
-            if let Some(mir) = self.static_init(*item) {
-                inits.push(mir);
-            }
-        }
-
-        if !inits.is_empty() {
-            let sv = self.alloc(Mir::Object(Object::Data {
-                name: name.to_owned(),
-                global,
-                section,
-                inits,
-                alignment,
-                total_size: size_of(ty),
-            }));
-            self.emit(sv);
-        }
+        let inits = inits.iter().map(|init| self.static_init(*init)).collect();
+        let data = self.alloc(Mir::Object(Object::Data {
+            name: name.to_owned(),
+            global,
+            section,
+            inits,
+            alignment,
+            total_size: size_of(ty),
+        }));
+        self.emit(data);
     }
 
     fn lower_node(&mut self, node: TacId) {
@@ -2373,21 +2350,11 @@ impl AbstractMirGenerator for MirGenerator {
         Self {
             arena: vec![],
             mir_ids: vec![],
-            var_map: VarMap::new(),
-            label_map: LabelMap::new(),
             next_label: 0,
-            aliased: HashSet::new(),
-            nr_uses: HashMap::new(),
-            foldable: HashSet::new(),
-            pointees: HashMap::new(),
+            function: FunctionState::default(),
             pseudos: Vec::new(),
-            var_args: None,
             fp_consts: Vec::new(),
             jump_tables: Vec::new(),
-            stack_top: 0,
-            frame_alignment: 0,
-            alignments: Alignments::new(),
-            thread_locals: HashSet::new(),
             tac_arena: TacArena {
                 arena: vec![],
                 top_level: vec![],
@@ -2402,8 +2369,6 @@ impl AbstractMirGenerator for MirGenerator {
         let top_level = std::mem::take(&mut tac.top_level);
         self.next_label = tac.next_label();
         self.tac_arena = tac;
-        self.alignments = stage.alignments;
-        self.thread_locals = stage.thread_locals;
         for &tac_id in &top_level {
             self.lower_node(tac_id);
         }
@@ -2570,21 +2535,6 @@ fn classify_fields(ty: &TypeRef, off: usize, classes: &mut [Class]) -> bool {
     }
 }
 
-// Where each argument goes on the stack, and the size of all of them.
-fn stack_arg_layout(tys: &[TypeRef]) -> (Vec<usize>, usize) {
-    let mut end: usize = 0;
-    let offsets = tys
-        .iter()
-        .map(|ty| {
-            let off = end.next_multiple_of(alignment_of(ty).max(8));
-            end = off + stack_arg_size(ty);
-            off
-        })
-        .collect();
-
-    (offsets, end)
-}
-
 fn stack_arg_size(ty: &TypeRef) -> usize {
     size_of(ty).next_multiple_of(8)
 }
@@ -2605,10 +2555,13 @@ pub fn operand_size(arena: &[Mir], operand: MirId) -> usize {
 pub fn is_memory(mir: &Mir) -> bool {
     matches!(
         mir,
-        Mir::Operand(Operand::Mem(_, _), _)
-            | Mir::Operand(Operand::Sym(..), _)
-            | Mir::Operand(Operand::Idx { .. }, _)
-            | Mir::Operand(Operand::ThreadPointer, _)
-            | Mir::Operand(Operand::ThreadOffset(_), _)
+        Mir::Operand(
+            Operand::Mem(..)
+                | Operand::Sym(..)
+                | Operand::Idx { .. }
+                | Operand::ThreadPointer
+                | Operand::ThreadOffset(_),
+            _
+        )
     )
 }

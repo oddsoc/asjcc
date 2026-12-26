@@ -23,8 +23,7 @@
 
 use super::{Parser, Tag};
 use crate::errors::{
-    Error, ErrorClass, MAX_ERRORS, ParsingError, SourceLoc, SymbolError, error,
-    error_at,
+    Error, ErrorClass, MAX_ERRORS, ParsingError, SourceLoc, SymbolError,
 };
 use crate::standard::Standard;
 use crate::symtab::ScopeId;
@@ -39,7 +38,7 @@ pub struct Start {
     braces: usize,
     parens: usize,
     fn_param: bool,
-    backtracking: bool,
+    without_symbols: bool,
 }
 
 // Each of these returns an error if there's no carrying on from it. Whatever is
@@ -53,7 +52,7 @@ impl Parser<'_, '_> {
             braces: self.state.braces,
             parens: self.state.parens,
             fn_param: self.state.fn_param,
-            backtracking: self.state.backtracking,
+            without_symbols: self.state.without_symbols,
         }
     }
 
@@ -150,11 +149,8 @@ impl Parser<'_, '_> {
             return Ok(());
         }
 
-        let class = ErrorClass::Parsing(ParsingError::NeedsC23(feature));
-        let error = match token {
-            Some(token) => error_at(token.loc, class),
-            None => error(class),
-        };
+        let error =
+            Self::error_at_token(token, ParsingError::NeedsC23(feature));
         let start = self.start();
         self.check_recoverable(&error, &start)?;
         self.report(error, &start);
@@ -179,7 +175,7 @@ impl Parser<'_, '_> {
     ) -> Result<(), Error> {
         let is_recoverable = !matches!(error.class, ErrorClass::Tokenising(_))
             && self.errors.len() <= MAX_ERRORS
-            && !start.backtracking
+            && !start.without_symbols
             && !(start.braces > 0 && self.is_nested_function(error))
             && !self.eof();
 
@@ -208,7 +204,7 @@ impl Parser<'_, '_> {
         self.state.scope = start.scope;
         self.state.cases.truncate(start.nr_cases);
         self.state.fn_param = start.fn_param;
-        self.state.backtracking = start.backtracking;
+        self.state.without_symbols = start.without_symbols;
 
         // The same missing name is likely to be used again.
         if let ErrorClass::Parsing(ParsingError::UndeclaredIdentifier(name)) =
@@ -352,7 +348,7 @@ impl Parser<'_, '_> {
     }
 
     fn could_be_declaration(&self) -> bool {
-        let is_name = |token: &Option<super::Token>| {
+        let is_name = |token: &Option<Token>| {
             token
                 .as_ref()
                 .is_some_and(|token| matches!(token.tag, Tag::Identifier))
@@ -361,7 +357,7 @@ impl Parser<'_, '_> {
             || self.next_is(Tag::StaticAssert)
             || (is_name(&self.state.tokens[1])
                 && is_name(&self.state.tokens[2]))
-            || matches!(self.next_tag(), Some(Tag::Extension))
+            || self.next_is(Tag::Extension)
     }
 
     fn next_tag(&self) -> Option<&Tag> {

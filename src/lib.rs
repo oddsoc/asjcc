@@ -31,6 +31,7 @@ mod bitset;
 pub mod driver;
 pub mod errors;
 mod expr;
+mod flow;
 pub mod long_double;
 pub mod mir;
 pub mod parsing;

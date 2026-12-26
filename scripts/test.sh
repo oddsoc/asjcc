@@ -27,6 +27,13 @@ build_debug() {
     fi
 }
 
+# Compiles a program and runs it. What it returns is the number of the failed check.
+check() {
+    local name=$1
+    shift
+    $cc -o target/$name "$@" && target/$name || echo "FAILED: $* ($?)"
+}
+
 run_tests() {
     local cc=$1
     if [ "$STAGE" == "" ]; then
@@ -44,61 +51,53 @@ run_tests() {
     # do so make sure that the compiler can validate these sloppy array declarations.
     $cc --validate tests/array_decls.c
 
-    # Each of these returns the number of the failed check.
-    for name in int_literals unary_plus comma for_decls const_exprs enums declarators typedefs qualifiers function_pointers address_consts redeclarations shorts floats variadic_calls variadic_defs bit_fields anonymous_members flexible_arrays array_params attributes headers bools offsets atomics string_labels struct_cycles long_doubles fp_literals designators switches conditions addressing predefined_macros own_headers packing own_bool block_functions compound_literals static_asserts generic_selections long_longs alignments values old_style_functions hex_floats incomplete_types; do
-        $cc -o target/$name tests/$name.c && target/$name \
-            || echo "FAILED: tests/$name.c ($?)"
+    for name in \
+        int_literals unary_plus comma for_decls const_exprs enums declarators \
+        typedefs qualifiers function_pointers address_consts redeclarations \
+        shorts floats variadic_calls variadic_defs bit_fields \
+        anonymous_members flexible_arrays array_params attributes headers \
+        bools offsets atomics string_labels struct_cycles long_doubles \
+        fp_literals designators switches conditions addressing \
+        predefined_macros own_headers packing own_bool block_functions \
+        compound_literals static_asserts generic_selections long_longs \
+        alignments values old_style_functions hex_floats incomplete_types; do
+        check $name tests/$name.c
     done
 
     # Each optimisation has to work without the others.
-    for option in --optimize --fold-constants --eliminate-unreachable-code --propagate-copies --eliminate-dead-stores; do
-        $cc $option -o target/values tests/values.c && target/values \
-            || echo "FAILED: tests/values.c with $option ($?)"
+    for option in --optimize --fold-constants --eliminate-unreachable-code \
+        --propagate-copies --eliminate-dead-stores; do
+        check values $option tests/values.c
     done
 
     # These need C23.
     for name in bool_names empty_initialisers unnamed_params labels; do
-        $cc -std=c23 -o target/$name tests/$name.c && target/$name \
-            || echo "FAILED: tests/$name.c ($?)"
+        check $name -std=c23 tests/$name.c
     done
 
-    $cc -DONE -D VALUE=42 -DGONE -UGONE -Itests/include -o target/options \
-        tests/options.c && target/options \
-        || echo "FAILED: tests/options.c ($?)"
-
-    $cc -D OPTION=42 -DREMOVED -U REMOVED -o target/macros tests/macros.c \
-        && target/macros \
-        || echo "FAILED: tests/macros.c ($?)"
-
-    $cc -Itests/include -Itests/include/other -o target/includes \
-        tests/includes.c && target/includes \
-        || echo "FAILED: tests/includes.c ($?)"
-
-    $cc -o target/type_generic_maths tests/type_generic_maths.c -lm \
-        && target/type_generic_maths \
-        || echo "FAILED: tests/type_generic_maths.c ($?)"
+    check options -DONE -D VALUE=42 -DGONE -UGONE -Itests/include \
+        tests/options.c
+    check macros -D OPTION=42 -DREMOVED -U REMOVED tests/macros.c
+    check includes -Itests/include -Itests/include/other tests/includes.c
+    check type_generic_maths tests/type_generic_maths.c -lm
+    check inline tests/inline.c tests/inline_other.c
+    check thread_locals tests/thread_locals.c tests/thread_locals_other.c
 
     # What -E writes should compile to the same thing.
     for name in includes packing; do
         $cc -E -Itests/include -Itests/include/other -o target/$name.c \
             tests/$name.c \
-            && $cc -o target/$name target/$name.c && target/$name \
-            || echo "FAILED: tests/$name.c with -E ($?)"
+            && check $name target/$name.c \
+            || echo "FAILED: tests/$name.c with -E"
     done
-
-    $cc -o target/inline tests/inline.c tests/inline_other.c && target/inline \
-        || echo "FAILED: tests/inline.c ($?)"
-
-    $cc -o target/thread_locals tests/thread_locals.c \
-        tests/thread_locals_other.c && target/thread_locals \
-        || echo "FAILED: tests/thread_locals.c ($?)"
 
     # Only the first errors are shown.
     [ "$($cc --parse tests/many_errors.c 2>&1 | grep -c ' error: ')" == 20 ] \
         || echo "FAILED: tests/many_errors.c"
 
     # Each of these has mistakes in it, and the errors for them in a text file.
-    for name in error_places error_recovery needs_c23 static_assert_errors alignment_errors thread_local_errors old_style_errors; do
+    for name in error_places error_recovery needs_c23 static_assert_errors \
+        alignment_errors thread_local_errors old_style_errors; do
         $cc --validate tests/$name.c 2>&1 | sed 's/\x1b\[[0-9]*m//g' \
             | diff tests/$name.txt - \
             || echo "FAILED: tests/$name.c"

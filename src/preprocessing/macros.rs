@@ -28,7 +28,7 @@ use std::slice::Iter;
 
 use super::scanner::{Kind, Token, kind_of};
 use super::source::{Context, ContextId, SCRATCH};
-use super::{Failure, Layer, LayerKind, Preprocessor, Result};
+use super::{Failure, Layer, LayerKind, PADDING, Preprocessor, Result, pad};
 use crate::errors::PreprocessingError::*;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -437,11 +437,8 @@ impl Preprocessor {
         }
 
         definition.disabled.set(true);
-        self.layers.push(Layer {
-            tokens,
-            pos: 0,
-            kind: LayerKind::Macro(definition.clone()),
-        });
+        self.layers
+            .push(Layer::new(tokens, LayerKind::Macro(definition.clone())));
         Ok(true)
     }
 
@@ -734,11 +731,7 @@ impl Preprocessor {
             return Ok(expanded);
         }
 
-        self.layers.push(Layer {
-            tokens,
-            pos: 0,
-            kind: LayerKind::Alone,
-        });
+        self.layers.push(Layer::new(tokens, LayerKind::Alone));
 
         loop {
             let token = self.next_token()?;
@@ -798,7 +791,7 @@ impl Preprocessor {
         context: ContextId,
     ) -> Result<Token> {
         let (left_text, right_text) = (self.text(left), self.text(right));
-        let mut text = format!("{left_text}{right_text}\0\0\0\0");
+        let mut text = pad(format!("{left_text}{right_text}"));
 
         let Some(kind) = kind_of(&text) else {
             let class = InvalidPaste(left_text.into(), right_text.into());
@@ -809,7 +802,7 @@ impl Preprocessor {
             });
         };
 
-        text.truncate(text.len() - 4);
+        text.truncate(text.len() - PADDING.len());
         Ok(self.new_token(kind, &text, left.spaced, context))
     }
 }
@@ -827,6 +820,12 @@ pub fn quote(text: &str) -> String {
     push_escaped(&mut quoted, text);
     quoted.push('"');
     quoted
+}
+
+// Finds what's in a string, which might have a prefix.
+pub fn unquote(text: &str) -> String {
+    let content = &text[text.find('"').unwrap() + 1..text.len() - 1];
+    content.replace("\\\"", "\"").replace("\\\\", "\\")
 }
 
 fn push_escaped(output: &mut String, text: &str) {

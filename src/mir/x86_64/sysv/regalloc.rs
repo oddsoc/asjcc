@@ -26,6 +26,7 @@ use std::collections::{BTreeSet, HashMap};
 use super::mir::*;
 use crate::bitset::BitSet;
 use crate::errors::Error;
+use crate::flow::{self, Block, Flow};
 use crate::walk::Pass;
 use crate::walk::mir::MirVisitor;
 
@@ -91,11 +92,6 @@ struct OpInfo {
     reads: Vec<NodeId>,
     writes: Vec<NodeId>,
     copy: Option<(NodeId, NodeId)>,
-}
-
-struct Block {
-    ops: std::ops::Range<usize>,
-    succs: Vec<usize>,
 }
 
 struct Function<'a> {
@@ -264,7 +260,7 @@ impl<'a> Function<'a> {
                     .collect();
             }
             Op::JmpIndirect(target, _) => self.read(*target, &mut info),
-            Op::Ret(results, _) => info.reads = regs(results),
+            Op::Ret(results) => info.reads = regs(results),
             Op::PushBytes(_)
             | Op::PopBytes(_)
             | Op::Jmp(_)
@@ -276,59 +272,23 @@ impl<'a> Function<'a> {
     }
 
     fn find_blocks(&mut self, body: &[MirId]) {
-        let mir = &self.stage.mir;
-        let mut labels: HashMap<MirId, usize> = HashMap::new();
-        let mut start = 0;
-
-        for (pos, id) in body.iter().enumerate() {
-            let is_label = matches!(&mir[*id], Mir::Meta(Meta::Label(_)));
-            let is_end = matches!(
-                &mir[*id],
-                Mir::Op(
-                    Op::Jmp(_)
-                        | Op::JmpIndirect(..)
-                        | Op::Jcc { .. }
-                        | Op::Ret(..)
-                )
-            );
-            let end = if is_end { pos + 1 } else { pos };
-
-            if (is_label || is_end) && start < end {
-                self.blocks.push(Block {
-                    ops: start..end,
-                    succs: Vec::new(),
-                });
-                start = end;
-            }
-            if is_label {
-                labels.insert(*id, self.blocks.len());
-            }
-        }
-        if start < body.len() {
-            self.blocks.push(Block {
-                ops: start..body.len(),
-                succs: Vec::new(),
-            });
-        }
-
-        let nr_blocks = self.blocks.len();
-        for (idx, block) in self.blocks.iter_mut().enumerate() {
-            let (targets, falls_through) = match &mir[body[block.ops.end - 1]] {
-                Mir::Op(Op::Jmp(label)) => (std::slice::from_ref(label), false),
-                Mir::Op(Op::JmpIndirect(_, targets)) => (&targets[..], false),
-                Mir::Op(Op::Jcc { label, .. }) => {
-                    (std::slice::from_ref(label), true)
+        let flow: Vec<Flow<MirId>> = body
+            .iter()
+            .map(|id| match &self.stage.mir[*id] {
+                Mir::Meta(Meta::Label(_)) => Flow::Label(*id),
+                Mir::Op(Op::Jmp(label)) => Flow::Jump(vec![*label], false),
+                Mir::Op(Op::JmpIndirect(_, labels)) => {
+                    Flow::Jump(labels.clone(), false)
                 }
-                Mir::Op(Op::Ret(..)) => (&[][..], false),
-                _ => (&[][..], true),
-            };
-            block
-                .succs
-                .extend(targets.iter().map(|label| labels[label]));
-            if falls_through && idx + 1 < nr_blocks {
-                block.succs.push(idx + 1);
-            }
-        }
+                Mir::Op(Op::Jcc { label, .. }) => {
+                    Flow::Jump(vec![*label], true)
+                }
+                Mir::Op(Op::Ret(..)) => Flow::Jump(Vec::new(), false),
+                _ => Flow::Next,
+            })
+            .collect();
+
+        self.blocks = flow::find_blocks(&flow);
     }
 
     fn find(&self, mut node: NodeId) -> NodeId {
@@ -349,32 +309,14 @@ impl<'a> Function<'a> {
 
     // Finds what's live at the end of each block.
     fn find_live(&self) -> Vec<BitSet> {
-        let mut starts =
-            vec![BitSet::empty(self.merged.len()); self.blocks.len()];
-        let mut ends = starts.clone();
-        let mut changed = true;
-
-        while changed {
-            changed = false;
-
-            for (idx, block) in self.blocks.iter().enumerate().rev() {
-                for succ in &block.succs {
-                    ends[idx].union(&starts[*succ]);
-                }
-
-                let mut live = ends[idx].clone();
-                for op in self.ops[block.ops.clone()].iter().rev() {
-                    self.update_live(op, &mut live);
-                }
-
-                if live != starts[idx] {
-                    starts[idx] = live;
-                    changed = true;
-                }
+        let none = vec![BitSet::empty(self.merged.len()); self.blocks.len()];
+        let live = flow::find_live(&self.blocks, none, |idx, live| {
+            for op in self.ops[self.blocks[idx].ops.clone()].iter().rev() {
+                self.update_live(op, live);
             }
-        }
+        });
 
-        ends
+        live.ends
     }
 
     fn interference(&self) -> Graph {

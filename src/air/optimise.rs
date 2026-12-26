@@ -79,10 +79,12 @@ impl Vars {
         let mut add = |operands: &[TacId]| {
             for operand in operands {
                 let (ty, name, is_static) = match &tac[*operand] {
-                    Tac::Operand(Operand::Pseudo(ty, name)) => {
+                    Tac::Operand(Operand::Pseudo { ty, name, .. }) => {
                         (ty, name, false)
                     }
-                    Tac::Operand(Operand::Sym(ty, name)) => (ty, name, true),
+                    Tac::Operand(
+                        Operand::Sym(ty, name) | Operand::ThreadLocal(ty, name),
+                    ) => (ty, name, true),
                     _ => continue,
                 };
 
@@ -103,7 +105,7 @@ impl Vars {
                 continue;
             };
 
-            let mut operands = sources(op);
+            let mut operands = op.sources();
             operands.extend(op.target());
             if let Op::GetAddr { src, .. } = op {
                 operands.push(*src);
@@ -134,24 +136,6 @@ impl Vars {
     }
 }
 
-pub(super) fn sources(op: &Op) -> Vec<TacId> {
-    op.clone().sources_mut().into_iter().map(|id| *id).collect()
-}
-
-pub(super) fn operand_type(tac: &TacArena, id: TacId) -> TypeRef {
-    match &tac[id] {
-        Tac::Operand(
-            Operand::Integer { ty, .. }
-            | Operand::Pseudo(ty, _)
-            | Operand::Sym(ty, _),
-        ) => ty.clone(),
-        Tac::Operand(Operand::Float(_)) => float_type(),
-        Tac::Operand(Operand::Double(_)) => double_type(),
-        Tac::Operand(Operand::LongDouble(_)) => long_double_type(),
-        _ => unreachable!(),
-    }
-}
-
 // Whether an instruction reads or writes a volatile object, so has to be kept
 // as it is.
 fn is_volatile_access(tac: &TacArena, op: &Op) -> bool {
@@ -169,10 +153,13 @@ fn is_volatile_access(tac: &TacArena, op: &Op) -> bool {
         _ => {}
     }
 
-    sources(op).into_iter().chain(op.target()).any(|id| {
+    op.sources().into_iter().chain(op.target()).any(|id| {
         matches!(&tac[id],
-            Tac::Operand(Operand::Pseudo(ty, _) | Operand::Sym(ty, _))
-                if is_volatile(ty))
+            Tac::Operand(
+                Operand::Pseudo { ty, .. }
+                | Operand::Sym(ty, _)
+                | Operand::ThreadLocal(ty, _),
+            ) if is_volatile(ty))
     })
 }
 
@@ -221,12 +208,13 @@ fn optimise_function(
         if options.eliminate_dead_stores {
             changed |= dead_stores::run(tac, body, &vars, &values);
         }
-        debug_assert!(ssa::is_valid(tac, params, body));
 
         if !changed {
             break;
         }
     }
+
+    debug_assert!(ssa::is_valid(tac, params, body));
 }
 
 // The code has to be in SSA form, and is kept in it.
