@@ -29,7 +29,7 @@ use crate::ast::*;
 use crate::errors::{
     Error,
     ErrorClass::{Parsing, Semantic, TypeChecking},
-    ParsingError, SemanticError, TypeCheckingError, error, error_at,
+    ParsingError, SemanticError, SourceLoc, TypeCheckingError, error, error_at,
 };
 use crate::expr::*;
 use crate::long_double::LongDouble;
@@ -1607,8 +1607,12 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         let scope = self.state.scope;
 
         let ty = if peek!(self, Tag::LeftBrace) {
-            let has_negative = self.enumerator_list()?;
-            let ty = int_type(has_negative);
+            let enumerators = self.enumerator_list()?;
+            let ty = enum_type(EnumType {
+                tag: tag.map(|tag| tag.to_string(self.buf)),
+                enumerators,
+            });
+            self.symtab.enums.push((scope, ty.clone()));
 
             if let Some(tag) = &tag {
                 let name = tag.as_str(self.buf);
@@ -1647,10 +1651,10 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         Ok(node)
     }
 
-    // Returns whether any of the enumerators are negative.
+    // Returns the name and value of each enumerator.
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-    fn enumerator_list(&mut self) -> Result<bool, Error> {
-        let mut has_negative = false;
+    fn enumerator_list(&mut self) -> Result<Vec<(String, i32)>, Error> {
+        let mut enumerators = Vec::new();
         let mut value: i64 = 0;
 
         expect!(self, Tag::LeftBrace);
@@ -1690,7 +1694,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 token,
             })?;
 
-            has_negative |= value < 0;
+            enumerators.push((name.to_string(), int_value));
             value += 1;
 
             if !peek!(self, Tag::RightBrace) {
@@ -1698,7 +1702,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             }
         }
 
-        Ok(has_negative)
+        Ok(enumerators)
     }
 
     // The value of an integer constant expression. Errors are reported at the
@@ -3006,12 +3010,27 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
     fn statement(&mut self) -> Result<AstId, Error> {
         let start = self.start();
+        let first = self.state.tokens[1];
         match self.any_statement() {
             Err(e) => {
                 self.recover(e, &start)?;
                 Ok(self.alloc(AstKind::EmptyStmt))
             }
-            stmt => stmt,
+            Ok(stmt) => {
+                self.set_stmt_loc(stmt, first);
+                Ok(stmt)
+            }
+        }
+    }
+
+    // Records where a statement is, once all of it has been read.
+    fn set_stmt_loc(&mut self, stmt: AstId, first: Option<Token>) {
+        if let (Some(first), Some(last)) = (first, self.state.tokens[0]) {
+            let loc = SourceLoc {
+                start: first.loc.start,
+                end: last.loc.end,
+            };
+            self.arena.set_stmt_loc(stmt, loc);
         }
     }
 
@@ -3303,9 +3322,12 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
     fn function_body(&mut self) -> Result<AstId, Error> {
+        let first = self.state.tokens[1];
         let body = self.block_items()?;
+        let block = self.alloc(AstKind::Block { body });
+        self.set_stmt_loc(block, first);
 
-        Ok(self.alloc(AstKind::Block { body }))
+        Ok(block)
     }
 
     fn block_items(&mut self) -> Result<Vec<AstId>, Error> {

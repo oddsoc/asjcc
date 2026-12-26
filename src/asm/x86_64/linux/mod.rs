@@ -22,3 +22,4 @@
  */
 
 pub mod asm;
+mod dwarf;

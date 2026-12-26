@@ -26,8 +26,10 @@ use std::fmt::Write as FmtWrite;
 use std::io::Write;
 use std::path::Path;
 
+use super::dwarf::{Dwarf, FunctionCode, fmt_cfi};
 use crate::air::tac::Section;
 use crate::asm::syntax::pad_inst;
+use crate::debug::Line;
 use crate::mir::x86_64::sysv::mir::{
     FpuOp, Meta, Mir, MirArena, MirId, MirStage, Object, Op, Operand,
     operand_size,
@@ -493,7 +495,7 @@ fn fmt_extend(
     )
 }
 
-fn escape_ascii(bytes: &[u8]) -> String {
+pub(super) fn escape_ascii(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len());
     for &b in bytes {
         match b {
@@ -577,6 +579,9 @@ fn emit_op(file: &mut std::fs::File, arena: &MirArena, instr: MirId) {
         Mir::Meta(Meta::Label(idx)) => {
             writeln!(file, ".L{}:", idx).unwrap();
         }
+        Mir::Meta(Meta::Cfi(cfi)) => {
+            writeln!(file, "\t{}", fmt_cfi(cfi)).unwrap();
+        }
         Mir::Op(_) | Mir::Operand(..) => {
             writeln!(file, "{}", AsmMir { arena, id: instr }).unwrap();
         }
@@ -591,6 +596,55 @@ fn emit_op(file: &mut std::fs::File, arena: &MirArena, instr: MirId) {
     }
 }
 
+// Emits the body of a function, saying which lines it came from.
+fn emit_lines(
+    file: &mut std::fs::File,
+    arena: &MirArena,
+    body: &[MirId],
+    code: &mut FunctionCode,
+) {
+    // This is left until there's an instruction, so that each address is only
+    // given one line.
+    let mut next: Option<Line> = None;
+
+    writeln!(file, "\t.cfi_startproc").unwrap();
+    file.write_all(code.start().as_bytes()).unwrap();
+    for instr in body {
+        match &arena[*instr] {
+            Mir::Meta(Meta::Line(line)) => {
+                let is_body_start = line.is_body_start
+                    || next.is_some_and(|line| line.is_body_start);
+                next = Some(Line {
+                    is_body_start,
+                    ..*line
+                });
+                continue;
+            }
+            // Stopping at the start of the function shouldn't also stop each
+            // time round a loop which it begins with.
+            Mir::Meta(Meta::Label(_)) => {
+                if let Some(line) = next.filter(|line| line.is_body_start) {
+                    file.write_all(code.line(&line).as_bytes()).unwrap();
+                    writeln!(file, "\tnop").unwrap();
+                    next = Some(Line {
+                        is_body_start: false,
+                        ..line
+                    });
+                }
+            }
+            Mir::Op(_) => {
+                if let Some(line) = next.take() {
+                    file.write_all(code.line(&line).as_bytes()).unwrap();
+                }
+            }
+            _ => {}
+        }
+        emit_op(file, arena, *instr);
+    }
+    file.write_all(code.end().as_bytes()).unwrap();
+    writeln!(file, "\t.cfi_endproc").unwrap();
+}
+
 pub fn emit(filepath: &str, stage: &MirStage) {
     let mut file = std::fs::File::create(filepath).unwrap();
     let path = Path::new(filepath);
@@ -598,6 +652,11 @@ pub fn emit(filepath: &str, stage: &MirStage) {
 
     writeln!(file, "\t.file \"{}.c\"", filename).unwrap();
     writeln!(file, "\t.text\n").unwrap();
+
+    let mut dwarf = stage.debug.as_ref().map(Dwarf::new);
+    if let Some(dwarf) = &dwarf {
+        file.write_all(dwarf.start().as_bytes()).unwrap();
+    }
 
     for instr in &stage.mir.top_level {
         match &stage.mir[*instr] {
@@ -611,8 +670,13 @@ pub fn emit(filepath: &str, stage: &MirStage) {
                 writeln!(file, "\t.type {}, @function", name).unwrap();
                 writeln!(file, "{}:", name).unwrap();
 
-                for instr in mir {
-                    emit_op(&mut file, &stage.mir, *instr);
+                let code = dwarf.as_mut().and_then(|d| d.function(name));
+                if let Some(code) = code {
+                    emit_lines(&mut file, &stage.mir, mir, code);
+                } else {
+                    for instr in mir {
+                        emit_op(&mut file, &stage.mir, *instr);
+                    }
                 }
 
                 writeln!(file).unwrap();
@@ -621,6 +685,10 @@ pub fn emit(filepath: &str, stage: &MirStage) {
                 emit_op(&mut file, &stage.mir, *instr);
             }
         }
+    }
+
+    if let Some(dwarf) = dwarf {
+        file.write_all(dwarf.finish().as_bytes()).unwrap();
     }
 
     writeln!(file, "\t.ident\t\"orc 0.1.0\"").unwrap();

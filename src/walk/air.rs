@@ -164,7 +164,7 @@ impl Tree for AirStage {
                 }
             },
             Tac::Meta(meta) => match meta {
-                Meta::Label(_) => None,
+                Meta::Label(_) | Meta::Line(_) => None,
             },
         }
     }
@@ -272,6 +272,7 @@ pub trait AirVisitor {
             }
             Tac::Object(Object::Data { .. }) => self.visit_data(stage, id),
             Tac::Meta(Meta::Label(_)) => self.visit_label(stage, id),
+            Tac::Meta(Meta::Line(_)) => Ok(()),
         }
     }
 

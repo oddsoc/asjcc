@@ -29,6 +29,7 @@ use super::fixup::Fixup;
 use super::regalloc::RegisterAllocator;
 use crate::air::ssa;
 use crate::air::tac::{self, AirStage, Section, Tac, TacArena, TacId};
+use crate::debug::{DebugInfo, Line, Storage};
 use crate::mir::MirGenerator as AbstractMirGenerator;
 use crate::mir::abi::Abi;
 
@@ -406,9 +407,29 @@ pub enum Object {
     InitLabel(MirId),
 }
 
+// How a debugger finds the caller of a function, and what its registers were.
+// The frame of a function is said to be just above its return address.
+#[derive(Debug, PartialEq, Clone)]
+pub enum Cfi {
+    // The frame is at an offset from a register.
+    Frame(Register, i32),
+    // What rsp was at the start is kept at an offset from a register.
+    FrameSaved(Register, i32),
+    // A register was saved at an offset from the frame, or from rbp.
+    Saved(Register, i32),
+    SavedByRbp(Register, i32),
+    Restored(Register),
+    // The end of a function can be in the middle of its code, so what's known is
+    // put back afterwards.
+    Remember,
+    Recall,
+}
+
 #[derive(Debug, PartialEq, Clone)]
 pub enum Meta {
     Label(usize),
+    Line(Line),
+    Cfi(Cfi),
 }
 
 #[derive(Debug, PartialEq, Clone)]
@@ -499,6 +520,7 @@ impl std::ops::Index<MirId> for MirArena {
 pub struct MirStage {
     pub mir: MirArena,
     pub pseudos: Vec<Pseudo>,
+    pub debug: Option<DebugInfo>,
 }
 
 // A value which has yet to be given a register or a place on the stack.
@@ -543,6 +565,7 @@ pub struct MirGenerator {
     jump_tables: Vec<MirId>,
     tac_arena: TacArena,
     abi: SysvAbi,
+    debug: Option<DebugInfo>,
 }
 
 impl MirGenerator {
@@ -2152,15 +2175,65 @@ impl MirGenerator {
         nr_uses
     }
 
-    fn aliased_variables(&self, body: &[TacId]) -> HashSet<String> {
-        body.iter()
-            .filter_map(|id| match &self.tac_arena[*id] {
+    fn aliased_variables(
+        &self,
+        params: &[TacId],
+        body: &[TacId],
+    ) -> HashSet<String> {
+        let tac = &self.tac_arena;
+        let mut aliased: HashSet<String> = body
+            .iter()
+            .filter_map(|id| match &tac[*id] {
                 Tac::Op(tac::Op::GetAddr { src, .. }) => Some(*src),
                 _ => None,
             })
-            .filter_map(|src| pseudo_name(&self.tac_arena, src))
+            .filter_map(|src| pseudo_name(tac, src))
             .map(str::to_string)
-            .collect()
+            .collect();
+
+        if tac.keep_variables {
+            let set = body.iter().filter_map(|id| match &tac[*id] {
+                Tac::Op(op) => Some(op),
+                _ => None,
+            });
+            aliased.extend(
+                set.flat_map(|op| op.sources().into_iter().chain(op.target()))
+                    .chain(params.iter().copied())
+                    .filter_map(|id| pseudo_name(tac, id))
+                    .filter(|name| tac.is_kept(name))
+                    .map(str::to_string),
+            );
+        }
+
+        aliased
+    }
+
+    // Gives a place to every variable a debugger could ask about, even if it's
+    // never used.
+    fn place_variables(&mut self, name: &str) {
+        let Some(mut debug) = self.debug.take() else {
+            return;
+        };
+
+        let function = debug.functions.iter_mut().find(|f| f.name == name);
+        for variable in function.into_iter().flat_map(|f| &mut f.variables) {
+            let Storage::Stack(offset) = &mut variable.storage else {
+                continue;
+            };
+            self.function.aliased.insert(variable.symbol.clone());
+            let place = self.variable(
+                &variable.ty,
+                &variable.symbol,
+                variable.alignment,
+            );
+            let Mir::Operand(Operand::Mem(_, off), _) = &self.arena[place.0]
+            else {
+                unreachable!()
+            };
+            *offset = Some(*off);
+        }
+
+        self.debug = Some(debug);
     }
 
     fn function(
@@ -2172,7 +2245,7 @@ impl MirGenerator {
         params: &[TacId],
         body: &[TacId],
     ) {
-        let aliased = self.aliased_variables(body);
+        let aliased = self.aliased_variables(params, body);
         let nr_uses = self.count_uses(body);
         let foldable = find_foldable(&self.tac_arena, body, &nr_uses, &aliased);
         self.function = FunctionState {
@@ -2182,6 +2255,7 @@ impl MirGenerator {
             frame_alignment: alignment.max(self.abi.stack_alignment()),
             ..FunctionState::default()
         };
+        self.place_variables(name);
         let saved_mir_len = self.mir_ids.len();
 
         let returns_in_memory =
@@ -2337,6 +2411,10 @@ impl MirGenerator {
                 let label = self.label(idx);
                 self.emit(label);
             }
+            Tac::Meta(tac::Meta::Line(line)) => {
+                let line = self.alloc(Mir::Meta(Meta::Line(line)));
+                self.emit(line);
+            }
             Tac::Op(op) => self.op(&op),
             _ => unreachable!(),
         }
@@ -2358,8 +2436,10 @@ impl AbstractMirGenerator for MirGenerator {
             tac_arena: TacArena {
                 arena: vec![],
                 top_level: vec![],
+                keep_variables: false,
             },
             abi: SysvAbi,
+            debug: None,
         }
     }
 
@@ -2369,6 +2449,7 @@ impl AbstractMirGenerator for MirGenerator {
         let top_level = std::mem::take(&mut tac.top_level);
         self.next_label = tac.next_label();
         self.tac_arena = tac;
+        self.debug = stage.debug;
         for &tac_id in &top_level {
             self.lower_node(tac_id);
         }
@@ -2381,6 +2462,7 @@ impl AbstractMirGenerator for MirGenerator {
                 top_level: std::mem::take(&mut self.mir_ids),
             },
             pseudos: std::mem::take(&mut self.pseudos),
+            debug: self.debug.take(),
         };
         RegisterAllocator::run(&mut stage);
         Fixup::run(&mut stage);

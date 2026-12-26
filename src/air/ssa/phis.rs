@@ -424,7 +424,9 @@ mod tests {
                     tac: TacArena {
                         arena: Vec::new(),
                         top_level: Vec::new(),
+                        keep_variables: false,
                     },
+                    debug: None,
                 },
                 params: Vec::new(),
                 body: Vec::new(),

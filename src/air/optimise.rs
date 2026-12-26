@@ -62,6 +62,8 @@ pub(super) struct Vars {
     // function or through a pointer.
     pub aliased: Vec<bool>,
     is_static: Vec<bool>,
+    // Whether a debugger could look at a variable at any time.
+    is_kept: Vec<bool>,
 }
 
 impl Vars {
@@ -73,6 +75,7 @@ impl Vars {
             names: Vec::new(),
             aliased: Vec::new(),
             is_static: Vec::new(),
+            is_kept: Vec::new(),
         };
         let mut names: HashMap<(&str, bool), VarId> = HashMap::new();
 
@@ -93,6 +96,7 @@ impl Vars {
                         vars.types.push(ty.clone());
                         vars.names.push(name.clone());
                         vars.is_static.push(is_static);
+                        vars.is_kept.push(!is_static && tac.is_kept(name));
                         vars.types.len() - 1
                     });
                 vars.ids.insert(*operand, var);
@@ -118,7 +122,12 @@ impl Vars {
     }
 
     fn find_aliased(&mut self, tac: &TacArena, body: &[TacId]) {
-        self.aliased = self.is_static.clone();
+        self.aliased = self
+            .is_static
+            .iter()
+            .zip(&self.is_kept)
+            .map(|(is_static, is_kept)| *is_static || *is_kept)
+            .collect();
 
         for id in body {
             if let Tac::Op(Op::GetAddr { src, .. }) = &tac[*id] {

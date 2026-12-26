@@ -22,9 +22,10 @@
  */
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::fmt;
 
-use crate::errors::{Error, ErrorClass, error, error_at};
+use crate::errors::{Error, ErrorClass, SourceLoc, error, error_at};
 use crate::long_double::LongDouble;
 use crate::symtab::*;
 use crate::tokenising::{Encoding, Token};
@@ -414,6 +415,8 @@ pub enum AstKind {
 pub struct AstArena<'src> {
     pub arena: Vec<Ast>,
     pub source: &'src str,
+    // Where each statement starts and ends.
+    stmt_locs: HashMap<usize, SourceLoc>,
 }
 
 #[derive(Debug, Clone)]
@@ -428,11 +431,20 @@ impl<'src> AstArena<'src> {
         AstArena {
             arena: Vec::new(),
             source,
+            stmt_locs: HashMap::new(),
         }
     }
 
     pub fn token_str(&self, token: &Token) -> &str {
         &self.source[token.loc.start..token.loc.end]
+    }
+
+    pub fn set_stmt_loc(&mut self, id: AstId, loc: SourceLoc) {
+        self.stmt_locs.insert(id.0, loc);
+    }
+
+    pub fn stmt_loc(&self, id: AstId) -> Option<SourceLoc> {
+        self.stmt_locs.get(&id.0).copied()
     }
 
     pub fn alloc(

@@ -67,10 +67,9 @@ impl Liveness<'_> {
 
     fn is_dead(&self, tac: &TacArena, op: &Op, live: &BitSet) -> bool {
         can_remove(tac, op)
-            && op
-                .target()
-                .and_then(|id| self.get(id))
-                .is_some_and(|dst| !live.contains(dst))
+            && op.target().and_then(|id| self.get(id)).is_some_and(|dst| {
+                !live.contains(dst) && !self.vars.is_kept[dst]
+            })
     }
 }
 

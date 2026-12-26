@@ -26,11 +26,13 @@ use std::collections::{HashMap, HashSet};
 use crate::abi::abi;
 use crate::air::AirGenerator;
 use crate::ast::*;
+use crate::debug::{self, DebugBuilder, DebugInfo, Line, Storage};
 use crate::expr::{
     AddressBase, const_address, const_int_value, convert_const,
     is_static_literal,
 };
 use crate::long_double::LongDouble;
+use crate::preprocessing::Preprocessor;
 use crate::symtab::*;
 use crate::tokenising::{Encoding, Token};
 use crate::types::*;
@@ -490,6 +492,8 @@ pub enum Object {
 #[derive(Debug, Clone)]
 pub enum Meta {
     Label(usize),
+    // This always comes after any labels on the same code.
+    Line(Line),
 }
 
 #[derive(Debug, Clone)]
@@ -510,6 +514,8 @@ impl Tac {
 pub struct TacArena {
     pub arena: Vec<Tac>,
     pub top_level: Vec<TacId>,
+    // Whether variables have to stay in memory, for a debugger to find.
+    pub keep_variables: bool,
 }
 
 impl std::ops::Index<TacId> for TacArena {
@@ -540,6 +546,12 @@ impl TacArena {
             Tac::Operand(Operand::LongDouble(_)) => long_double_type(),
             _ => unreachable!(),
         }
+    }
+
+    // Whether a local variable has to stay in memory. The names of those which
+    // aren't in the program start with a dot.
+    pub fn is_kept(&self, name: &str) -> bool {
+        self.keep_variables && !name.starts_with('.')
     }
 
     // The first number which isn't used by a label.
@@ -582,9 +594,10 @@ impl TacArena {
 #[derive(Debug)]
 pub struct AirStage {
     pub tac: TacArena,
+    pub debug: Option<DebugInfo>,
 }
 
-pub struct TacGenerator {
+pub struct TacGenerator<'a> {
     label_idx: usize,
     tmp_idx: usize,
     label_map: HashMap<String, usize>,
@@ -594,9 +607,10 @@ pub struct TacGenerator {
     pub arena: Vec<Tac>,
     tac_code: Vec<TacId>,
     symtab: Option<SymTab>,
+    debug: Option<DebugBuilder<'a>>,
 }
 
-impl AirGenerator for TacGenerator {
+impl AirGenerator for TacGenerator<'_> {
     type Air = AirStage;
 
     fn new() -> Self {
@@ -609,6 +623,7 @@ impl AirGenerator for TacGenerator {
             arena: Vec::new(),
             tac_code: Vec::new(),
             symtab: None,
+            debug: None,
         }
     }
 
@@ -625,16 +640,182 @@ impl AirGenerator for TacGenerator {
             let tac_vec = self.symbols(&stage.arena, top_scope);
             self.tac_code.extend(tac_vec);
         }
+        let debug = self.debug.take().map(|builder| {
+            let symtab = self.scopes();
+            let mut info = builder.info;
+            info.scope_parents = symtab.scopes.parents();
+            info.enums = symtab
+                .enums
+                .iter()
+                .filter(|(scope, _)| !symtab.has_parent(*scope))
+                .map(|(_, ty)| ty.clone())
+                .collect();
+            info
+        });
         AirStage {
             tac: TacArena {
                 arena: std::mem::take(&mut self.arena),
                 top_level: std::mem::take(&mut self.tac_code),
+                keep_variables: debug.is_some(),
             },
+            debug,
         }
     }
 }
 
-impl TacGenerator {
+impl<'src> TacGenerator<'src> {
+    // Also collects what a debugger needs. The preprocessor knows where the
+    // code came from.
+    pub fn with_debug_info(mut self, preprocessor: &'src Preprocessor) -> Self {
+        self.debug = Some(DebugBuilder::new(preprocessor));
+        self
+    }
+
+    // Records that what follows is from this offset into the source.
+    fn emit_line(&mut self, offset: usize, scope: ScopeId) {
+        if let Some(place) = self.debug.as_mut().and_then(|d| d.place(offset)) {
+            let line = self.alloc(Tac::Meta(Meta::Line(Line {
+                place,
+                scope,
+                is_body_start: false,
+            })));
+            self.emit(line);
+        }
+    }
+
+    fn emit_stmt_line(&mut self, arena: &AstArena, stmt: AstId) {
+        if let Some(offset) = start_of_stmt(arena, stmt) {
+            self.emit_line(offset, arena[stmt].scope);
+        }
+    }
+
+    // The condition of a loop is run again after the body, so has a line of its
+    // own. Without a name to go by, it's taken to be where the loop is.
+    fn emit_cond_line(
+        &mut self,
+        arena: &AstArena,
+        cond: AstId,
+        offset: Option<usize>,
+        scope: ScopeId,
+    ) {
+        let offset = arena.key_token(cond).map(|t| t.loc.start).or(offset);
+        if let Some(offset) = offset {
+            self.emit_line(offset, scope);
+        }
+    }
+
+    // The debugger stops here for a breakpoint on the function.
+    fn emit_body_start(
+        &mut self,
+        arena: &AstArena,
+        body: AstId,
+        scope: ScopeId,
+    ) {
+        let AstKind::Block { body: stmts } = &arena[body].kind else {
+            unreachable!()
+        };
+        let offset = stmts
+            .iter()
+            .find_map(|stmt| self.first_code(arena, *stmt))
+            .or_else(|| Some(arena.stmt_loc(body)?.end - 1));
+        let start = self.tac_code.len();
+        if let Some(offset) = offset {
+            self.emit_line(offset, scope);
+        }
+        for id in &self.tac_code[start..] {
+            if let Tac::Meta(Meta::Line(line)) = &mut self.arena[id.0] {
+                line.is_body_start = true;
+            }
+        }
+    }
+
+    fn debug_variable(
+        &mut self,
+        arena: &AstArena,
+        sym: SymId,
+        name: &Token,
+        ty: &TypeRef,
+        is_param: bool,
+    ) -> Option<debug::Variable> {
+        let place = self.debug.as_mut()?.place(name.loc.start);
+        let symtab = self.scopes();
+
+        Some(debug::Variable {
+            name: arena.token_str(name).to_string(),
+            symbol: symtab[sym].name.clone(),
+            ty: ty.clone(),
+            alignment: alignment_of(ty).max(symtab.alignment(sym)),
+            scope: symtab[sym].at_scope,
+            place,
+            storage: if !has_static_storage_duration(symtab, sym) {
+                Storage::Stack(None)
+            } else if symtab[sym].is_thread_local {
+                Storage::ThreadLocal
+            } else {
+                Storage::Static
+            },
+            is_param,
+            is_global: has_linkage(symtab, sym)
+                && symtab[sym].storage_class != Some(StorageClass::Static),
+        })
+    }
+
+    // Adds a variable to the function which is being generated.
+    fn debug_local(
+        &mut self,
+        arena: &AstArena,
+        sym: SymId,
+        name: &Token,
+        ty: &TypeRef,
+        is_param: bool,
+    ) {
+        if let Some(variable) =
+            self.debug_variable(arena, sym, name, ty, is_param)
+            && let Some(debug) = &mut self.debug
+            && let Some(function) = debug.info.functions.last_mut()
+        {
+            function.variables.push(variable);
+        }
+    }
+
+    fn debug_function(
+        &mut self,
+        arena: &AstArena,
+        name: &Token,
+        ty: &TypeRef,
+        scope: ScopeId,
+        is_global: bool,
+    ) {
+        if let Some(debug) = &mut self.debug {
+            let place = debug.place(name.loc.start);
+            debug.info.functions.push(debug::Function {
+                name: arena.token_str(name).to_string(),
+                ty: ty.clone(),
+                scope,
+                place,
+                is_global,
+                variables: Vec::new(),
+            });
+        }
+    }
+
+    fn debug_typedef(&mut self, arena: &AstArena, node: &Ast) {
+        let AstKind::Typedef { name, previous, .. } = &node.kind else {
+            unreachable!()
+        };
+        if self.scopes().has_parent(node.scope) || previous.is_some() {
+            return;
+        }
+        if let Some(debug) = &mut self.debug {
+            let place = debug.place(name.loc.start);
+            debug.info.typedefs.push(debug::Typedef {
+                name: arena.token_str(name).to_string(),
+                ty: node.ty.clone(),
+                place,
+            });
+        }
+    }
+
     fn alloc(&mut self, tac: Tac) -> TacId {
         let id = TacId(self.arena.len());
         self.arena.push(tac);
@@ -2684,17 +2865,23 @@ impl TacGenerator {
         };
         let mut tac_params: Vec<TacId> = vec![];
 
+        let is_global = sym.is_some_and(|sym| {
+            self.scopes()[sym].storage_class != Some(StorageClass::Static)
+        });
+        self.debug_function(arena, name, &node.ty, node.scope, is_global);
+
         for (idx, &param) in params.iter().enumerate() {
             // One without a name still takes up its register or its place
             // on the stack.
-            if !matches!(arena[param].kind, AstKind::Parameter { .. }) {
+            let AstKind::Parameter { name, .. } = &arena[param].kind else {
                 tac_params.push(self.tmp_var(param_tys[idx].clone()));
                 continue;
-            }
+            };
 
             let symtab = self.scopes();
             let sym = resolve(symtab, arena, &param).unwrap();
             let ty = arena[param].ty.clone();
+            self.debug_local(arena, sym, name, &ty, true);
             let param = self.variable_operand(sym, ty.clone());
             let param = self.alloc(Tac::Operand(param));
 
@@ -2712,10 +2899,14 @@ impl TacGenerator {
             self.emit_copy(&ty, src, param);
         }
 
+        self.emit_body_start(arena, *body, node.scope);
         if let AstKind::Block { body: b } = &arena[*body].kind {
             for &stmt in b {
                 self.stmt_or_decl(arena, stmt);
             }
+        }
+        if let Some(loc) = arena.stmt_loc(*body) {
+            self.emit_line(loc.end - 1, node.scope);
         }
 
         let ret = if is_void_type(return_ty) || is_struct_type(return_ty) {
@@ -2730,16 +2921,9 @@ impl TacGenerator {
 
         self.label_map = saved_label_map;
 
-        let global = if let Some(s) = sym {
-            let symtab = self.scopes();
-            !matches!(symtab[s].storage_class, Some(StorageClass::Static),)
-        } else {
-            unreachable!()
-        };
-
         let func = self.alloc(Tac::Object(Object::Function {
             name: arena.token_str(name).to_string(),
-            global,
+            global: is_global,
             return_ty: return_ty.clone(),
             alignment: self.stack_alignment(arena_start),
             params: tac_params,
@@ -2813,20 +2997,35 @@ impl TacGenerator {
         self.emit(break_label);
     }
 
-    fn do_while_stmt(&mut self, arena: &AstArena, cond: AstId, body: AstId) {
+    fn do_while_stmt(
+        &mut self,
+        arena: &AstArena,
+        stmt: AstId,
+        cond: AstId,
+        body: AstId,
+    ) {
         let start_label = self.label();
         self.emit(start_label);
         self.stmt_or_decl(arena, body);
         let continue_label = self.continue_label(arena[body].scope);
         self.emit(continue_label);
+        let end = arena.stmt_loc(stmt).map(|loc| loc.end - 1);
+        self.emit_cond_line(arena, cond, end, arena[stmt].scope);
         self.jump_if(arena, cond, true, start_label);
         let break_label = self.break_label(arena[body].scope);
         self.emit(break_label);
     }
 
-    fn while_stmt(&mut self, arena: &AstArena, cond: AstId, body: AstId) {
+    fn while_stmt(
+        &mut self,
+        arena: &AstArena,
+        stmt: AstId,
+        cond: AstId,
+        body: AstId,
+    ) {
         let continue_label = self.continue_label(arena[body].scope);
         self.emit(continue_label);
+        self.emit_stmt_line(arena, stmt);
         let break_label = self.break_label(arena[body].scope);
         self.jump_if(arena, cond, false, break_label);
         self.stmt_or_decl(arena, body);
@@ -2837,6 +3036,7 @@ impl TacGenerator {
     fn for_stmt(
         &mut self,
         arena: &AstArena,
+        stmt: AstId,
         init: &Option<AstId>,
         cond: &Option<AstId>,
         post: &Option<AstId>,
@@ -2849,6 +3049,8 @@ impl TacGenerator {
         self.emit(start_label);
         let break_label = self.break_label(arena[body].scope);
         if let Some(cond_id) = cond {
+            let start = start_of_stmt(arena, stmt);
+            self.emit_cond_line(arena, *cond_id, start, arena[body].scope);
             self.jump_if(arena, *cond_id, false, break_label);
         }
         self.stmt_or_decl(arena, body);
@@ -3050,9 +3252,16 @@ impl TacGenerator {
         &mut self,
         arena: &AstArena,
         node: &Ast,
+        name: &Token,
         sym: Option<SymId>,
         init: &Option<AstId>,
     ) {
+        if let Some(sym) = sym
+            && !has_linkage(self.scopes(), sym)
+        {
+            self.debug_local(arena, sym, name, &node.ty, false);
+        }
+
         if let Some(sym) = sym
             && let Some(init) = *init
             && !has_static_storage_duration(self.scopes(), sym)
@@ -3109,8 +3318,54 @@ impl TacGenerator {
         format!(".LL{}", id.0)
     }
 
+    // Whether a statement or declaration starts with code of its own. Loops
+    // don't, as their conditions come after a label.
+    fn has_code(&self, arena: &AstArena, id: AstId) -> bool {
+        match &arena[id].kind {
+            AstKind::If { .. }
+            | AstKind::Switch { .. }
+            | AstKind::Return { .. }
+            | AstKind::GoTo { .. }
+            | AstKind::Break { .. }
+            | AstKind::Continue { .. }
+            | AstKind::ExprStmt { .. } => true,
+            AstKind::Variable {
+                sym: Some(sym),
+                init: Some(_),
+                ..
+            } => !has_static_storage_duration(self.scopes(), *sym),
+            _ => false,
+        }
+    }
+
+    // Where the first code of a statement or declaration is, if it has any.
+    fn first_code(&self, arena: &AstArena, id: AstId) -> Option<usize> {
+        let first = match &arena[id].kind {
+            AstKind::Block { body } => {
+                return body.iter().find_map(|id| self.first_code(arena, *id));
+            }
+            AstKind::Label { stmt, .. }
+            | AstKind::Case { stmt, .. }
+            | AstKind::Default { stmt } => {
+                return self.first_code(arena, *stmt);
+            }
+            AstKind::DoWhile { body, .. } => self.first_code(arena, *body),
+            AstKind::For {
+                init: Some(init), ..
+            } => self.first_code(arena, *init),
+            AstKind::While { .. } | AstKind::For { .. } => None,
+            _ if self.has_code(arena, id) => None,
+            _ => return None,
+        };
+        first.or_else(|| start_of_stmt(arena, id))
+    }
+
     fn stmt_or_decl(&mut self, arena: &AstArena, ast: AstId) {
         let node = &arena[ast];
+
+        if self.has_code(arena, ast) {
+            self.emit_stmt_line(arena, ast);
+        }
 
         match &node.kind {
             AstKind::Function {
@@ -3134,17 +3389,17 @@ impl TacGenerator {
                 self.switch_stmt(arena, *cond, *body, cases)
             }
             AstKind::DoWhile { cond, body } => {
-                self.do_while_stmt(arena, *cond, *body)
+                self.do_while_stmt(arena, ast, *cond, *body)
             }
             AstKind::While { cond, body } => {
-                self.while_stmt(arena, *cond, *body)
+                self.while_stmt(arena, ast, *cond, *body)
             }
             AstKind::For {
                 init,
                 cond,
                 post,
                 body,
-            } => self.for_stmt(arena, init, cond, post, *body),
+            } => self.for_stmt(arena, ast, init, cond, post, *body),
             AstKind::Return { expr, .. } => {
                 self.return_stmt(arena, &node.ty, *expr)
             }
@@ -3164,19 +3419,13 @@ impl TacGenerator {
                 _ = self.expr_and_convert(arena, *expr);
             }
             AstKind::Variable {
-                name: _,
+                name,
                 sym,
                 type_spec: _,
                 init,
-            } => self.variable(arena, node, *sym, init),
-            AstKind::Parameter {
-                name: _,
-                sym,
-                type_spec: _,
-            } => self.variable(arena, node, *sym, &None),
-            AstKind::EmptyStmt
-            | AstKind::Struct { .. }
-            | AstKind::Typedef { .. } => {}
+            } => self.variable(arena, node, name, *sym, init),
+            AstKind::Typedef { .. } => self.debug_typedef(arena, node),
+            AstKind::EmptyStmt | AstKind::Struct { .. } => {}
             _ => {
                 unreachable!();
             }
@@ -3195,7 +3444,10 @@ impl TacGenerator {
     ) -> Option<TacId> {
         let symtab = self.scopes();
         let node = &arena[sym_as_node(symtab, sym)?];
-        let AstKind::Variable { init, .. } = &node.kind else {
+        let AstKind::Variable {
+            init, name: token, ..
+        } = &node.kind
+        else {
             return None;
         };
 
@@ -3207,6 +3459,8 @@ impl TacGenerator {
         } else {
             Section::Data
         };
+        // Those in functions have already been done.
+        let is_outside = !symtab.has_parent(symtab[sym].at_scope);
 
         let (ty, init) = if symtab[sym].definition == Some(Definition::Concrete)
         {
@@ -3222,6 +3476,14 @@ impl TacGenerator {
             (ty, vec![zero])
         };
         let init = self.alloc(Tac::Object(Object::StaticInitList(init)));
+
+        if is_outside
+            && let Some(variable) =
+                self.debug_variable(arena, sym, token, &ty, false)
+            && let Some(debug) = &mut self.debug
+        {
+            debug.info.variables.push(variable);
+        }
 
         Some(self.alloc(Tac::Object(Object::Data {
             alignment: alignment_of(&ty).max(asked),
@@ -3457,6 +3719,13 @@ impl TacGenerator {
         values.extend(self.static_bytes(&bytes));
         values.extend(self.static_padding(size_of(ty) - pos));
         values
+    }
+}
+
+fn start_of_stmt(arena: &AstArena, stmt: AstId) -> Option<usize> {
+    match (arena.stmt_loc(stmt), arena.key_token(stmt)) {
+        (Some(loc), _) => Some(loc.start),
+        (None, token) => token.map(|token| token.loc.start),
     }
 }
 

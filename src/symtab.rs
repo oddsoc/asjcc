@@ -44,6 +44,8 @@ pub struct SymTab {
     pub arena: Vec<Symbol>,
     pub entries: HashMap<String, Vec<SymId>>,
     pub scopes: ScopeArena,
+    // Every enum which has been defined, and where.
+    pub enums: Vec<(ScopeId, TypeRef)>,
 }
 
 #[derive(Debug, Clone)]
@@ -63,6 +65,7 @@ impl SymTab {
             arena: Vec::new(),
             entries: HashMap::new(),
             scopes: ScopeArena::new(),
+            enums: Vec::new(),
         }
     }
 
@@ -234,6 +237,10 @@ impl ScopeArena {
         self.arena[id.0]
             .parent
             .expect("non-file scope must have a parent")
+    }
+
+    pub fn parents(&self) -> Vec<Option<ScopeId>> {
+        self.arena.iter().map(|scope| scope.parent).collect()
     }
 
     pub fn has_parent(&self, id: ScopeId) -> bool {

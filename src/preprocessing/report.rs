@@ -75,6 +75,20 @@ impl Preprocessor {
         }
     }
 
+    // The file, line and column which some of the output came from. For what a
+    // macro became, that's where the macro was used.
+    pub fn locate(&self, offset: usize) -> Option<(String, usize, usize)> {
+        let map = &self.output.map;
+        let place = map.in_file(map.expanded_from(map.find(offset)?));
+        let file = self.sources.get(place.file);
+
+        Some((
+            self.name_of_file(&place),
+            map.line(&place, &self.sources).0,
+            file.locate(place.offset as usize).column,
+        ))
+    }
+
     // Finds where some of the output starts and ends. The end isn't known if
     // they're from different places.
     fn find_in_output(&self, loc: SourceLoc) -> Option<(Origin, Option<u32>)> {
@@ -176,7 +190,7 @@ impl Preprocessor {
         unquote(&self.output.map.file_name(place, &self.sources))
     }
 
-    fn main_file_name(&self) -> String {
+    pub fn main_file_name(&self) -> String {
         self.main_path.to_string_lossy().into_owned()
     }
 }
@@ -272,6 +286,19 @@ mod tests {
         let shown = report(&[("a.c", "#include \"a.c\"")], "");
         assert_eq!(shown.matches("included from").count(), MAX_NOTES);
         assert!(shown.ends_with("... and 190 more\n"), "{shown}");
+    }
+
+    #[test]
+    fn locates_macros_where_they_are_used() {
+        let mut preprocessor = Preprocessor::new(Standard::default());
+        let text = "#define F(x) (x + y)\n#define G F(1)\n\n  G;\n";
+        preprocessor.sources.add(Path::new("a.c"), text.into());
+        let output = preprocessor.run(Path::new("a.c")).unwrap().unwrap();
+        for wanted in ["y", "1", "("] {
+            let offset = output.find(wanted).unwrap();
+            let place = preprocessor.locate(offset);
+            assert_eq!(place, Some(("a.c".to_string(), 4, 3)), "{wanted}");
+        }
     }
 
     #[test]

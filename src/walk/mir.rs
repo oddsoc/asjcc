@@ -120,7 +120,7 @@ impl Tree for MirStage {
                 | Object::InitLabel(_) => None,
             },
             Mir::Meta(meta) => match meta {
-                Meta::Label(_) => None,
+                Meta::Label(_) | Meta::Line(_) | Meta::Cfi(_) => None,
             },
         }
     }
@@ -218,6 +218,7 @@ pub trait MirVisitor {
                 self.visit_init_label(stage, id)
             }
             Mir::Meta(Meta::Label(_)) => self.visit_label(stage, id),
+            Mir::Meta(Meta::Line(_) | Meta::Cfi(_)) => Ok(()),
         }
     }
 

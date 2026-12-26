@@ -96,6 +96,26 @@ run_tests() {
     [ "$($cc --parse tests/many_errors.c 2>&1 | grep -c ' error: ')" == 20 ] \
         || echo "FAILED: tests/many_errors.c"
 
+    # Being able to debug a program shouldn't change what it does.
+    for option in "" --optimize; do
+        for name in values alignments variadic_defs thread_locals; do
+            other=tests/${name}_other.c
+            [ -f $other ] || other=
+            check $name -g $option tests/$name.c $other
+        done
+    done
+
+    # The addresses and the messages about threads aren't always the same.
+    if command -v gdb >/dev/null; then
+        for option in "" --optimize; do
+            $cc -g $option -o target/debug_info tests/debug.c \
+                && gdb -q -nx -batch -x tests/debug.gdb target/debug_info 2>&1 \
+                | grep -v -e libthread_db -e '^\[Inferior' \
+                | diff tests/debug.txt - \
+                || echo "FAILED: tests/debug.c with -g $option"
+        done
+    fi
+
     # Each of these has mistakes in it, and the errors for them in a text file.
     for name in error_places error_recovery needs_c23 static_assert_errors \
         alignment_errors thread_local_errors old_style_errors \

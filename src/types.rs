@@ -48,13 +48,33 @@ pub const VOLATILE: u8 = 1 << 4;
 pub const RESTRICT: u8 = 1 << 5;
 const QUALIFIERS: u8 = CONST | VOLATILE | RESTRICT;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct Type {
     pub kind: TypeKind,
     pub basetype: Option<TypeRef>,
     pub alignment: usize,
     pub size: usize,
     pub flags: u8,
+    // The enum which this integer type stands for, if it does.
+    pub enum_def: Option<Rc<EnumType>>,
+}
+
+// An enum is the same type as its integer type, so which one it is only matters
+// to a debugger.
+impl PartialEq for Type {
+    fn eq(&self, other: &Self) -> bool {
+        self.kind == other.kind
+            && self.basetype == other.basetype
+            && self.alignment == other.alignment
+            && self.size == other.size
+            && self.flags == other.flags
+    }
+}
+
+#[derive(Debug)]
+pub struct EnumType {
+    pub tag: Option<String>,
+    pub enumerators: Vec<(String, i32)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -328,6 +348,7 @@ pub fn undefined_type() -> TypeRef {
         alignment: 0,
         size: 0,
         flags: 0,
+        enum_def: None,
     })
 }
 
@@ -345,6 +366,7 @@ fn arithmetic_type(
         alignment,
         size,
         flags: sign | IS_SCALAR | IS_ARITHMETIC,
+        enum_def: None,
     })
 }
 
@@ -408,6 +430,16 @@ pub fn int_type(is_signed: bool) -> TypeRef {
         abi().int_alignment(),
         abi().int_size(),
     )
+}
+
+// An enum is unsigned unless any of its values are negative.
+pub fn enum_type(def: EnumType) -> TypeRef {
+    let has_negative = def.enumerators.iter().any(|(_, value)| *value < 0);
+
+    Rc::new(Type {
+        enum_def: Some(Rc::new(def)),
+        ..Type::clone(&int_type(has_negative))
+    })
 }
 
 pub fn long_type(is_signed: bool) -> TypeRef {
@@ -498,6 +530,7 @@ pub fn void_type() -> TypeRef {
         alignment: abi().void_alignment(),
         size: abi().void_size(),
         flags: 0,
+        enum_def: None,
     })
 }
 
@@ -508,6 +541,7 @@ pub fn pointer_type(basetype: &TypeRef) -> TypeRef {
         alignment: abi().pointer_alignment(),
         size: abi().pointer_size(),
         flags: IS_SCALAR,
+        enum_def: None,
     })
 }
 
@@ -518,6 +552,7 @@ pub fn struct_type(def: &StructRef) -> TypeRef {
         alignment: 0,
         size: 0,
         flags: 0,
+        enum_def: None,
     })
 }
 
@@ -547,6 +582,7 @@ pub fn array_type(basetype: &TypeRef, len: usize) -> TypeRef {
         alignment: alignment_of(basetype),
         size: size_of(basetype) * len,
         flags: 0,
+        enum_def: None,
     })
 }
 
@@ -1478,6 +1514,7 @@ impl TypeAnnotator {
                     alignment: abi().function_alignment(),
                     size: abi().function_size(),
                     flags: 0,
+                    enum_def: None,
                 });
 
                 arena[id].ty = ty.clone();

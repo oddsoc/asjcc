@@ -106,6 +106,13 @@ Link against an external library:
 orc -lm -o math_app main.c
 ```
 
+Debug a program with GDB:
+
+```bash
+orc -g -o prog prog.c
+gdb ./prog
+```
+
 ### Options
 
 | Flag | Description |
@@ -113,6 +120,7 @@ orc -lm -o math_app main.c
 | `-o <path>` | Write output to `<path>`. Defaults to `<name>` for single-file builds or `a.out` for multi-file builds. |
 | `-c` | Compile only — produce `.o` object files without linking. |
 | `-S` | Produce assembly (`.s`) files next to the source files instead of a final executable. |
+| `-g` | Include information for debuggers such as GDB. Variables are kept on the stack so that they can always be found, so the code is slower. |
 | `-l <lib>` | Link against library `<lib>`. Can be specified multiple times. Passed through to `cc` as `-l<lib>`. |
 | `-D <name>[=<value>]` | Define a macro. Can be specified multiple times. |
 | `-U <name>` | Undefine a macro. Can be specified multiple times. |

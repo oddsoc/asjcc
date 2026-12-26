@@ -28,6 +28,7 @@ pub mod air;
 pub mod asm;
 pub mod ast;
 mod bitset;
+pub mod debug;
 pub mod driver;
 pub mod errors;
 mod expr;

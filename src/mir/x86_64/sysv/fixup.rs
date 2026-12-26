@@ -37,6 +37,7 @@ pub struct Fixup {
     // What the frame has to be aligned to, if that's more than the caller makes
     // sure of.
     alignment: Option<usize>,
+    has_cfi: bool,
 }
 
 impl Fixup {
@@ -46,6 +47,7 @@ impl Fixup {
             saved: Vec::new(),
             stack: 0,
             alignment: None,
+            has_cfi: stage.debug.is_some(),
         };
         fixup.walk_roots(stage).expect("fixup pass is infallible");
     }
@@ -53,6 +55,24 @@ impl Fixup {
     fn emit(&mut self, stage: &mut MirStage, op: Op) {
         let id = alloc_mir(&mut stage.mir.arena, Mir::Op(op));
         self.body.push(id);
+    }
+
+    fn cfi(&mut self, stage: &mut MirStage, cfi: Cfi) {
+        if self.has_cfi {
+            let id = alloc_mir(&mut stage.mir.arena, Mir::Meta(Meta::Cfi(cfi)));
+            self.body.push(id);
+        }
+    }
+
+    // Says that a register has been saved at an offset from rbp.
+    fn saved_cfi(&mut self, stage: &mut MirStage, reg: Register, off: i32) {
+        // Without any extra alignment, rbp is always as far from the frame.
+        let cfi = if self.alignment.is_some() {
+            Cfi::SavedByRbp(reg, off)
+        } else {
+            Cfi::Saved(reg, off - 16)
+        };
+        self.cfi(stage, cfi);
     }
 
     fn reg(stage: &mut MirStage, reg: Register, size: usize) -> MirId {
@@ -342,20 +362,34 @@ impl Fixup {
                 Mir::Operand(Operand::Imm(-(alignment as i64) as u64), 8),
             );
             self.emit(stage, Op::Mov(rsp, old_rsp, 8));
+            self.cfi(stage, Cfi::Frame(Register::R10, 8));
             self.emit(stage, Op::And(mask, rsp, 8));
             self.emit(stage, Op::PushBytes(alignment - 16));
             self.emit(stage, Op::Push(old_rsp, 8));
         }
 
         self.emit(stage, Op::Push(rbp, 8));
+        if self.alignment.is_none() {
+            self.cfi(stage, Cfi::Frame(Register::Rsp, 16));
+            self.saved_cfi(stage, Register::Rbp, 0);
+        }
         self.emit(stage, Op::Mov(rsp, rbp, 8));
+        if self.alignment.is_none() {
+            self.cfi(stage, Cfi::Frame(Register::Rbp, 16));
+        } else {
+            self.cfi(stage, Cfi::FrameSaved(Register::Rbp, 8));
+            self.saved_cfi(stage, Register::Rbp, 0);
+        }
         if self.stack > 0 {
             self.emit(stage, Op::PushBytes(self.stack));
         }
 
-        for reg in self.saved.clone() {
-            let reg = Self::reg(stage, reg, 8);
+        let mut off = -(self.stack as i32);
+        for saved in self.saved.clone() {
+            let reg = Self::reg(stage, saved, 8);
             self.emit(stage, Op::Push(reg, 8));
+            off -= 8;
+            self.saved_cfi(stage, saved, off);
         }
     }
 
@@ -363,9 +397,11 @@ impl Fixup {
         let rbp = Self::reg(stage, Register::Rbp, 8);
         let rsp = Self::reg(stage, Register::Rsp, 8);
 
-        for reg in self.saved.clone().into_iter().rev() {
-            let reg = Self::reg(stage, reg, 8);
+        self.cfi(stage, Cfi::Remember);
+        for saved in self.saved.clone().into_iter().rev() {
+            let reg = Self::reg(stage, saved, 8);
             self.emit(stage, Op::Pop(reg, 8));
+            self.cfi(stage, Cfi::Restored(saved));
         }
 
         // What's left is the space made at the start, if there was any.
@@ -374,8 +410,13 @@ impl Fixup {
         }
         self.emit(stage, Op::Pop(rbp, 8));
         if self.alignment.is_some() {
+            self.cfi(stage, Cfi::FrameSaved(Register::Rsp, 0));
+            self.cfi(stage, Cfi::Restored(Register::Rbp));
             self.emit(stage, Op::Pop(rsp, 8));
+        } else {
+            self.cfi(stage, Cfi::Restored(Register::Rbp));
         }
+        self.cfi(stage, Cfi::Frame(Register::Rsp, 8));
     }
 
     fn op(&mut self, stage: &mut MirStage, id: MirId) {
@@ -462,6 +503,7 @@ impl Fixup {
             Op::Ret(..) => {
                 self.epilogue(stage);
                 self.body.push(id);
+                self.cfi(stage, Cfi::Recall);
             }
             Op::JmpIndirect(target, labels) => {
                 let target = self.address(stage, target, Register::R10);
@@ -515,7 +557,7 @@ impl MirVisitor for Fixup {
                 *mir = std::mem::take(&mut self.body);
             }
             Mir::Op(_) => self.op(stage, id),
-            Mir::Meta(Meta::Label(_)) => self.body.push(id),
+            Mir::Meta(_) => self.body.push(id),
             Mir::Operand(..) | Mir::Object(..) => {}
         }
         Ok(())

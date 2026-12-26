@@ -54,6 +54,7 @@ pub struct Config {
     pub link_to: Vec<String>,
     pub preprocessor_options: Vec<PreprocessorOption>,
     pub optimise: Optimisations,
+    pub debug: bool,
     pub standard: Standard,
 }
 
@@ -68,6 +69,7 @@ fn usage(program: &str) {
     eprintln!("  --codegen          Generate code and print debug output");
     eprintln!("  -S                 Produce assembly output (.s) files");
     eprintln!("  -c                 Compile only; do not link");
+    eprintln!("  -g                 Include information for debuggers");
     eprintln!("  -std=<standard>    Compile c17, the default, or c23");
     eprintln!("  --optimize         Enable all of the optimisations below");
     eprintln!("  --fold-constants   Evaluate constant expressions");
@@ -119,6 +121,7 @@ pub fn parse_args(args: &[String]) -> (Vec<Translation>, Config) {
             "-E" => config.preprocess = true,
             "-S" => config.output_asm = true,
             "-c" => config.no_link = true,
+            "-g" => config.debug = true,
             "--lex" => config.tokenise = true,
             "--parse" => config.parse = true,
             "--validate" => config.validate = true,
@@ -373,6 +376,9 @@ fn codegen(translations: &[Translation], config: &Config) {
         verify(&mut stage, &source);
 
         let mut irgen = TacGenerator::new();
+        if config.debug {
+            irgen = irgen.with_debug_info(&source.preprocessor);
+        }
         let mut ir = irgen.lower(stage);
         ssa::build(&mut ir);
         optimise(&mut ir, &config.optimise);
