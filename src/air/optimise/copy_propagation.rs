@@ -23,10 +23,10 @@
 
 use std::collections::HashMap;
 
-use super::cfg;
 use super::{
     VarId, Vars, is_interchangeable, is_volatile_access, operand_type, sources,
 };
+use crate::air::cfg;
 use crate::air::tac::*;
 use crate::bitset::BitSet;
 

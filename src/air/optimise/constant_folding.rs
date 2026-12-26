@@ -355,7 +355,8 @@ fn fold(tac: &TacArena, op: &Op) -> Folded {
         | Op::Load { .. }
         | Op::Store { .. }
         | Op::VaStart { .. }
-        | Op::VaArg { .. } => None,
+        | Op::VaArg { .. }
+        | Op::Phi { .. } => None,
     };
 
     value.map_or(Folded::No, Folded::Value)
@@ -387,8 +388,7 @@ pub fn run(tac: &mut TacArena, body: &mut Vec<TacId>) -> bool {
                         value: extend(bits, size_of(&ty), is_signed(&ty)),
                     },
                 };
-                let src = TacId(tac.arena.len());
-                tac.arena.push(Tac::Operand(operand));
+                let src = tac.alloc(Tac::Operand(operand));
                 Op::Copy { ty, src, dst }
             }
         };

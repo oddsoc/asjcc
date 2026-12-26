@@ -823,6 +823,11 @@ pub fn is_scalar_type(ty: &TypeRef) -> bool {
     ty.flags & IS_SCALAR != 0
 }
 
+// Whether a variable can be kept in a register, if nothing uses its address.
+pub fn fits_in_register(ty: &TypeRef) -> bool {
+    is_scalar_type(ty) && !is_long_double_type(ty) && !is_volatile(ty)
+}
+
 pub fn is_arithmetic_type(ty: &TypeRef) -> bool {
     ty.flags & IS_ARITHMETIC != 0
 }

@@ -21,8 +21,8 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
-use super::cfg;
 use super::{Vars, is_volatile_access, sources};
+use crate::air::cfg;
 use crate::air::tac::*;
 use crate::bitset::BitSet;
 

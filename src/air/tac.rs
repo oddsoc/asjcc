@@ -256,6 +256,13 @@ pub enum Op {
         src: TacId,
         dst: TacId,
     },
+    // Gets the value for the block which was run before this one, each of which
+    // is given by its label. A block which isn't here doesn't have a value.
+    // These are only used in SSA form, and come straight after a label.
+    Phi {
+        srcs: Vec<(TacId, TacId)>,
+        dst: TacId,
+    },
 }
 
 impl Op {
@@ -303,6 +310,9 @@ impl Op {
             | Self::JumpOnNotZero { expr, .. }
             | Self::Switch { expr, .. } => vec![expr],
             Self::Return(_, expr) => expr.iter_mut().collect(),
+            Self::Phi { srcs, .. } => {
+                srcs.iter_mut().map(|(_, src)| src).collect()
+            }
             Self::Jump(_) | Self::GetAddr { .. } => Vec::new(),
         }
     }
@@ -343,7 +353,55 @@ impl Op {
             | Self::Less { dst, .. }
             | Self::LessOrEq { dst, .. }
             | Self::Greater { dst, .. }
-            | Self::GreaterOrEq { dst, .. } => Some(*dst),
+            | Self::GreaterOrEq { dst, .. }
+            | Self::Phi { dst, .. } => Some(*dst),
+            Self::Store { .. }
+            | Self::VaStart { .. }
+            | Self::Jump(_)
+            | Self::JumpOnZero { .. }
+            | Self::JumpOnNotZero { .. }
+            | Self::Switch { .. }
+            | Self::Return(..) => None,
+        }
+    }
+
+    pub fn target_mut(&mut self) -> Option<&mut TacId> {
+        match self {
+            Self::Call { dst, .. } => dst.as_mut(),
+            Self::FpToInt { dst, .. }
+            | Self::FpToUlong { dst, .. }
+            | Self::FpToFp { dst, .. }
+            | Self::IntToFp { dst, .. }
+            | Self::SignExt { dst, .. }
+            | Self::ZeroExt { dst, .. }
+            | Self::Truncate { dst, .. }
+            | Self::Inv { dst, .. }
+            | Self::Neg { dst, .. }
+            | Self::Not { dst, .. }
+            | Self::Copy { dst, .. }
+            | Self::CopyToOffset { dst, .. }
+            | Self::CopyFromOffset { dst, .. }
+            | Self::GetAddr { dst, .. }
+            | Self::Load { dst, .. }
+            | Self::VaArg { dst, .. }
+            | Self::Mul { dst, .. }
+            | Self::Div { dst, .. }
+            | Self::Mod { dst, .. }
+            | Self::Add { dst, .. }
+            | Self::AddPtr { dst, .. }
+            | Self::Sub { dst, .. }
+            | Self::LeftShift { dst, .. }
+            | Self::RightShift { dst, .. }
+            | Self::And { dst, .. }
+            | Self::Or { dst, .. }
+            | Self::Xor { dst, .. }
+            | Self::Equal { dst, .. }
+            | Self::NotEq { dst, .. }
+            | Self::Less { dst, .. }
+            | Self::LessOrEq { dst, .. }
+            | Self::Greater { dst, .. }
+            | Self::GreaterOrEq { dst, .. }
+            | Self::Phi { dst, .. } => Some(dst),
             Self::Store { .. }
             | Self::VaStart { .. }
             | Self::Jump(_)
@@ -364,6 +422,20 @@ impl Op {
                 .iter()
                 .map(|(_, label)| *label)
                 .chain([*default])
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn jump_labels_mut(&mut self) -> Vec<&mut TacId> {
+        match self {
+            Self::Jump(label)
+            | Self::JumpOnZero { label, .. }
+            | Self::JumpOnNotZero { label, .. } => vec![label],
+            Self::Switch { cases, default, .. } => cases
+                .iter_mut()
+                .map(|(_, label)| label)
+                .chain([default])
                 .collect(),
             _ => Vec::new(),
         }
@@ -441,6 +513,50 @@ impl std::ops::Index<TacId> for TacArena {
 
     fn index(&self, id: TacId) -> &Tac {
         &self.arena[id.0]
+    }
+}
+
+impl TacArena {
+    pub fn alloc(&mut self, tac: Tac) -> TacId {
+        let id = TacId(self.arena.len());
+        self.arena.push(tac);
+        id
+    }
+
+    // The first number which isn't used by a label.
+    pub fn next_label(&self) -> usize {
+        self.arena
+            .iter()
+            .filter_map(|node| match node {
+                Tac::Meta(Meta::Label(idx)) => Some(idx + 1),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    // Changes the body of each function, given its parameters.
+    pub fn update_functions(
+        &mut self,
+        mut update: impl FnMut(&mut Self, &[TacId], &mut Vec<TacId>),
+    ) {
+        for id in self.top_level.clone() {
+            let Tac::Object(Object::Function { params, tac, .. }) =
+                &mut self.arena[id.0]
+            else {
+                continue;
+            };
+            let params = params.clone();
+            let mut body = std::mem::take(tac);
+
+            update(self, &params, &mut body);
+
+            if let Tac::Object(Object::Function { tac, .. }) =
+                &mut self.arena[id.0]
+            {
+                *tac = body;
+            }
+        }
     }
 }
 

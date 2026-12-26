@@ -35,8 +35,8 @@ use crate::tokenising::*;
 use crate::walk::Pass;
 use crate::{
     air::AirGenerator, air::optimise::Optimisations, air::optimise::optimise,
-    air::tac::TacGenerator, asm::x86_64::linux::asm, mir::MirGenerator,
-    mir::abi::set_abi, mir::x86_64::sysv::SysvAbi,
+    air::ssa, air::tac::TacGenerator, asm::x86_64::linux::asm,
+    mir::MirGenerator, mir::abi::set_abi, mir::x86_64::sysv::SysvAbi,
     mir::x86_64::sysv::mir::MirGenerator as Codegen,
 };
 use crate::{ast::*, parsing::Parser, semantics::*, symtab::SymTab, types::*};
@@ -55,6 +55,7 @@ pub struct Config {
     pub preprocessor_args: Vec<String>,
     pub optimise: Optimisations,
     pub standard: Standard,
+    pub no_ssa: bool,
 }
 
 fn usage(program: &str) {
@@ -76,6 +77,7 @@ fn usage(program: &str) {
     eprintln!("  --propagate-copies Use the source of a copy in its place");
     eprintln!("  --eliminate-dead-stores");
     eprintln!("                     Remove writes which are never read");
+    eprintln!("  --no-ssa           Don't use SSA form to generate code");
     eprintln!("  -o <output>        Write output to <output>");
     eprintln!("  -l <library>       Link against <library>");
     eprintln!("  -D <name>[=value]  Define a macro");
@@ -132,6 +134,7 @@ pub fn parse_args(args: &[String]) -> (Vec<Translation>, Config) {
             "--eliminate-dead-stores" => {
                 config.optimise.eliminate_dead_stores = true
             }
+            "--no-ssa" => config.no_ssa = true,
             "--help" => {
                 let program = args.first().map_or("edgehammer", |s| s.as_str());
                 usage(program);
@@ -361,6 +364,10 @@ fn codegen(translations: &[Translation], config: &Config) {
         let mut irgen = TacGenerator::new();
         let mut ir = irgen.lower(stage);
         optimise(&mut ir, &config.optimise);
+        // This comes last, as the optimisations are for code without phis.
+        if !config.no_ssa {
+            ssa::build(&mut ir);
+        }
         if debug {
             println!("Tac: {:#?}", ir);
         }

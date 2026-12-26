@@ -21,7 +21,6 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
-mod cfg;
 mod constant_folding;
 mod copy_propagation;
 mod dead_stores;
@@ -51,41 +50,34 @@ impl Optimisations {
     }
 }
 
-type VarId = usize;
+pub(super) type VarId = usize;
 
 // The variables used by a function.
-struct Vars {
-    ids: HashMap<TacId, VarId>,
-    types: Vec<TypeRef>,
+pub(super) struct Vars {
+    pub ids: HashMap<TacId, VarId>,
+    pub types: Vec<TypeRef>,
+    pub names: Vec<String>,
     // Whether a variable can be used other than by name, either by another
     // function or through a pointer.
-    aliased: Vec<bool>,
+    pub aliased: Vec<bool>,
     is_static: Vec<bool>,
 }
 
 impl Vars {
-    fn new(tac: &TacArena, body: &[TacId]) -> Self {
+    // The parameters are always first.
+    pub fn new(tac: &TacArena, params: &[TacId], body: &[TacId]) -> Self {
         let mut vars = Self {
             ids: HashMap::new(),
             types: Vec::new(),
+            names: Vec::new(),
             aliased: Vec::new(),
             is_static: Vec::new(),
         };
         let mut names: HashMap<(&str, bool), VarId> = HashMap::new();
 
-        for id in body {
-            let Tac::Op(op) = &tac[*id] else {
-                continue;
-            };
-
-            let mut operands = sources(op);
-            operands.extend(op.target());
-            if let Op::GetAddr { src, .. } = op {
-                operands.push(*src);
-            }
-
+        let mut add = |operands: &[TacId]| {
             for operand in operands {
-                let (ty, name, is_static) = match &tac[operand] {
+                let (ty, name, is_static) = match &tac[*operand] {
                     Tac::Operand(Operand::Pseudo(ty, name)) => {
                         (ty, name, false)
                     }
@@ -96,11 +88,26 @@ impl Vars {
                 let var =
                     *names.entry((name, is_static)).or_insert_with(|| {
                         vars.types.push(ty.clone());
+                        vars.names.push(name.clone());
                         vars.is_static.push(is_static);
                         vars.types.len() - 1
                     });
-                vars.ids.insert(operand, var);
+                vars.ids.insert(*operand, var);
             }
+        };
+
+        add(params);
+        for id in body {
+            let Tac::Op(op) = &tac[*id] else {
+                continue;
+            };
+
+            let mut operands = sources(op);
+            operands.extend(op.target());
+            if let Op::GetAddr { src, .. } = op {
+                operands.push(*src);
+            }
+            add(&operands);
         }
 
         vars.find_aliased(tac, body);
@@ -117,20 +124,20 @@ impl Vars {
         }
     }
 
-    fn get(&self, operand: TacId) -> Option<VarId> {
+    pub fn get(&self, operand: TacId) -> Option<VarId> {
         self.ids.get(&operand).copied()
     }
 
-    fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         self.types.len()
     }
 }
 
-fn sources(op: &Op) -> Vec<TacId> {
+pub(super) fn sources(op: &Op) -> Vec<TacId> {
     op.clone().sources_mut().into_iter().map(|id| *id).collect()
 }
 
-fn operand_type(tac: &TacArena, id: TacId) -> TypeRef {
+pub(super) fn operand_type(tac: &TacArena, id: TacId) -> TypeRef {
     match &tac[id] {
         Tac::Operand(
             Operand::Integer { ty, .. }
@@ -170,7 +177,7 @@ fn is_volatile_access(tac: &TacArena, op: &Op) -> bool {
 
 // Whether a value of one type can be used in place of the other. The code
 // generated can depend on the type of an operand, so the signs must match.
-fn is_interchangeable(ty0: &TypeRef, ty1: &TypeRef) -> bool {
+pub(super) fn is_interchangeable(ty0: &TypeRef, ty1: &TypeRef) -> bool {
     if is_struct_type(ty0) || is_struct_type(ty1) {
         return is_unqualified_match(ty0, ty1);
     }
@@ -182,10 +189,11 @@ fn is_interchangeable(ty0: &TypeRef, ty1: &TypeRef) -> bool {
 
 fn optimise_function(
     tac: &mut TacArena,
+    params: &[TacId],
     body: &mut Vec<TacId>,
     options: &Optimisations,
 ) {
-    let mut vars = Vars::new(tac, body);
+    let mut vars = Vars::new(tac, params, body);
 
     loop {
         let mut changed = false;
@@ -212,20 +220,7 @@ fn optimise_function(
 }
 
 pub fn optimise(stage: &mut AirStage, options: &Optimisations) {
-    for id in stage.tac.top_level.clone() {
-        let Tac::Object(Object::Function { tac, .. }) =
-            &mut stage.tac.arena[id.0]
-        else {
-            continue;
-        };
-        let mut body = std::mem::take(tac);
-
-        optimise_function(&mut stage.tac, &mut body, options);
-
-        if let Tac::Object(Object::Function { tac, .. }) =
-            &mut stage.tac.arena[id.0]
-        {
-            *tac = body;
-        }
-    }
+    stage.tac.update_functions(|tac, params, body| {
+        optimise_function(tac, params, body, options)
+    });
 }

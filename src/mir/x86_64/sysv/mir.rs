@@ -27,6 +27,7 @@ use super::abi::SysvAbi;
 use super::addressing::{find_foldable, pseudo_name};
 use super::fixup::Fixup;
 use super::regalloc::RegisterAllocator;
+use crate::air::ssa;
 use crate::air::tac::{
     self, AirStage, Alignments, Section, Tac, TacArena, TacId,
 };
@@ -35,10 +36,10 @@ use crate::mir::abi::Abi;
 
 use crate::long_double::LongDouble;
 use crate::types::{
-    TypeKind, TypeRef, alignment_of, as_base_type, double_type, float_type,
-    is_array_type, is_fp_type, is_function_type, is_long_double_type,
-    is_scalar_type, is_signed, is_struct_type, is_volatile, long_double_type,
-    long_type, size_of,
+    TypeKind, TypeRef, alignment_of, as_base_type, double_type,
+    fits_in_register, float_type, is_array_type, is_fp_type, is_function_type,
+    is_long_double_type, is_scalar_type, is_signed, is_struct_type,
+    long_double_type, long_type, size_of,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -703,10 +704,7 @@ impl MirGenerator {
         }
 
         let size = size_of(ty);
-        let is_in_reg = is_scalar_type(ty)
-            && !is_long_double_type(ty)
-            && !is_volatile(ty)
-            && !self.aliased.contains(name);
+        let is_in_reg = fits_in_register(ty) && !self.aliased.contains(name);
         let var = if is_in_reg {
             self.pseudo(size, is_fp_type(ty))
         } else {
@@ -1921,6 +1919,8 @@ impl MirGenerator {
                 dst,
             } => self.call(ty, *func, args, *is_variadic, *dst),
             tac::Op::Return(ty, value) => self.return_stmt(ty, *value),
+            // These were removed before starting.
+            tac::Op::Phi { .. } => unreachable!(),
         }
     }
 
@@ -2396,18 +2396,11 @@ impl AbstractMirGenerator for MirGenerator {
         }
     }
 
-    fn lower(&mut self, stage: AirStage) -> Self::Mir {
+    fn lower(&mut self, mut stage: AirStage) -> Self::Mir {
+        ssa::remove_phis(&mut stage);
         let mut tac = stage.tac;
         let top_level = std::mem::take(&mut tac.top_level);
-        self.next_label = tac
-            .arena
-            .iter()
-            .filter_map(|node| match node {
-                Tac::Meta(tac::Meta::Label(idx)) => Some(idx + 1),
-                _ => None,
-            })
-            .max()
-            .unwrap_or(0);
+        self.next_label = tac.next_label();
         self.tac_arena = tac;
         self.alignments = stage.alignments;
         self.thread_locals = stage.thread_locals;

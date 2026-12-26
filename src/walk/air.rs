@@ -94,6 +94,13 @@ impl Tree for AirStage {
                     2 => Some(*dst),
                     _ => None,
                 },
+                Op::Phi { srcs, dst } => {
+                    if index == srcs.len() {
+                        Some(*dst)
+                    } else {
+                        srcs.get(index).map(|(_, src)| *src)
+                    }
+                }
                 Op::Jump(_) => None,
                 Op::JumpOnZero { expr, .. }
                 | Op::JumpOnNotZero { expr, .. }
@@ -224,6 +231,7 @@ pub trait AirVisitor {
             Tac::Op(Op::VaStart { .. }) => self.visit_va_start(stage, id),
             Tac::Op(Op::VaArg { .. }) => self.visit_va_arg(stage, id),
             Tac::Op(Op::Store { .. }) => self.visit_store(stage, id),
+            Tac::Op(Op::Phi { .. }) => self.visit_phi(stage, id),
             Tac::Operand(Operand::Integer { .. }) => {
                 self.visit_integer(stage, id)
             }
@@ -594,6 +602,14 @@ pub trait AirVisitor {
     }
 
     fn visit_store(
+        &mut self,
+        _s: &mut AirStage,
+        _id: TacId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn visit_phi(
         &mut self,
         _s: &mut AirStage,
         _id: TacId,
