@@ -21,47 +21,190 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
-pub mod air;
-pub mod ast;
-
+use crate::ast::*;
 use crate::errors::Error;
 
-pub trait Tree {
-    type Id: Copy;
+// Something which is done to every node of the AST, before its children, after
+// them, or both. Those in a tuple share one walk.
+pub trait Pass {
+    fn enter(
+        &mut self,
+        _stage: &mut AstStage<'_>,
+        _id: AstId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
 
-    fn root(&self, index: usize) -> Option<Self::Id>;
+    fn exit(
+        &mut self,
+        _stage: &mut AstStage<'_>,
+        _id: AstId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
 
-    fn child(&self, id: Self::Id, index: usize) -> Option<Self::Id>;
+    fn walk(
+        &mut self,
+        stage: &mut AstStage<'_>,
+        id: AstId,
+    ) -> Result<(), Error> {
+        self.enter(stage, id)?;
+
+        let mut index = 0;
+        while let Some(child) = stage.arena.child(id, index) {
+            self.walk(stage, child)?;
+            index += 1;
+        }
+
+        self.exit(stage, id)
+    }
+
+    fn walk_roots(&mut self, stage: &mut AstStage<'_>) -> Result<(), Error> {
+        for index in 0..stage.root.len() {
+            self.walk(stage, stage.root[index])?;
+        }
+        Ok(())
+    }
 }
 
-pub trait Pass<T: Tree> {
-    fn enter(&mut self, _tree: &mut T, _id: T::Id) -> Result<(), Error> {
-        Ok(())
+impl<A: Pass, B: Pass> Pass for (A, B) {
+    fn enter(
+        &mut self,
+        stage: &mut AstStage<'_>,
+        id: AstId,
+    ) -> Result<(), Error> {
+        self.0.enter(stage, id)?;
+        self.1.enter(stage, id)
     }
 
-    fn exit(&mut self, _tree: &mut T, _id: T::Id) -> Result<(), Error> {
-        Ok(())
+    fn exit(
+        &mut self,
+        stage: &mut AstStage<'_>,
+        id: AstId,
+    ) -> Result<(), Error> {
+        self.0.exit(stage, id)?;
+        self.1.exit(stage, id)
     }
+}
 
-    fn walk(&mut self, tree: &mut T, id: T::Id) -> Result<(), Error> {
-        self.enter(tree, id)?;
-
-        let mut index = 0;
-        while let Some(child) = tree.child(id, index) {
-            self.walk(tree, child)?;
-            index += 1;
-        }
-
-        self.exit(tree, id)
-    }
-
-    fn walk_roots(&mut self, tree: &mut T) -> Result<(), Error> {
-        let mut index = 0;
-        while let Some(root) = tree.root(index) {
-            self.walk(tree, root)?;
-            index += 1;
-        }
-
-        Ok(())
+impl AstArena<'_> {
+    pub fn child(&self, id: AstId, index: usize) -> Option<AstId> {
+        let children = match &self[id].kind {
+            AstKind::CompoundInitialiser(ci) => {
+                return ci.initialisers.get(index).map(|elem| elem.value);
+            }
+            AstKind::Function { params, block, .. } => {
+                return params.iter().chain(block).nth(index).copied();
+            }
+            AstKind::Block { body } => return body.get(index).copied(),
+            AstKind::Call { expr, args } => {
+                return std::iter::once(expr).chain(args).nth(index).copied();
+            }
+            AstKind::Initialiser { value: expr, .. }
+            | AstKind::Variable { init: expr, .. }
+            | AstKind::Return { expr } => [*expr, None, None, None],
+            AstKind::ExprStmt { expr }
+            | AstKind::SizeOf { operand: expr, .. }
+            | AstKind::AlignOf {
+                type_spec: expr, ..
+            }
+            | AstKind::CompoundLiteral { init: expr, .. }
+            | AstKind::AtomicLoad { pointer: expr }
+            | AstKind::Label { stmt: expr, .. }
+            | AstKind::Default { stmt: expr }
+            | AstKind::Complement { expr }
+            | AstKind::Negate { expr }
+            | AstKind::Plus { expr }
+            | AstKind::Not { expr }
+            | AstKind::PreIncr { expr }
+            | AstKind::PreDecr { expr }
+            | AstKind::PostIncr { expr }
+            | AstKind::PostDecr { expr }
+            | AstKind::AddrOf { expr }
+            | AstKind::Deref { expr }
+            | AstKind::Member { expr, .. } => [Some(*expr), None, None, None],
+            AstKind::While {
+                cond: left,
+                body: right,
+            }
+            | AstKind::DoWhile {
+                cond: left,
+                body: right,
+            }
+            | AstKind::Switch {
+                cond: left,
+                body: right,
+                ..
+            }
+            | AstKind::Case {
+                expr: left,
+                stmt: right,
+                ..
+            }
+            | AstKind::VaArg {
+                list: left,
+                type_spec: right,
+            }
+            | AstKind::AtomicStore {
+                pointer: left,
+                value: right,
+            }
+            | AstKind::Add { left, right }
+            | AstKind::Subtract { left, right }
+            | AstKind::Multiply { left, right }
+            | AstKind::Divide { left, right }
+            | AstKind::Modulo { left, right }
+            | AstKind::LeftShift { left, right }
+            | AstKind::RightShift { left, right }
+            | AstKind::And { left, right }
+            | AstKind::Or { left, right }
+            | AstKind::Xor { left, right }
+            | AstKind::LogicAnd { left, right }
+            | AstKind::LogicOr { left, right }
+            | AstKind::Equal { left, right }
+            | AstKind::NotEq { left, right }
+            | AstKind::Less { left, right }
+            | AstKind::LessOrEq { left, right }
+            | AstKind::Greater { left, right }
+            | AstKind::GreaterOrEq { left, right }
+            | AstKind::Assign { left, right }
+            | AstKind::CompoundAssign { left, right }
+            | AstKind::Comma { left, right }
+            | AstKind::Subscript { left, right } => {
+                [Some(*left), Some(*right), None, None]
+            }
+            AstKind::VaOp {
+                list: left,
+                src: right,
+                ..
+            }
+            | AstKind::Capability {
+                value: left,
+                argument: right,
+                ..
+            }
+            | AstKind::Cast {
+                expr: left,
+                type_spec: right,
+            } => [Some(*left), *right, None, None],
+            AstKind::Ternary {
+                left,
+                middle,
+                right,
+            } => [Some(*left), Some(*middle), Some(*right), None],
+            AstKind::If {
+                cond,
+                then,
+                otherwise,
+            } => [Some(*cond), Some(*then), *otherwise, None],
+            AstKind::For {
+                init,
+                cond,
+                post,
+                body,
+            } => [*init, *cond, *post, Some(*body)],
+            _ => return None,
+        };
+        children.into_iter().flatten().nth(index)
     }
 }

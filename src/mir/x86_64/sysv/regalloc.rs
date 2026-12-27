@@ -24,11 +24,8 @@
 use std::collections::HashMap;
 
 use super::mir::*;
-use super::walk::MirVisitor;
-use crate::errors::Error;
 use crate::flow::Flow;
 use crate::mir::regalloc::{self, NodeId, OpInfo, Registers};
-use crate::walk::Pass;
 
 const GP_REGS: [Register; 12] = [
     Register::Rax,
@@ -286,9 +283,9 @@ impl RegisterAllocator {
         let mut allocator = Self {
             locations: HashMap::new(),
         };
-        allocator
-            .walk_roots(stage)
-            .expect("register allocator is infallible");
+        for root in stage.mir.top_level.clone() {
+            allocator.function(stage, root);
+        }
         allocator.replace_pseudos(stage);
     }
 
@@ -356,14 +353,8 @@ impl RegisterAllocator {
             }
         }
     }
-}
 
-impl MirVisitor for RegisterAllocator {
-    fn visit_function(
-        &mut self,
-        stage: &mut MirStage,
-        id: MirId,
-    ) -> Result<(), Error> {
+    fn function(&mut self, stage: &mut MirStage, id: MirId) {
         let Mir::Object(Object::Function {
             mir,
             stack,
@@ -371,7 +362,7 @@ impl MirVisitor for RegisterAllocator {
             ..
         }) = &stage.mir[id]
         else {
-            unreachable!()
+            return;
         };
 
         let (new_saved, new_stack) =
@@ -383,6 +374,5 @@ impl MirVisitor for RegisterAllocator {
             *saved = new_saved;
             *stack = new_stack;
         }
-        Ok(())
     }
 }

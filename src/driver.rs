@@ -337,7 +337,7 @@ fn parse_source(source: &Source, standard: Standard) -> AstStage<'_> {
 }
 
 fn verify(stage: &mut AstStage, source: &Source) {
-    let mut passes = ((TypeAnnotator::new(), Analyser::new()), Folder::new());
+    let mut passes = ((TypeAnnotator::new(), Analyser), Folder);
     if let Err(e) = passes.walk_roots(stage) {
         source.fail(&[e]);
     }

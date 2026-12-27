@@ -26,7 +26,7 @@ use crate::errors::Error;
 use crate::long_double::LongDouble;
 use crate::symtab::*;
 use crate::types::*;
-use crate::walk::ast::AstVisitor;
+use crate::walk::Pass;
 
 // The value of a constant. Integers are extended to 64 bits, and a float is held
 // as a double. Rounding the result of an operation on doubles back to a float
@@ -658,14 +658,8 @@ pub fn convert_const(kind: &AstKind, ty: &TypeRef) -> Option<AstKind> {
 
 pub struct Folder;
 
-impl Folder {
-    pub fn new() -> Folder {
-        Folder
-    }
-}
-
-impl AstVisitor for Folder {
-    fn visit(
+impl Pass for Folder {
+    fn exit(
         &mut self,
         stage: &mut AstStage<'_>,
         id: AstId,

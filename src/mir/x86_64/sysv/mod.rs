@@ -25,6 +25,5 @@ pub mod abi;
 mod fixup;
 pub mod mir;
 mod regalloc;
-mod walk;
 
 pub use abi::SysvAbi;

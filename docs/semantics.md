@@ -3,7 +3,7 @@
 Three passes run over the AST once it's been parsed. They're separate pieces of code but share one walk:
 
 ```rust
-let mut passes = ((TypeAnnotator::new(), Analyser::new()), Folder::new());
+let mut passes = ((TypeAnnotator::new(), Analyser), Folder);
 passes.walk_roots(stage)
 ```
 

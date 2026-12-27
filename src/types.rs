@@ -32,7 +32,7 @@ use crate::errors::{Error, ErrorClass::TypeChecking, TypeCheckingError};
 use crate::expr::{is_lvalue, is_null_pointer_const_expr};
 use crate::symtab::*;
 use crate::tokenising::{CapabilityFn, Encoding};
-use crate::walk::ast::AstVisitor;
+use crate::walk::Pass;
 
 pub type TypeRef = Rc<Type>;
 pub type StructRef = Rc<StructType>;
@@ -2967,7 +2967,7 @@ pub fn complete_struct(
     Ok(())
 }
 
-impl AstVisitor for TypeAnnotator {
+impl Pass for TypeAnnotator {
     fn enter(
         &mut self,
         stage: &mut AstStage<'_>,

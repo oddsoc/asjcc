@@ -43,6 +43,6 @@ The front end can't ignore the target completely. The type of `40000000000` depe
 
 The AST, the AIR and the x86-64 MIR are arenas: a `Vec` of nodes which refer to each other by index. A pass can change a node without having to rebuild what points at it.
 
-`src/walk.rs` has the traits for walking a tree. Passes can be put together in a tuple, and then they all run in a single walk.
+`src/walk.rs` has the trait for walking the AST. Passes can be put together in a tuple, and then they all run in a single walk.
 
 Every position in the source is an offset into the preprocessed text. The preprocessor can turn an offset back into a file, line and column, and nothing else has to know that macros or headers existed.

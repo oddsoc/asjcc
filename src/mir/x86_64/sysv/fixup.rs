@@ -23,10 +23,7 @@
 
 use super::abi::SysvAbi;
 use super::mir::*;
-use super::walk::MirVisitor;
-use crate::errors::Error;
 use crate::mir::abi::Abi;
-use crate::walk::Pass;
 
 // Rewrites instructions which can't be encoded, once it's known which operands
 // are in memory. The registers used to do so are never allocated.
@@ -49,7 +46,9 @@ impl Fixup {
             alignment: None,
             has_cfi: stage.debug.is_some(),
         };
-        fixup.walk_roots(stage).expect("fixup pass is infallible");
+        for root in stage.mir.top_level.clone() {
+            fixup.function(stage, root);
+        }
     }
 
     fn emit(&mut self, stage: &mut MirStage, op: Op) {
@@ -531,36 +530,37 @@ impl Fixup {
             | Op::Fpu(_) => self.body.push(id),
         }
     }
-}
 
-impl MirVisitor for Fixup {
-    fn enter(&mut self, stage: &mut MirStage, id: MirId) -> Result<(), Error> {
-        if let Mir::Object(Object::Function {
+    fn function(&mut self, stage: &mut MirStage, id: MirId) {
+        let Mir::Object(Object::Function {
             saved,
             stack,
             alignment,
+            mir,
             ..
-        }) = &stage.mir[id]
-        {
-            self.saved = saved.clone();
-            self.stack = *stack;
-            self.alignment = Some(*alignment)
-                .filter(|alignment| *alignment > SysvAbi.stack_alignment());
-            self.prologue(stage);
-        }
-        Ok(())
-    }
+        }) = &mut stage.mir.arena[id.0]
+        else {
+            return;
+        };
+        let body = std::mem::take(mir);
+        self.saved = saved.clone();
+        self.stack = *stack;
+        self.alignment = Some(*alignment)
+            .filter(|alignment| *alignment > SysvAbi.stack_alignment());
 
-    fn visit(&mut self, stage: &mut MirStage, id: MirId) -> Result<(), Error> {
-        match &mut stage.mir.arena[id.0] {
-            Mir::Object(Object::Function { mir, .. }) => {
-                *mir = std::mem::take(&mut self.body);
+        self.prologue(stage);
+        for id in body {
+            match &stage.mir[id] {
+                Mir::Op(_) => self.op(stage, id),
+                _ => self.body.push(id),
             }
-            Mir::Op(_) => self.op(stage, id),
-            Mir::Meta(_) => self.body.push(id),
-            Mir::Operand(..) | Mir::Object(..) => {}
         }
-        Ok(())
+
+        if let Mir::Object(Object::Function { mir, .. }) =
+            &mut stage.mir.arena[id.0]
+        {
+            *mir = std::mem::take(&mut self.body);
+        }
     }
 }
 
