@@ -1,5 +1,5 @@
-#ifndef __ORC_STDNORETURN_H
-#define __ORC_STDNORETURN_H
+#ifndef __ASJCC_STDNORETURN_H
+#define __ASJCC_STDNORETURN_H
 
 #define noreturn _Noreturn
 

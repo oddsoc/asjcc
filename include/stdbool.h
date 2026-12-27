@@ -1,5 +1,5 @@
-#ifndef __ORC_STDBOOL_H
-#define __ORC_STDBOOL_H
+#ifndef __ASJCC_STDBOOL_H
+#define __ASJCC_STDBOOL_H
 
 #if __STDC_VERSION__ < 202311L
 #define bool _Bool

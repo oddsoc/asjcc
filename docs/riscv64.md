@@ -85,4 +85,4 @@ If a variable needs extra alignment `s0` is rounded down, and what it would have
 
 ## What's missing
 
-`-g` isn't supported. The markers for lines get this far and are ignored. The assembler and the linker relax calls and addresses themselves, so orc doesn't try to.
+`-g` isn't supported. The markers for lines get this far and are ignored. The assembler and the linker relax calls and addresses themselves, so asjcc doesn't try to.

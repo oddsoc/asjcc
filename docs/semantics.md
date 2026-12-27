@@ -42,4 +42,4 @@ There's a second folder in the optimiser. That one works on AIR, and catches con
 
 ## long double
 
-Rust doesn't have a type for `long double`, and the format depends on the target: x87 extended precision on x86-64, IEEE quad on RISC-V. `src/long_double.rs` does the arithmetic in software and rounds every result to the target's format. The answers are the same whichever machine orc runs on.
+Rust doesn't have a type for `long double`, and the format depends on the target: x87 extended precision on x86-64, IEEE quad on RISC-V. `src/long_double.rs` does the arithmetic in software and rounds every result to the target's format. The answers are the same whichever machine asjcc runs on.

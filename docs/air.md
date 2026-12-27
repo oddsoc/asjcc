@@ -1,6 +1,6 @@
 # AIR
 
-AIR is orc's intermediate representation. It's three-address code: a function is a flat list of instructions, each of which does one thing to a couple of operands and puts the result somewhere. There are no expressions within expressions, and all control flow is labels and jumps. The definitions and the code which generates it are both in `src/air/tac.rs`.
+AIR is asjcc's intermediate representation. It's three-address code: a function is a flat list of instructions, each of which does one thing to a couple of operands and puts the result somewhere. There are no expressions within expressions, and all control flow is labels and jumps. The definitions and the code which generates it are both in `src/air/tac.rs`.
 
 This function:
 

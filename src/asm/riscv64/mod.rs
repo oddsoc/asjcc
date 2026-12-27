@@ -562,7 +562,7 @@ impl Code for Program {
             }
             out.push('\n');
         }
-        out.push_str("\t.ident \"orc 0.1.0\"\n");
+        out.push_str("\t.ident \"asjcc 0.1.0\"\n");
         out.push_str("\t.section .note.GNU-stack,\"\",@progbits\n");
         std::fs::write(filepath, out).unwrap();
     }

@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# Runs orc's tests on CheriBSD, where every pointer is a capability.
+# Runs asjcc's tests on CheriBSD, where every pointer is a capability.
 #
 # Usage: CHERIBSD=<dir> OPENSBI=<file> scripts/test_cheribsd.sh
 #

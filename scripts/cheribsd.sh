@@ -6,7 +6,7 @@
 #
 # These can be set too:
 #
-#   CC        the compiler to test, instead of a release build of orc
+#   CC        the compiler to test, instead of a release build of asjcc
 #   MAKEFS    CheriBSD's makefs, if it isn't in the PATH
 #   TIMEOUT   how many seconds to wait
 #

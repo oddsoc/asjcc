@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# Compiles SQLite with orc and runs some queries with it on CheriBSD, checking
+# Compiles SQLite with asjcc and runs some queries with it on CheriBSD, checking
 # that they give the same results as when it's compiled with gcc for this machine.
 #
 # Usage: CHERIBSD=<dir> OPENSBI=<file> SQLITE=<dir> scripts/test_cheribsd_sqlite.sh

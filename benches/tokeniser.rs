@@ -1,6 +1,6 @@
+use asjcc::preprocessing::*;
+use asjcc::tokenising::*;
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
-use orc::preprocessing::*;
-use orc::tokenising::*;
 use std::fs;
 use std::hint::black_box;
 

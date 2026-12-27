@@ -20,10 +20,10 @@ tests_in() {
     ls "tests/$1"/*.c | grep -v '_other\.c$'
 }
 
-# Uses a release build of orc if CC isn't set.
+# Uses a release build of asjcc if CC isn't set.
 choose_compiler() {
     if [ -z "$CC" ]; then
         cargo build -r || exit 1
-        CC=target/release/orc
+        CC=target/release/asjcc
     fi
 }

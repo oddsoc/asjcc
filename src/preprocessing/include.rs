@@ -36,7 +36,7 @@ use crate::tokenising::TokenTag;
 
 // The headers which are part of the compiler, which look as if they're in a
 // directory with this name.
-const OWN_DIRECTORY: &str = "<orc>";
+const OWN_DIRECTORY: &str = "<asjcc>";
 
 const OWN_HEADERS: [(&str, &str); 9] = [
     ("cheriintrin.h", include_str!("../../include/cheriintrin.h")),
@@ -71,7 +71,7 @@ impl Directories {
 
     // Looks for the C library's headers somewhere other than in /.
     pub fn set_sysroot(&mut self, sysroot: &Path) {
-        // Those which orc has itself come first.
+        // Those which asjcc has itself come first.
         for path in &mut self.paths[self.nr_added + 1..] {
             if let Ok(rest) = path.strip_prefix("/") {
                 *path = sysroot.join(rest);
@@ -555,7 +555,7 @@ mod tests {
         check(
             &[
                 ("a.c", "#include <float.h>\n#include_next \"b.h\""),
-                ("<orc>/float.h", "own\n#include_next <float.h>"),
+                ("<asjcc>/float.h", "own\n#include_next <float.h>"),
                 ("/usr/local/include/float.h", "next"),
                 ("b.h", "b"),
             ],

@@ -7,7 +7,7 @@
 # With a pattern, such as pr2 or execute/ieee, only tests with it in their names
 # are run. These can be set too:
 #
-#   CC           the compiler to test, instead of a release build of orc
+#   CC           the compiler to test, instead of a release build of asjcc
 #   JOBS         how many tests to run at once
 #   GCC_VERSION  which release of GCC to take the tests from
 #
@@ -31,7 +31,7 @@ RESULTS=$DIR/results.txt
 
 if [ -z "$CC" ]; then
     cargo build -r || exit 1
-    CC=target/release/orc
+    CC=target/release/asjcc
 fi
 CC=$(realpath "$(command -v "$CC")") || exit 1
 export CC

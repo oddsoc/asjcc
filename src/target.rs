@@ -111,13 +111,13 @@ macro_rules! riscv64_purecap_macros {
 #define __intcap_t __intcap
 #define __uintcap_t unsigned __intcap
 #define __capability
-#define __has_feature(name) __orc_feature_##name
-#define __has_extension(name) __orc_feature_##name
-#define __orc_feature_capabilities 1
-#define __orc_feature_c_alignas 1
-#define __orc_feature_c_generic_selections 1
-#define __orc_feature_c_static_assert 1
-#define __orc_feature_c_thread_local 1
+#define __has_feature(name) __asjcc_feature_##name
+#define __has_extension(name) __asjcc_feature_##name
+#define __asjcc_feature_capabilities 1
+#define __asjcc_feature_c_alignas 1
+#define __asjcc_feature_c_generic_selections 1
+#define __asjcc_feature_c_static_assert 1
+#define __asjcc_feature_c_thread_local 1
 "#
             ),
             $others

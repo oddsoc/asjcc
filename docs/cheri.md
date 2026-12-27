@@ -11,15 +11,15 @@ They use the [RISC-V backend](riscv64.md) with a different ABI. The main README 
 
 ## Types
 
-A pointer is 16 bytes, and has to be aligned to 16 for the tag to be kept. A `long` is still 8, and so is `size_t`, because an address is still 64 bits. orc's own check for whether a target has capabilities is that a pointer is bigger than a `long`.
+A pointer is 16 bytes, and has to be aligned to 16 for the tag to be kept. A `long` is still 8, and so is `size_t`, because an address is still 64 bits. asjcc's own check for whether a target has capabilities is that a pointer is bigger than a `long`.
 
-`uintptr_t` can't be a `long` any more, since converting a pointer to one and back would lose the tag. There's a type for this, `__uintcap_t`, called `IntCap` in the code. It does arithmetic as a 64-bit integer but remembers which capability it came from. [air.md](air.md#capabilities) says how orc picks the capability when there are two operands.
+`uintptr_t` can't be a `long` any more, since converting a pointer to one and back would lose the tag. There's a type for this, `__uintcap_t`, called `IntCap` in the code. It does arithmetic as a 64-bit integer but remembers which capability it came from. [air.md](air.md#capabilities) says how asjcc picks the capability when there are two operands.
 
 ## Bounds
 
-The interesting part for a compiler is where bounds come from. `malloc` sets them on what it returns. For globals, the linker writes capabilities into a table with the size of each symbol, and code loads them from there with `lgy`. For that to work every symbol needs a size, and the linker doesn't see local labels. So names like `.LS0` become `__orc_S0` on these targets.
+The interesting part for a compiler is where bounds come from. `malloc` sets them on what it returns. For globals, the linker writes capabilities into a table with the size of each symbol, and code loads them from there with `lgy`. For that to work every symbol needs a size, and the linker doesn't see local labels. So names like `.LS0` become `__asjcc_S0` on these targets.
 
-Variables on the stack are up to orc. When a program takes the address of one, the backend adds an instruction to set the bounds. For example, in this function:
+Variables on the stack are up to asjcc. When a program takes the address of one, the backend adds an instruction to set the bounds. For example, in this function:
 
 ```c
 int pick(int n) { int t[4]; t[n] = n; return t[n]; }
@@ -64,7 +64,7 @@ CheriBSD's ABI differs in two ways. Each is a flag on `RiscvAbi`.
 
 A function doesn't use the stack pointer to get at its arguments on the stack. The caller passes a capability in `t6` which only covers those arguments (`has_bounded_args`), so a function can't go wandering through its caller's frame. The function moves it to `t0` before setting up its own frame, because the prologue needs `t6`. When there isn't anything on the stack for a variadic function, or one without a prototype, the caller passes zero.
 
-Thread-local variables are reached through a table which each thread has, with a capability for every variable (`has_thread_table`). On the bare-metal target, the address is made from `tp` and orc sets the bounds itself.
+Thread-local variables are reached through a table which each thread has, with a capability for every variable (`has_thread_table`). On the bare-metal target, the address is made from `tp` and asjcc sets the bounds itself.
 
 ## Builtins
 

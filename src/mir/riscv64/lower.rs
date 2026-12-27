@@ -210,7 +210,7 @@ impl MirGenerator {
     // capability for it can access. It doesn't know about local labels.
     fn symbol_name(&self, name: &str) -> String {
         match name.strip_prefix(".L") {
-            Some(name) if self.is_purecap => format!("__orc_{name}"),
+            Some(name) if self.is_purecap => format!("__asjcc_{name}"),
             _ => name.to_string(),
         }
     }

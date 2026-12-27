@@ -1,5 +1,5 @@
-#ifndef __ORC_TGMATH_H
-#define __ORC_TGMATH_H
+#ifndef __ASJCC_TGMATH_H
+#define __ASJCC_TGMATH_H
 
 #include <math.h>
 

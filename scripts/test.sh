@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# Runs the book's tests and orc's own, with and without the simd feature.
+# Runs the book's tests and asjcc's own, with and without the simd feature.
 #
 # Usage: scripts/test.sh [<chapter> [<stage>]]
 #
@@ -177,7 +177,7 @@ test_riscv64() {
 
 # test_build [<cargo option>...]
 test_build() {
-    local cc=target/$profile/orc
+    local cc=target/$profile/asjcc
     echo "=== Build + test ${*:-without features} ==="
     cargo build --profile $cargo_profile "$@" 2>&1 || exit 1
     cargo test -q --lib "$@" 2>&1 || fail "cargo test $*"
@@ -192,7 +192,7 @@ mkdir -p $OUT || exit 1
 
 # A debug build is quicker to make, if there isn't a release build already.
 profile=release cargo_profile=release
-[ -f target/release/orc ] || profile=debug cargo_profile=dev
+[ -f target/release/asjcc ] || profile=debug cargo_profile=dev
 
 test_build
 test_build --features simd

@@ -1,28 +1,20 @@
-# orc
+# asjcc
 
-**orc** is an in-development C compiler based on the book *Writing a C Compiler* by Nora Sandler.
+> **Note:** asjcc began as an implementation of the compiler in *Writing a C Compiler* by Nora Sandler. The book chapters can be found on the [`book`](https://github.com/oddsoc/asjcc/tree/book) branch.
 
-The compiler currently supports all C language features required to pass the book's official test suite up through **chapter 20**, including every extra-credit feature. I have also added support for some features not covered by the book, for example, orc can handle lazy array initialisers with nested brackets omitted (see tests/diagnostics/array_decls.c for examples that are handled).
-
-The long-term vision for orc is to serve as a playground for exploring language design. For now, I am focussed on working through the book with a secondary goal of learning Rust as I go along.
-
-Each chapter corresponds to a single commit in the repository, the only exception is chapters 6 and 7 — the test cases for chapter 7 passed as a side effect of changes I made for chapter 6 (oops!). 
-
-To keep the history aligned with the book, commits are limited to chapter completions. Each commit will contain the changes needed to pass the chapter's test cases and will also incorporate any refactoring, bug fixes, and general improvements made since completing the previous chapter.
-
-While the implementation mostly follows the book’s approach, some areas differ, orc has a hand written tokeniser for example (for more on that see [performance](#tokeniser-performance)).
+**asjcc** is an in-development C compiler, written in Rust. The long-term vision is for it to serve as a playground for exploring language design.
 
 ---
 
 ## Current Limitations
 
-orc runs on Linux on x86_64. It can compile for that, or for Linux on 64-bit RISC-V with `--target=riscv64-linux-gnu`, which doesn't support `-g` yet. There's also experimental support for [CHERI](#cheri).
+asjcc runs on Linux on x86_64. It can compile for that, or for Linux on 64-bit RISC-V with `--target=riscv64-linux-gnu`, which doesn't support `-g` yet. There's also experimental support for [CHERI](#cheri).
 
 ---
 
 ## Building
 
-orc targets stable Rust (edition **2024**) and depends only on the Rust standard library and unicode-ident crate. However, the preprocessor and tokeniser can take advantage of SIMD acceleration when built with the nightly Rust compiler - just enable the "simd" feature. 
+asjcc targets stable Rust (edition **2024**) and depends only on the Rust standard library and unicode-ident crate. However, the preprocessor and tokeniser can take advantage of SIMD acceleration when built with the nightly Rust compiler - just enable the "simd" feature. 
 
 To build without SIMD acceleration:
 
@@ -38,7 +30,7 @@ cargo +nightly build -r --features "simd"
 
 ## Tests
 
-`scripts/test.sh` runs the book's tests and orc's own. The ones for RISC-V are only run if `riscv64-linux-gnu-gcc` and `qemu-riscv64` are installed, and the ones for CHERI if [its tools](#cheri) are.
+`scripts/test.sh` runs the book's tests and asjcc's own. The ones for RISC-V are only run if `riscv64-linux-gnu-gcc` and `qemu-riscv64` are installed, and the ones for CHERI if [its tools](#cheri) are.
 
 To add a test, put it in the right directory in `tests` and it will be run:
 
@@ -80,53 +72,53 @@ cargo bench --bench tokeniser
 ## Usage
 
 ```
-orc [options] <file.c> [<file.c> ...]
+asjcc [options] <file.c> [<file.c> ...]
 ```
 
-orc compiles one or more C source files into an executable. It calls out to `cc` (gcc or clang) to assemble and link, so a C toolchain must be installed on your system.
+asjcc compiles one or more C source files into an executable. It calls out to `cc` (gcc or clang) to assemble and link, so a C toolchain must be installed on your system.
 
 ### Examples
 
 Compile a single file — produces an executable named `prog` in the current directory:
 
 ```bash
-orc prog.c
+asjcc prog.c
 ```
 
 Compile and write the output to a specific path:
 
 ```bash
-orc -o build/my_program src/main.c
+asjcc -o build/my_program src/main.c
 ```
 
 Compile to an object file without linking:
 
 ```bash
-orc -c prog.c
+asjcc -c prog.c
 ```
 
 Produce assembly output (`prog.s` written next to the source file):
 
 ```bash
-orc -S prog.c
+asjcc -S prog.c
 ```
 
 Compile multiple source files into a single executable:
 
 ```bash
-orc -o my_app src/a.c src/b.c src/c.c
+asjcc -o my_app src/a.c src/b.c src/c.c
 ```
 
 Link against an external library:
 
 ```bash
-orc -lm -o math_app main.c
+asjcc -lm -o math_app main.c
 ```
 
 Compile for 64-bit RISC-V, and run the result with QEMU. This needs a cross compiler, `riscv64-linux-gnu-gcc`, to assemble and link, and its C library's headers in `/usr/riscv64-linux-gnu/include`:
 
 ```bash
-orc --target=riscv64-linux-gnu -o prog prog.c
+asjcc --target=riscv64-linux-gnu -o prog prog.c
 qemu-riscv64 -L /usr/riscv64-linux-gnu ./prog
 ```
 
@@ -137,7 +129,7 @@ With `--target=riscv64y-none-elf` every pointer is a CHERI capability, which can
 It needs a `clang`, `lld` and `qemu-system-riscv64y` which are for that extension. These have been tested: the `rvy-0910-wip` branch of [LLVM](https://github.com/Capabilities-Limited/cheri-alliance-llvm-project), and its version of [QEMU](https://github.com/Capabilities-Limited/cheri-alliance-qemu). `tests/purecap/bare` has an example of what a program needs to start:
 
 ```bash
-orc --target=riscv64y-none-elf -c -o prog.o prog.c
+asjcc --target=riscv64y-none-elf -c -o prog.o prog.c
 ```
 
 `uintptr_t` can hold a capability, as it's `__uintcap_t`, so a pointer which is converted to it and back can still be used. `<cheriintrin.h>` has functions for looking at capabilities and limiting them, such as `cheri_length_get` and `cheri_bounds_set`.
@@ -145,17 +137,17 @@ orc --target=riscv64y-none-elf -c -o prog.o prog.c
 `--target=riscv64y-unknown-freebsd` is for programs which run on [CheriBSD](https://www.cheribsd.org), and has to be told where its headers and libraries are:
 
 ```bash
-orc --target=riscv64y-unknown-freebsd --sysroot=<dir> -o prog prog.c
+asjcc --target=riscv64y-unknown-freebsd --sysroot=<dir> -o prog prog.c
 ```
 
-`scripts/test_cheribsd.sh` starts CheriBSD with QEMU and runs orc's tests there. It explains what it needs. The `cheri-rv64y-0910` branch of [CheriBSD](https://github.com/CTSRD-CHERI/cheribsd) has been tested.
+`scripts/test_cheribsd.sh` starts CheriBSD with QEMU and runs asjcc's tests there. It explains what it needs. The `cheri-rv64y-0910` branch of [CheriBSD](https://github.com/CTSRD-CHERI/cheribsd) has been tested.
 
 `scripts/test_cheribsd_sqlite.sh` compiles SQLite and runs some queries with it there, checking the results against gcc's.
 
 Debug a program with GDB:
 
 ```bash
-orc -g -o prog prog.c
+asjcc -g -o prog prog.c
 gdb ./prog
 ```
 

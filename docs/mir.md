@@ -45,6 +45,6 @@ Then it goes like this:
 
 Registers that would have to be saved are chosen last, so a small function usually doesn't save any.
 
-A textbook allocator would then add loads and stores for whatever went on the stack and start again. orc keeps a few registers aside for that instead, and never allocates them. Those registers are lost even to functions that don't need them, but there's only ever one pass.
+A textbook allocator would then add loads and stores for whatever went on the stack and start again. asjcc keeps a few registers aside for that instead, and never allocates them. Those registers are lost even to functions that don't need them, but there's only ever one pass.
 
 The number of uses doesn't take loops into account, so a value used once in an inner loop looks cheaper than one used twice outside it.

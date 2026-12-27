@@ -1,4 +1,4 @@
-# How orc works
+# How asjcc works
 
 These notes describe how the compiler is put together, for anyone who's about to change it. The code has the details.
 
@@ -17,7 +17,7 @@ A file goes through these stages in order:
 
 There are two backends. [x86_64.md](x86_64.md) covers x86-64 Linux, along with the debug information, which only that target has. [riscv64.md](riscv64.md) covers 64-bit RISC-V Linux. The two CHERI targets share the RISC-V backend, and what's different about them is in [cheri.md](cheri.md).
 
-orc stops at assembly. Assembling and linking are done by whatever C toolchain the target uses.
+asjcc stops at assembly. Assembling and linking are done by whatever C toolchain the target uses.
 
 ## The driver
 
@@ -37,7 +37,7 @@ These options stop early, which helps when working out which stage has gone wron
 
 `src/target.rs` has the list of targets. Each one says which ABI it uses, which macros are predefined, where the system headers are, how to run the linker, and which backend to use.
 
-The front end can't ignore the target completely. The type of `40000000000` depends on the size of a `long`, `sizeof` has to be known while parsing, and preprocessing `#if` needs the predefined macros. What it needs is behind the `Abi` trait in `src/abi.rs`. The driver sets the ABI once before doing anything else, and `abi()` returns it from anywhere. It's a global because nearly every function that touches a type would need it otherwise. It also means that one run of orc can only compile for one target.
+The front end can't ignore the target completely. The type of `40000000000` depends on the size of a `long`, `sizeof` has to be known while parsing, and preprocessing `#if` needs the predefined macros. What it needs is behind the `Abi` trait in `src/abi.rs`. The driver sets the ABI once before doing anything else, and `abi()` returns it from anywhere. It's a global because nearly every function that touches a type would need it otherwise. It also means that one run of asjcc can only compile for one target.
 
 ## Things used throughout
 

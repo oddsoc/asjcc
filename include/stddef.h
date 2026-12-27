@@ -9,8 +9,8 @@
 #define __need_wchar_t
 #define __need_NULL
 
-#ifndef __ORC_STDDEF_H
-#define __ORC_STDDEF_H
+#ifndef __ASJCC_STDDEF_H
+#define __ASJCC_STDDEF_H
 
 typedef struct {
     long long __ll;

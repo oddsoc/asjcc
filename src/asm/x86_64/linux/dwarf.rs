@@ -39,7 +39,7 @@ use crate::types::{
     as_base_type, is_signed, qualifiers_of, size_of, unqualified_type,
 };
 
-const PRODUCER: &str = "orc 0.1.0";
+const PRODUCER: &str = "asjcc 0.1.0";
 const LANG_C99: u64 = 0x0c;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

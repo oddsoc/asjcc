@@ -1,12 +1,12 @@
 #!/bin/bash
 
-# Runs orc's tests where every pointer is a CHERI capability, on an emulator with
+# Runs asjcc's tests where every pointer is a CHERI capability, on an emulator with
 # no operating system. tests/purecap/bare has what they need instead of one.
 #
 # This needs the versions of clang, lld and QEMU which are for CHERI's RVY
 # extension, and does nothing without them. These can be set:
 #
-#   CC            the compiler to test, instead of a release build of orc
+#   CC            the compiler to test, instead of a release build of asjcc
 #   PURECAP_LIBS  the functions for long doubles, which some of the tests need
 
 source "$(dirname "$0")/common.sh"

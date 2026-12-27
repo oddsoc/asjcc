@@ -683,6 +683,6 @@ fn emit(filepath: &str, stage: &MirStage) {
         file.write_all(dwarf.finish().as_bytes()).unwrap();
     }
 
-    writeln!(file, "\t.ident\t\"orc 0.1.0\"").unwrap();
+    writeln!(file, "\t.ident\t\"asjcc 0.1.0\"").unwrap();
     writeln!(file, "\t.section .note.GNU-stack,\"\",@progbits").unwrap();
 }

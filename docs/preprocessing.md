@@ -14,7 +14,7 @@ int NAME(fo, o)(int n)
 }
 ```
 
-`orc -E` prints this:
+`asjcc -E` prints this:
 
 ```c
 # 4 "pp.c"
@@ -52,11 +52,11 @@ A definition is split into parts when it's defined: plain tokens, parameters, `#
 
 Most of the predefined macros are ordinary text. `predefined.rs` puts together a file called `<built-in>` full of `#define` lines and reads it before anything else, and `-D` and `-U` are turned into another called `<command line>`. The few which need code, such as `__LINE__` and `__has_include`, are in `macros.rs`.
 
-orc defines `__TINYC__`. glibc's headers remove every use of `__attribute__` for a compiler they don't recognise, which would silently drop `packed`, and TCC is one of the compilers they make an exception for.
+asjcc defines `__TINYC__`. glibc's headers remove every use of `__attribute__` for a compiler they don't recognise, which would silently drop `packed`, and TCC is one of the compilers they make an exception for.
 
 ## Includes
 
-Headers are looked for next to the file which includes them (for `"..."`), then in the `-I` directories, then among orc's own headers, then in the system directories. orc's own are the ones a compiler has to supply, such as `stdarg.h` and `stddef.h`. They're built into the executable.
+Headers are looked for next to the file which includes them (for `"..."`), then in the `-I` directories, then among asjcc's own headers, then in the system directories. asjcc's own are the ones a compiler has to supply, such as `stdarg.h` and `stddef.h`. They're built into the executable.
 
 A file with an include guard is recognised as having one the first time it's read, provided that nothing is outside the `#ifndef` and `#endif`. Including it again does nothing if the guard is still defined. `#pragma once` works by device and inode, so a link to the file counts as the same file.
 
