@@ -1,0 +1,45 @@
+# Type checking and analysis
+
+Three passes run over the AST once it's been parsed. They're separate pieces of code but share one walk:
+
+```rust
+let mut passes = ((TypeAnnotator::new(), Analyser::new()), Folder::new());
+passes.walk_roots(stage)
+```
+
+A pass can do something on the way into a node, or after its children, or both. The type annotator works on the way in, asking for the types of children when it needs them. The folder works on the way out, when the children have already been folded. A pass on the left of a tuple sees each node before the one on its right, so the analyser always has types to look at.
+
+Unlike the parser, these stop at the first error.
+
+## Types
+
+`TypeRef` in `src/types.rs` is an `Rc<Type>`. A type has a kind, a size, an alignment, some flags for things like signedness and qualifiers, and for a derived type, the type it's made from.
+
+A few choices which aren't obvious:
+
+- Qualifiers on an array are kept on its elements, which is what C says they apply to.
+- Two structs are the same type only if they're the same definition. The layout is filled in when the definition is complete, and everything that refers to the struct sees it.
+- An enum is the same as its integer type. The enum it came from is kept, but only so a debugger can be told about it.
+- A bit-field's position is a number of bits from the start of the struct.
+
+## The type annotator
+
+This gives every expression a type and checks that operands make sense. Where C converts something implicitly, it adds a cast to the tree. After this pass no conversion is hidden, and generating code for an addition only has to deal with two operands of the same type.
+
+The declarations of each function and variable with linkage are compared at the end, by `verify_decls`. It can't be done as they're reached because a later declaration can complete the type of an earlier one, as with `extern int a[];` and `int a[10];`. If several are wrong, the first one in the file is reported.
+
+## The analyser
+
+`src/semantics.rs` checks what's left: names that don't exist, assigning to something that isn't an lvalue, a `break` outside a loop, a `goto` without a label, two cases with the same value, a static initialiser that isn't constant.
+
+## The folder
+
+`src/expr.rs` evaluates constant expressions. This always runs, whatever the optimisation options, because C requires it for case labels and static initialisers.
+
+An address can be constant as well. `&array[3].x` isn't a number until the program is linked, but it's a known distance from `array`. `const_address` finds the symbol and the offset, and those end up in the data section for the linker to fill in.
+
+There's a second folder in the optimiser. That one works on AIR, and catches constants which only show up once variables have been looked through.
+
+## long double
+
+Rust doesn't have a type for `long double`, and the format depends on the target: x87 extended precision on x86-64, IEEE quad on RISC-V. `src/long_double.rs` does the arithmetic in software and rounds every result to the target's format. The answers are the same whichever machine orc runs on.
