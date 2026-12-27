@@ -1,33 +1,33 @@
-tests/static_assert_errors.c:2:1: error: static assertion failed: at file scope
+tests/diagnostics/static_assert_errors.c:2:1: error: static assertion failed: at file scope
   1 │  /* Checks the errors for static assertions. There's one on each marked line. */
   2 │  _Static_assert(1 == 2, "at file scope"); /* here */
     │  ~~~~~~~~~~~~~^
-tests/static_assert_errors.c:6:5: error: static assertion failed: in a "struct"
+tests/diagnostics/static_assert_errors.c:6:5: error: static assertion failed: in a "struct"
   4 │  struct s {
   5 │      int a;
   6 │      _Static_assert(sizeof(int) == 8, "in " "a \"struct\""); /* here */
     │      ~~~~~~~~~~~~~^
-tests/static_assert_errors.c:11:1: error: not a const expression
+tests/diagnostics/static_assert_errors.c:11:1: error: not a const expression
   9 │  
  10 │  int n = 1;
  11 │  _Static_assert(n, "not constant"); /* here */
     │  ~~~~~~~~~~~~~^
-tests/static_assert_errors.c:12:1: error: not a const expression
+tests/diagnostics/static_assert_errors.c:12:1: error: not a const expression
  10 │  int n = 1;
  11 │  _Static_assert(n, "not constant"); /* here */
  12 │  _Static_assert(1.0, "not an integer"); /* here */
     │  ~~~~~~~~~~~~~^
-tests/static_assert_errors.c:13:17: error: unexpected token ')'
+tests/diagnostics/static_assert_errors.c:13:17: error: unexpected token ')'
  11 │  _Static_assert(n, "not constant"); /* here */
  12 │  _Static_assert(1.0, "not an integer"); /* here */
  13 │  _Static_assert(1); /* here */
     │                  ^
-tests/static_assert_errors.c:14:19: error: expected a message in quotes
+tests/diagnostics/static_assert_errors.c:14:19: error: expected a message in quotes
  12 │  _Static_assert(1.0, "not an integer"); /* here */
  13 │  _Static_assert(1); /* here */
  14 │  _Static_assert(1, 2); /* here */
     │                    ^
-tests/static_assert_errors.c:18:5: error: static assertion failed: in a block
+tests/diagnostics/static_assert_errors.c:18:5: error: static assertion failed: in a block
  16 │  int main(void) {
  17 │      struct s s = {1, 2};
  18 │      _Static_assert(0, "in a block"); /* here */

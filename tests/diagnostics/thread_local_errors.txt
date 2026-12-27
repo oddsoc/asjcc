@@ -1,39 +1,39 @@
-tests/thread_local_errors.c:3:1: error: only variables with static storage can be thread-local
+tests/diagnostics/thread_local_errors.c:3:1: error: only variables with static storage can be thread-local
   1 │  /* Each line with a comment has a mistake with _Thread_local. */
   2 │  _Thread_local int a;
   3 │  _Thread_local int b(void);      /* a function */
     │  ~~~~~~~~~~~~^
-tests/thread_local_errors.c:4:1: error: only variables with static storage can be thread-local
+tests/diagnostics/thread_local_errors.c:4:1: error: only variables with static storage can be thread-local
   2 │  _Thread_local int a;
   3 │  _Thread_local int b(void);      /* a function */
   4 │  _Thread_local typedef int c;    /* a typedef */
     │  ~~~~~~~~~~~~^
-tests/thread_local_errors.c:5:7: error: only variables with static storage can be thread-local
+tests/diagnostics/thread_local_errors.c:5:7: error: only variables with static storage can be thread-local
   3 │  _Thread_local int b(void);      /* a function */
   4 │  _Thread_local typedef int c;    /* a typedef */
   5 │  int d(_Thread_local int a);     /* a parameter */
     │        ~~~~~~~~~~~~^
-tests/thread_local_errors.c:7:5: error: only variables with static storage can be thread-local
+tests/diagnostics/thread_local_errors.c:7:5: error: only variables with static storage can be thread-local
   5 │  int d(_Thread_local int a);     /* a parameter */
   6 │  struct e {
   7 │      _Thread_local int a;        /* a member */
     │      ~~~~~~~~~~~~^
-tests/thread_local_errors.c:9:12: error: not every declaration of 'a' is thread-local
+tests/diagnostics/thread_local_errors.c:9:12: error: not every declaration of 'a' is thread-local
   7 │      _Thread_local int a;        /* a member */
   8 │  };
   9 │  extern int a;                   /* it was thread-local before */
     │             ^
-tests/thread_local_errors.c:11:26: error: not every declaration of 'g' is thread-local
+tests/diagnostics/thread_local_errors.c:11:26: error: not every declaration of 'g' is thread-local
   9 │  extern int a;                   /* it was thread-local before */
  10 │  int g;
  11 │  extern _Thread_local int g;     /* it wasn't thread-local before */
     │                           ^
-tests/thread_local_errors.c:13:5: error: only variables with static storage can be thread-local
+tests/diagnostics/thread_local_errors.c:13:5: error: only variables with static storage can be thread-local
  11 │  extern _Thread_local int g;     /* it wasn't thread-local before */
  12 │  int h(void) {
  13 │      _Thread_local int b;        /* not static */
     │      ~~~~~~~~~~~~^
-tests/thread_local_errors.c:15:19: error: only variables with static storage can be thread-local
+tests/diagnostics/thread_local_errors.c:15:19: error: only variables with static storage can be thread-local
  13 │      _Thread_local int b;        /* not static */
  14 │      static _Thread_local int c;
  15 │      return sizeof(_Thread_local int);   /* a type name */

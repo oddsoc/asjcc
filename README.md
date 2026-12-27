@@ -2,7 +2,7 @@
 
 **orc** is an in-development C compiler based on the book *Writing a C Compiler* by Nora Sandler.
 
-The compiler currently supports all C language features required to pass the book's official test suite up through **chapter 20**, including every extra-credit feature. I have also added support for some features not covered by the book, for example, orc can handle lazy array initialisers with nested brackets omitted (see tests/array_decls.c for examples that are handled).
+The compiler currently supports all C language features required to pass the book's official test suite up through **chapter 20**, including every extra-credit feature. I have also added support for some features not covered by the book, for example, orc can handle lazy array initialisers with nested brackets omitted (see tests/diagnostics/array_decls.c for examples that are handled).
 
 The long-term vision for orc is to serve as a playground for exploring language design. For now, I am focussed on working through the book with a secondary goal of learning Rust as I go along.
 
@@ -39,6 +39,19 @@ cargo +nightly build -r --features "simd"
 ## Tests
 
 `scripts/test.sh` runs the book's tests and orc's own. The ones for RISC-V are only run if `riscv64-linux-gnu-gcc` and `qemu-riscv64` are installed, and the ones for CHERI if [its tools](#cheri) are.
+
+To add a test, put it in the right directory in `tests` and it will be run:
+
+| Directory | Tests |
+|---|---|
+| `portable` | Work for every target, even without an operating system. They return 0, or the number of the check which failed. |
+| `hosted` | The same, but need a whole C library. A second file for a test ends with `_other.c`. |
+| `c23` | The same, but need `-std=c23`. |
+| `preprocessor` | The same, but need some `-D`, `-U` and `-I` options. They're also tried with `-E`. |
+| `diagnostics` | Are only validated. What that should print is in a `.txt` file with the same name. |
+| `debug` | Is debugged with GDB. |
+| `purecap` | Are for CHERI, and are run by `scripts/test_purecap.sh`. |
+| `cheribsd` | Are only for CheriBSD, and are run by `scripts/test_cheribsd.sh`. |
 
 ## GCC's torture tests
 
@@ -121,7 +134,7 @@ qemu-riscv64 -L /usr/riscv64-linux-gnu ./prog
 
 With `--target=riscv64y-none-elf` every pointer is a CHERI capability, which can only be used to access what it points to. Going outside an array or a variable, or using a pointer which was made from a number, stops the program instead of doing something else. This is for version 0.9.10 or later of the RVY extension, and programs which run without an operating system.
 
-It needs a `clang`, `lld` and `qemu-system-riscv64y` which are for that extension. These have been tested: the `rvy-0910-wip` branch of [LLVM](https://github.com/Capabilities-Limited/cheri-alliance-llvm-project), and its version of [QEMU](https://github.com/Capabilities-Limited/cheri-alliance-qemu). `tests/purecap` has an example of what a program needs to start:
+It needs a `clang`, `lld` and `qemu-system-riscv64y` which are for that extension. These have been tested: the `rvy-0910-wip` branch of [LLVM](https://github.com/Capabilities-Limited/cheri-alliance-llvm-project), and its version of [QEMU](https://github.com/Capabilities-Limited/cheri-alliance-qemu). `tests/purecap/bare` has an example of what a program needs to start:
 
 ```bash
 orc --target=riscv64y-none-elf -c -o prog.o prog.c

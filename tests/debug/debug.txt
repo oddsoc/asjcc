@@ -1,19 +1,19 @@
-Breakpoint 1: file tests/debug.c, line 33.
-Breakpoint 2: file tests/debug.c, line 43.
-Breakpoint 3: file tests/debug.c, line 50.
-Breakpoint 4: file tests/debug.c, line 63.
+Breakpoint 1: file tests/debug/debug.c, line 33.
+Breakpoint 2: file tests/debug/debug.c, line 43.
+Breakpoint 3: file tests/debug/debug.c, line 50.
+Breakpoint 4: file tests/debug/debug.c, line 63.
 
-Breakpoint 1, leaf (n=7, text="first") at tests/debug.c:33
+Breakpoint 1, leaf (n=7, text="first") at tests/debug/debug.c:33
 33	    int doubled = n * 2; // leaf
 
 -- Called through a pointer
 n = 7
 text = "first"
-#0  leaf (n=7, text="first") at tests/debug.c:33
-#1  main () at tests/debug.c:76
+#0  leaf (n=7, text="first") at tests/debug/debug.c:33
+#1  main () at tests/debug/debug.c:76
 34	    return doubled + text[0];
 doubled = 14
-#1  main () at tests/debug.c:76
+#1  main () at tests/debug/debug.c:76
 76	    total += callback(total, node.name); // locals
 colour = GREEN
 node = {next = , at = {x = 3, y = -4}, low = 5, high = -6, name = "first"}
@@ -41,7 +41,7 @@ $7 = 8
 
 -- A variable which hides another
 
-Breakpoint 2, sum (n=4) at tests/debug.c:43
+Breakpoint 2, sum (n=4) at tests/debug/debug.c:43
 43	        result += n; // shadow
 n = 0
 i = 0
@@ -49,31 +49,31 @@ calls = 3
 unused = 0
 result = 0
 $8 = 0
-main () at tests/debug.c:77
+main () at tests/debug/debug.c:77
 77	    total += sum(4);
 Value returned is $9 = 14
 
 -- An aligned frame
 
-Breakpoint 1, leaf (n=21, text="aligned") at tests/debug.c:33
+Breakpoint 1, leaf (n=21, text="aligned") at tests/debug/debug.c:33
 33	    int doubled = n * 2; // leaf
-#0  leaf (n=21, text="aligned") at tests/debug.c:33
-#1  aligned (n=20) at tests/debug.c:59
-#2  main () at tests/debug.c:78
-#1  aligned (n=20) at tests/debug.c:59
+#0  leaf (n=21, text="aligned") at tests/debug/debug.c:33
+#1  aligned (n=20) at tests/debug/debug.c:59
+#2  main () at tests/debug/debug.c:78
+#1  aligned (n=20) at tests/debug/debug.c:59
 59	    return leaf(extra, buffer);
 buffer = "aligned", '\000' <repeats 56 times>
 extra = 21
 $10 = 0
-#0  leaf (n=21, text="aligned") at tests/debug.c:33
+#0  leaf (n=21, text="aligned") at tests/debug/debug.c:33
 33	    int doubled = n * 2; // leaf
-aligned (n=20) at tests/debug.c:59
+aligned (n=20) at tests/debug/debug.c:59
 59	    return leaf(extra, buffer);
 Value returned is $11 = 139
 
 -- Arguments on the stack
 
-Breakpoint 4, many (a=1, b=2, c=3, d=4, e=5, f=6, g=7, big=...) at tests/debug.c:63
+Breakpoint 4, many (a=1, b=2, c=3, d=4, e=5, f=6, g=7, big=...) at tests/debug/debug.c:63
 63	    return a + b + c + d + e + f + g + big.high; // many
 a = 1
 b = 2
@@ -86,10 +86,10 @@ big = {next = , at = {x = 3, y = -4}, low = 5, high = -6, name = "first"}
 
 -- Stops once, rather than each time round
 
-Breakpoint 3, loop (n=3) at tests/debug.c:50
+Breakpoint 3, loop (n=3) at tests/debug/debug.c:50
 50	    while (n > 0) {
-#0  loop (n=3) at tests/debug.c:50
-#1  main () at tests/debug.c:80
+#0  loop (n=3) at tests/debug/debug.c:50
+#1  main () at tests/debug/debug.c:80
 51	        n--;
 50	    while (n > 0) {
 $12 = 2

@@ -1,4 +1,4 @@
-/* What tests/purecap/start.S has for the tests which run without CheriBSD. */
+/* What tests/purecap/bare/start.S has for the tests which run without CheriBSD. */
 
 #include <cheriintrin.h>
 

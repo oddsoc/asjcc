@@ -1,5 +1,5 @@
-/* Checks #include and the directives which go with it, using -Itests/include
- * and -Itests/include/other. Returns the number of the failed check.
+/* Checks #include and the directives which go with it, using the directories in
+ * PREPROCESSOR_FLAGS in scripts/test.sh. Returns the number of the failed check.
  */
 #include <stdarg.h>
 #include <stddef.h>

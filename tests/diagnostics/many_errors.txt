@@ -1,0 +1,100 @@
+tests/diagnostics/many_errors.c:2:5: error: expected a name to declare
+  1 │  /* Has more errors than are shown. */
+  2 │  int = 1;
+    │      ^
+tests/diagnostics/many_errors.c:3:5: error: expected a name to declare
+  1 │  /* Has more errors than are shown. */
+  2 │  int = 1;
+  3 │  int = 1;
+    │      ^
+tests/diagnostics/many_errors.c:4:5: error: expected a name to declare
+  2 │  int = 1;
+  3 │  int = 1;
+  4 │  int = 1;
+    │      ^
+tests/diagnostics/many_errors.c:5:5: error: expected a name to declare
+  3 │  int = 1;
+  4 │  int = 1;
+  5 │  int = 1;
+    │      ^
+tests/diagnostics/many_errors.c:6:5: error: expected a name to declare
+  4 │  int = 1;
+  5 │  int = 1;
+  6 │  int = 1;
+    │      ^
+tests/diagnostics/many_errors.c:7:5: error: expected a name to declare
+  5 │  int = 1;
+  6 │  int = 1;
+  7 │  int = 1;
+    │      ^
+tests/diagnostics/many_errors.c:8:5: error: expected a name to declare
+  6 │  int = 1;
+  7 │  int = 1;
+  8 │  int = 1;
+    │      ^
+tests/diagnostics/many_errors.c:9:5: error: expected a name to declare
+  7 │  int = 1;
+  8 │  int = 1;
+  9 │  int = 1;
+    │      ^
+tests/diagnostics/many_errors.c:10:5: error: expected a name to declare
+  8 │  int = 1;
+  9 │  int = 1;
+ 10 │  int = 1;
+    │      ^
+tests/diagnostics/many_errors.c:11:5: error: expected a name to declare
+  9 │  int = 1;
+ 10 │  int = 1;
+ 11 │  int = 1;
+    │      ^
+tests/diagnostics/many_errors.c:12:5: error: expected a name to declare
+ 10 │  int = 1;
+ 11 │  int = 1;
+ 12 │  int = 1;
+    │      ^
+tests/diagnostics/many_errors.c:13:5: error: expected a name to declare
+ 11 │  int = 1;
+ 12 │  int = 1;
+ 13 │  int = 1;
+    │      ^
+tests/diagnostics/many_errors.c:14:5: error: expected a name to declare
+ 12 │  int = 1;
+ 13 │  int = 1;
+ 14 │  int = 1;
+    │      ^
+tests/diagnostics/many_errors.c:15:5: error: expected a name to declare
+ 13 │  int = 1;
+ 14 │  int = 1;
+ 15 │  int = 1;
+    │      ^
+tests/diagnostics/many_errors.c:16:5: error: expected a name to declare
+ 14 │  int = 1;
+ 15 │  int = 1;
+ 16 │  int = 1;
+    │      ^
+tests/diagnostics/many_errors.c:17:5: error: expected a name to declare
+ 15 │  int = 1;
+ 16 │  int = 1;
+ 17 │  int = 1;
+    │      ^
+tests/diagnostics/many_errors.c:18:5: error: expected a name to declare
+ 16 │  int = 1;
+ 17 │  int = 1;
+ 18 │  int = 1;
+    │      ^
+tests/diagnostics/many_errors.c:19:5: error: expected a name to declare
+ 17 │  int = 1;
+ 18 │  int = 1;
+ 19 │  int = 1;
+    │      ^
+tests/diagnostics/many_errors.c:20:5: error: expected a name to declare
+ 18 │  int = 1;
+ 19 │  int = 1;
+ 20 │  int = 1;
+    │      ^
+tests/diagnostics/many_errors.c:21:5: error: expected a name to declare
+ 19 │  int = 1;
+ 20 │  int = 1;
+ 21 │  int = 1;
+    │      ^
+tests/diagnostics/many_errors.c: too many errors, stopping now
