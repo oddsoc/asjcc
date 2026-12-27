@@ -57,7 +57,7 @@ int main(void) {
     long l = 9007199791611905;
     unsigned long ul = 18446744073709551615ul;
     unsigned long high = 0x8000008000000001ul;
-    char c = -3;
+    signed char c = -3;
     short s = 1234;
     float f = i;
     if (f != -7 || (float)u != 4294967296.0f) return 12;
@@ -70,7 +70,7 @@ int main(void) {
     f = 9223372036854775808.0f;
     if ((unsigned long)f != 9223372036854775808ul) return 18;
     f = -100.9f;
-    if ((int)f != -100 || (char)f != -100 || (short)f != -100) return 19;
+    if ((int)f != -100 || (signed char)f != -100 || (short)f != -100) return 19;
     double d = f;
     if (d == -100.9 || (float)d != f) return 20;
 

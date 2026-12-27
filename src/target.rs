@@ -26,13 +26,14 @@ use std::fmt::Debug;
 use crate::abi::Abi;
 use crate::air::tac::AirStage;
 use crate::mir::MirGenerator;
-use crate::mir::x86_64::sysv;
+use crate::mir::{riscv64, x86_64::sysv};
 
 // What the program is being compiled to run on.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
     #[default]
     X86_64Linux,
+    Riscv64Linux,
 }
 
 // A program which has been compiled, but hasn't been written as assembly yet.
@@ -54,10 +55,34 @@ const X86_64_LINUX_MACROS: &str = r#"
 #define __LDBL_MANT_DIG__ 64
 "#;
 
+const RISCV64_LINUX_MACROS: &str = r#"
+#define __riscv 1
+#define __riscv_xlen 64
+#define __riscv_flen 64
+#define __riscv_float_abi_double 1
+#define __riscv_mul 1
+#define __riscv_div 1
+#define __riscv_muldiv 1
+#define __riscv_atomic 1
+#define __riscv_fdiv 1
+#define __riscv_fsqrt 1
+#define __riscv_compressed 1
+#define __riscv_cmodel_medany 1
+#define __CHAR_UNSIGNED__ 1
+#define __linux__ 1
+#define __linux 1
+#define __gnu_linux__ 1
+#define __unix__ 1
+#define __unix 1
+#define __ELF__ 1
+#define __LDBL_MANT_DIG__ 113
+"#;
+
 impl Target {
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
             "x86_64-linux-gnu" => Some(Self::X86_64Linux),
+            "riscv64-linux-gnu" => Some(Self::Riscv64Linux),
             _ => None,
         }
     }
@@ -65,7 +90,13 @@ impl Target {
     pub fn abi(self) -> &'static dyn Abi {
         match self {
             Self::X86_64Linux => &sysv::SysvAbi,
+            Self::Riscv64Linux => &riscv64::Lp64dAbi,
         }
+    }
+
+    // Whether information for debuggers can be written.
+    pub fn has_debug_info(self) -> bool {
+        self == Self::X86_64Linux
     }
 
     // Defines the macros which other targets don't have, or have other values
@@ -73,6 +104,7 @@ impl Target {
     pub fn macros(self) -> &'static str {
         match self {
             Self::X86_64Linux => X86_64_LINUX_MACROS,
+            Self::Riscv64Linux => RISCV64_LINUX_MACROS,
         }
     }
 
@@ -84,6 +116,7 @@ impl Target {
                 "/usr/include/x86_64-linux-gnu",
                 "/usr/include",
             ],
+            Self::Riscv64Linux => &["/usr/riscv64-linux-gnu/include"],
         }
     }
 
@@ -91,6 +124,7 @@ impl Target {
     pub fn linker(self) -> (&'static str, &'static [&'static str]) {
         match self {
             Self::X86_64Linux => ("cc", &["-no-pie"]),
+            Self::Riscv64Linux => ("riscv64-linux-gnu-gcc", &["-no-pie"]),
         }
     }
 
@@ -98,6 +132,9 @@ impl Target {
         match self {
             Self::X86_64Linux => {
                 Box::new(sysv::mir::MirGenerator::new().lower(stage))
+            }
+            Self::Riscv64Linux => {
+                Box::new(riscv64::lower::MirGenerator::new().lower(stage))
             }
         }
     }

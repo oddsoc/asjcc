@@ -21,6 +21,7 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
+use crate::long_double::Format;
 use crate::mir::abi::Abi;
 use crate::types::{
     TypeRef, array_type, int_type, pointer_type, struct_type_with, void_type,
@@ -59,6 +60,9 @@ impl Abi for SysvAbi {
     }
     fn char_alignment(&self) -> usize {
         1
+    }
+    fn is_char_signed(&self) -> bool {
+        true
     }
     fn short_size(&self) -> usize {
         2
@@ -101,6 +105,9 @@ impl Abi for SysvAbi {
     }
     fn long_double_alignment(&self) -> usize {
         16
+    }
+    fn long_double_format(&self) -> Format {
+        Format::Extended
     }
     fn void_size(&self) -> usize {
         1

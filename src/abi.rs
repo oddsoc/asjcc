@@ -21,6 +21,7 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
+use crate::long_double::Format;
 use crate::types::TypeRef;
 use std::sync::OnceLock;
 
@@ -29,6 +30,7 @@ pub trait Abi: Send + Sync {
     fn pointer_alignment(&self) -> usize;
     fn char_size(&self) -> usize;
     fn char_alignment(&self) -> usize;
+    fn is_char_signed(&self) -> bool;
     fn short_size(&self) -> usize;
     fn short_alignment(&self) -> usize;
     fn int_size(&self) -> usize;
@@ -43,6 +45,7 @@ pub trait Abi: Send + Sync {
     fn double_alignment(&self) -> usize;
     fn long_double_size(&self) -> usize;
     fn long_double_alignment(&self) -> usize;
+    fn long_double_format(&self) -> Format;
     fn void_size(&self) -> usize;
     fn void_alignment(&self) -> usize;
     fn function_size(&self) -> usize;

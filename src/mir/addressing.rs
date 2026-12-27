@@ -124,3 +124,52 @@ pub fn find_foldable(
 
     foldable
 }
+
+// How many times each variable is read.
+pub fn count_uses(tac: &TacArena, body: &[TacId]) -> HashMap<String, usize> {
+    let mut nr_uses = HashMap::new();
+    for id in body {
+        let Tac::Op(op) = &tac[*id] else {
+            continue;
+        };
+        for src in op.sources() {
+            if let Some(name) = pseudo_name(tac, src) {
+                *nr_uses.entry(name.to_string()).or_insert(0) += 1;
+            }
+        }
+    }
+    nr_uses
+}
+
+// The variables which have to stay in memory, as they're used by address.
+pub fn aliased_variables(
+    tac: &TacArena,
+    params: &[TacId],
+    body: &[TacId],
+) -> HashSet<String> {
+    let mut aliased: HashSet<String> = body
+        .iter()
+        .filter_map(|id| match &tac[*id] {
+            Tac::Op(Op::GetAddr { src, .. }) => Some(*src),
+            _ => None,
+        })
+        .filter_map(|src| pseudo_name(tac, src))
+        .map(str::to_string)
+        .collect();
+
+    if tac.keep_variables {
+        let set = body.iter().filter_map(|id| match &tac[*id] {
+            Tac::Op(op) => Some(op),
+            _ => None,
+        });
+        aliased.extend(
+            set.flat_map(|op| op.sources().into_iter().chain(op.target()))
+                .chain(params.iter().copied())
+                .filter_map(|id| pseudo_name(tac, id))
+                .filter(|name| tac.is_kept(name))
+                .map(str::to_string),
+        );
+    }
+
+    aliased
+}

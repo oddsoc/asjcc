@@ -28,7 +28,7 @@ use std::path::Path;
 
 use super::dwarf::{Dwarf, FunctionCode, fmt_cfi};
 use crate::air::tac::Section;
-use crate::asm::syntax::pad_inst;
+use crate::asm::syntax::{escape_ascii, pad_inst};
 use crate::debug::Line;
 use crate::mir::x86_64::sysv::mir::{
     FpuOp, Meta, Mir, MirArena, MirId, MirStage, Object, Op, Operand,
@@ -78,9 +78,7 @@ fn is_init_zero(arena: &MirArena, init: MirId) -> bool {
         Mir::Object(Object::InitInteger { value, .. }) => *value == 0,
         Mir::Object(Object::InitFloat(v)) => v.to_bits() == 0,
         Mir::Object(Object::InitDouble(v)) => v.to_bits() == 0,
-        Mir::Object(Object::InitLongDouble(v)) => {
-            v.sign_exponent == 0 && v.mantissa == 0
-        }
+        Mir::Object(Object::InitLongDouble(v)) => v.is_all_zeros(),
         Mir::Object(Object::InitString { value, .. }) => {
             value.iter().all(|b| *b == 0)
         }
@@ -497,21 +495,6 @@ fn fmt_extend(
     )
 }
 
-pub(super) fn escape_ascii(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len());
-    for &b in bytes {
-        match b {
-            b'"' | b'\\' => {
-                out.push('\\');
-                out.push(b as char);
-            }
-            0x20..=0x7E => out.push(b as char),
-            _ => write!(out, "\\{:03o}", b).unwrap(),
-        }
-    }
-    out
-}
-
 fn fmt_init_value(
     f: &mut std::fmt::Formatter<'_>,
     arena: &MirArena,
@@ -527,8 +510,9 @@ fn fmt_init_value(
             8
         }
         Mir::Object(Object::InitLongDouble(value)) => {
-            writeln!(f, "\t.quad 0x{:016x}", value.mantissa).unwrap();
-            writeln!(f, "\t.value 0x{:04x}", value.sign_exponent).unwrap();
+            let (sign_exponent, mantissa) = value.to_extended();
+            writeln!(f, "\t.quad 0x{:016x}", mantissa).unwrap();
+            writeln!(f, "\t.value 0x{:04x}", sign_exponent).unwrap();
             writeln!(f, "\t.zero 6").unwrap();
             16
         }

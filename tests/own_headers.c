@@ -73,7 +73,7 @@ int main(void) {
     if (smallest_long_double() != LDBL_TRUE_MIN) return 15;
     if (FLT_MIN / FLT_TRUE_MIN != 1 << (FLT_MANT_DIG - 1)) return 16;
     if (DBL_MIN / DBL_TRUE_MIN != 1L << (DBL_MANT_DIG - 1)) return 17;
-    if (LDBL_MIN / LDBL_TRUE_MIN != 1UL << (LDBL_MANT_DIG - 1)) return 18;
+    if (LDBL_MIN / LDBL_TRUE_MIN != 1 / LDBL_EPSILON) return 18;
     if (FLT_MAX == FLT_MAX * 2 || DBL_MAX == DBL_MAX * 2) return 19;
     if (LDBL_MAX == LDBL_MAX * 2) return 20;
     return 0;

@@ -72,7 +72,10 @@ fn usage(program: &str) {
     eprintln!("  -c                 Compile only; do not link");
     eprintln!("  -g                 Include information for debuggers");
     eprintln!("  -std=<standard>    Compile c17, the default, or c23");
-    eprintln!("  --target=<target>  Compile for x86_64-linux-gnu, the default");
+    eprintln!(
+        "  --target=<target>  Compile for x86_64-linux-gnu, the default,"
+    );
+    eprintln!("                     or riscv64-linux-gnu");
     eprintln!("  --optimize         Enable all of the optimisations below");
     eprintln!("  --fold-constants   Evaluate constant expressions");
     eprintln!("  --eliminate-unreachable-code");
@@ -198,6 +201,11 @@ pub fn parse_args(args: &[String]) -> (Vec<Translation>, Config) {
 
     if files.is_empty() {
         eprintln!("no source files provided.");
+        std::process::exit(1);
+    }
+
+    if config.debug && !config.target.has_debug_info() {
+        eprintln!("-g isn't supported for this target yet");
         std::process::exit(1);
     }
 

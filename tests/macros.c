@@ -33,7 +33,12 @@ int main(void) {
     if (!same(EXPANDED(MAX(1, JOIN(2, 3))), "((1) > (23) ? (1) : (23))")) return 5;
     if (NEGATE(-x1) EMPTY != 5) return 6;
     if (line != 26 || __LINE__ != 35) return 7;
-#if '\377' < 0 && -1 > 0u && 7 / 2 * 2 == 6
+#ifdef __CHAR_UNSIGNED__
+#define IS_NEGATIVE(c) ((c) == 255)
+#else
+#define IS_NEGATIVE(c) ((c) < 0)
+#endif
+#if IS_NEGATIVE('\377') && -1 > 0u && 7 / 2 * 2 == 6
     return 0;
 #else
     return 8;

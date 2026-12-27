@@ -23,7 +23,7 @@ int main(void) {
     if (!is("42 text x")) return 2;
 
     /* small types are promoted */
-    char c = -5;
+    signed char c = -5;
     unsigned char uc = 250;
     short s = -300;
     unsigned short us = 65535;

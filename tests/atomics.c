@@ -1,7 +1,7 @@
 /* Checks atomic loads and stores. Returns the number of the failed check. */
 #include <stddef.h>
 
-struct counts { char small; unsigned char byte; int *where; long big; };
+struct counts { signed char small; unsigned char byte; int *where; long big; };
 int calls;
 int *next(int *p) {
     calls++;

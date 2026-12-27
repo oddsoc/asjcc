@@ -28,7 +28,7 @@ use std::collections::HashMap;
 use std::fmt::Write;
 use std::rc::Rc;
 
-use super::asm::escape_ascii;
+use crate::asm::syntax::escape_ascii;
 use crate::debug::{
     DebugInfo, Function, Line, Place, Storage, Typedef, Variable,
 };

@@ -21,13 +21,13 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 
 use super::mir::*;
 use super::walk::MirVisitor;
-use crate::bitset::BitSet;
 use crate::errors::Error;
-use crate::flow::{self, Block, Flow};
+use crate::flow::Flow;
+use crate::mir::regalloc::{self, NodeId, OpInfo, Registers};
 use crate::walk::Pass;
 
 const GP_REGS: [Register; 12] = [
@@ -64,6 +64,12 @@ const XMM_REGS: [Register; 14] = [
 
 const NR_REGS: usize = GP_REGS.len() + XMM_REGS.len();
 
+const REGISTERS: Registers = Registers {
+    nr_int: GP_REGS.len(),
+    nr_fp: XMM_REGS.len(),
+    is_callee_saved: |node| node_reg(node).is_some_and(is_callee_saved),
+};
+
 fn is_callee_saved(reg: Register) -> bool {
     matches!(
         reg,
@@ -75,10 +81,6 @@ fn is_callee_saved(reg: Register) -> bool {
     )
 }
 
-// Something which can hold a value: the registers come first, followed by the
-// pseudo registers of the function.
-type NodeId = usize;
-
 fn node_reg(node: NodeId) -> Option<Register> {
     GP_REGS.iter().chain(&XMM_REGS).nth(node).copied()
 }
@@ -87,22 +89,12 @@ fn reg_node(reg: Register) -> Option<NodeId> {
     GP_REGS.iter().chain(&XMM_REGS).position(|r| *r == reg)
 }
 
-#[derive(Default)]
-struct OpInfo {
-    reads: Vec<NodeId>,
-    writes: Vec<NodeId>,
-    copy: Option<(NodeId, NodeId)>,
-}
-
 struct Function<'a> {
     stage: &'a MirStage,
     ops: Vec<OpInfo>,
-    blocks: Vec<Block>,
     // Indexed by node, after those for the registers.
     pseudos: Vec<usize>,
     nodes: HashMap<usize, NodeId>,
-    // The node which each has been merged with, or itself.
-    merged: Vec<NodeId>,
 }
 
 impl<'a> Function<'a> {
@@ -110,10 +102,8 @@ impl<'a> Function<'a> {
         let mut func = Self {
             stage,
             ops: Vec::new(),
-            blocks: Vec::new(),
             pseudos: Vec::new(),
             nodes: HashMap::new(),
-            merged: Vec::new(),
         };
 
         for id in body {
@@ -124,8 +114,6 @@ impl<'a> Function<'a> {
             func.ops.push(info);
         }
 
-        func.merged = (0..NR_REGS + func.pseudos.len()).collect();
-        func.find_blocks(body);
         func
     }
 
@@ -139,13 +127,6 @@ impl<'a> Function<'a> {
                 }))
             }
             _ => None,
-        }
-    }
-
-    fn is_fp(&self, node: NodeId) -> bool {
-        match self.pseudos.get(node.wrapping_sub(NR_REGS)) {
-            Some(id) => self.stage.pseudos[*id].is_fp,
-            None => node >= GP_REGS.len(),
         }
     }
 
@@ -271,9 +252,8 @@ impl<'a> Function<'a> {
         info
     }
 
-    fn find_blocks(&mut self, body: &[MirId]) {
-        let flow: Vec<Flow<MirId>> = body
-            .iter()
+    fn flow(&self, body: &[MirId]) -> Vec<Flow<MirId>> {
+        body.iter()
             .map(|id| match &self.stage.mir[*id] {
                 Mir::Meta(Meta::Label(_)) => Flow::Label(*id),
                 Mir::Op(Op::Jmp(label)) => Flow::Jump(vec![*label], false),
@@ -286,260 +266,7 @@ impl<'a> Function<'a> {
                 Mir::Op(Op::Ret(..)) => Flow::Jump(Vec::new(), false),
                 _ => Flow::Next,
             })
-            .collect();
-
-        self.blocks = flow::find_blocks(&flow);
-    }
-
-    fn find(&self, mut node: NodeId) -> NodeId {
-        while self.merged[node] != node {
-            node = self.merged[node];
-        }
-        node
-    }
-
-    fn update_live(&self, op: &OpInfo, live: &mut BitSet) {
-        for node in &op.writes {
-            live.remove(self.find(*node));
-        }
-        for node in &op.reads {
-            live.insert(self.find(*node));
-        }
-    }
-
-    // Finds what's live at the end of each block.
-    fn find_live(&self) -> Vec<BitSet> {
-        let none = vec![BitSet::empty(self.merged.len()); self.blocks.len()];
-        let live = flow::find_live(&self.blocks, none, |idx, live| {
-            for op in self.ops[self.blocks[idx].ops.clone()].iter().rev() {
-                self.update_live(op, live);
-            }
-        });
-
-        live.ends
-    }
-
-    fn interference(&self) -> Graph {
-        let is_fp: Vec<bool> =
-            (0..self.merged.len()).map(|n| self.is_fp(n)).collect();
-        let mut edges: Vec<Vec<NodeId>> = vec![Vec::new(); self.merged.len()];
-        let mut add_edge = |a: NodeId, b: NodeId| {
-            if a != b && is_fp[a] == is_fp[b] {
-                edges[a].push(b);
-                edges[b].push(a);
-            }
-        };
-
-        for a in 0..NR_REGS {
-            for b in 0..a {
-                add_edge(a, b);
-            }
-        }
-
-        for (block, mut live) in self.blocks.iter().zip(self.find_live()) {
-            for op in self.ops[block.ops.clone()].iter().rev() {
-                // Being a copy of each other isn't a reason to be apart.
-                let src = op.copy.map(|(src, _)| self.find(src));
-
-                for dst in &op.writes {
-                    let dst = self.find(*dst);
-                    for node in live.iter() {
-                        if Some(node) != src {
-                            add_edge(node, dst);
-                        }
-                    }
-                }
-
-                self.update_live(op, &mut live);
-            }
-        }
-
-        Graph {
-            edges: edges.into_iter().map(BTreeSet::from_iter).collect(),
-        }
-    }
-
-    // Merges as many copies as possible, returning whether there were any.
-    fn coalesce(&mut self, graph: &mut Graph) -> bool {
-        let mut changed = false;
-
-        for idx in 0..self.ops.len() {
-            let Some((src, dst)) = self.ops[idx].copy else {
-                continue;
-            };
-            let (src, dst) = (self.find(src), self.find(dst));
-
-            if src == dst || graph.edges[src].contains(&dst) {
-                continue;
-            }
-
-            let nr_colours = nr_regs(self.is_fp(src));
-            let keep_src = src < NR_REGS
-                || (dst >= NR_REGS
-                    && graph.edges[src].len() > graph.edges[dst].len());
-            let (keep, merge) = if keep_src { (src, dst) } else { (dst, src) };
-
-            if graph.briggs_test(src, dst, nr_colours)
-                || (keep < NR_REGS
-                    && graph.george_test(keep, merge, nr_colours))
-            {
-                self.merged[merge] = keep;
-                graph.merge(keep, merge);
-                changed = true;
-            }
-        }
-
-        // What's now a copy from something to itself does nothing.
-        for idx in 0..self.ops.len() {
-            if let Some((src, dst)) = self.ops[idx].copy
-                && self.find(src) == self.find(dst)
-            {
-                self.ops[idx] = OpInfo::default();
-            }
-        }
-
-        changed
-    }
-
-    fn spill_costs(&self) -> Vec<usize> {
-        let mut costs = vec![0; self.merged.len()];
-
-        for op in &self.ops {
-            let nodes: BTreeSet<NodeId> = op
-                .reads
-                .iter()
-                .chain(&op.writes)
-                .map(|node| self.find(*node))
-                .collect();
-            for node in nodes {
-                costs[node] += 1;
-            }
-        }
-
-        costs
-    }
-}
-
-fn nr_regs(is_fp: bool) -> usize {
-    if is_fp { XMM_REGS.len() } else { GP_REGS.len() }
-}
-
-struct Graph {
-    edges: Vec<BTreeSet<NodeId>>,
-}
-
-impl Graph {
-    fn add_edge(&mut self, a: NodeId, b: NodeId) {
-        self.edges[a].insert(b);
-        self.edges[b].insert(a);
-    }
-
-    fn merge(&mut self, keep: NodeId, merge: NodeId) {
-        for node in std::mem::take(&mut self.edges[merge]) {
-            self.edges[node].remove(&merge);
-            self.add_edge(node, keep);
-        }
-    }
-
-    // The merged node can be coloured if it won't have too many neighbours
-    // which are themselves hard to colour.
-    fn briggs_test(&self, a: NodeId, b: NodeId, nr_colours: usize) -> bool {
-        // There can be thousands of neighbours, so stop at the last that counts.
-        self.edges[a]
-            .union(&self.edges[b])
-            .filter(|node| {
-                let edges = &self.edges[**node];
-                edges.len() > nr_colours
-                    || (edges.len() == nr_colours
-                        && !(edges.contains(&a) && edges.contains(&b)))
-            })
-            .nth(nr_colours - 1)
-            .is_none()
-    }
-
-    // Nothing gets harder to colour if the register already interferes with
-    // everything that matters.
-    fn george_test(
-        &self,
-        reg: NodeId,
-        node: NodeId,
-        nr_colours: usize,
-    ) -> bool {
-        self.edges[node].iter().all(|neighbour| {
-            self.edges[*neighbour].len() < nr_colours
-                || self.edges[*neighbour].contains(&reg)
-        })
-    }
-
-    // Picks a register for as many nodes as possible.
-    fn colour(
-        &self,
-        nodes: &[NodeId],
-        costs: &[usize],
-    ) -> HashMap<NodeId, usize> {
-        let nr_colours = nodes.iter().filter(|node| **node < NR_REGS).count();
-        let mut degrees: HashMap<NodeId, usize> = nodes
-            .iter()
-            .map(|node| (*node, self.edges[*node].len()))
-            .collect();
-        let mut remaining: BTreeSet<NodeId> = nodes.iter().copied().collect();
-        let mut easy: Vec<NodeId> = nodes
-            .iter()
-            .copied()
-            .filter(|node| degrees[node] < nr_colours)
-            .collect();
-        let mut order = Vec::with_capacity(nodes.len());
-
-        while !remaining.is_empty() {
-            // When there's nothing which is sure to get a register, set aside
-            // what would be the cheapest to spill. It may still get one.
-            let node = easy.pop().unwrap_or_else(|| {
-                remaining
-                    .iter()
-                    .copied()
-                    .filter(|node| *node >= NR_REGS)
-                    .min_by(|a, b| {
-                        let a_cost = costs[*a] as f64 / degrees[a] as f64;
-                        let b_cost = costs[*b] as f64 / degrees[b] as f64;
-                        a_cost.total_cmp(&b_cost)
-                    })
-                    .unwrap()
-            });
-
-            remaining.remove(&node);
-            order.push(node);
-
-            for neighbour in &self.edges[node] {
-                let degree = degrees.get_mut(neighbour).unwrap();
-                *degree -= 1;
-                if *degree + 1 == nr_colours && remaining.contains(neighbour) {
-                    easy.push(*neighbour);
-                }
-            }
-        }
-
-        let mut colours: HashMap<NodeId, usize> = HashMap::new();
-
-        for node in order.into_iter().rev() {
-            let used: Vec<usize> = self.edges[node]
-                .iter()
-                .filter_map(|neighbour| colours.get(neighbour).copied())
-                .collect();
-            let mut free = (0..nr_colours).filter(|c| !used.contains(c));
-
-            // Keep apart the registers which would have to be saved, so that
-            // the others get used first.
-            let colour = if node_reg(node).is_some_and(is_callee_saved) {
-                free.next_back()
-            } else {
-                free.next()
-            };
-            if let Some(colour) = colour {
-                colours.insert(node, colour);
-            }
-        }
-
-        colours
+            .collect()
     }
 }
 
@@ -573,45 +300,29 @@ impl RegisterAllocator {
         mut stack: usize,
         alignment: usize,
     ) -> (Vec<Register>, usize) {
-        let mut func = Function::new(stage, body);
-
-        let mut graph = func.interference();
-        while func.coalesce(&mut graph) {
-            graph = func.interference();
-        }
-
-        let costs = func.spill_costs();
-        let mut regs: HashMap<NodeId, Register> = HashMap::new();
-
-        for is_fp in [false, true] {
-            let nodes: Vec<NodeId> = (0..func.merged.len())
-                .filter(|n| func.find(*n) == *n)
-                .filter(|n| func.is_fp(*n) == is_fp)
-                .collect();
-            let colours = graph.colour(&nodes, &costs);
-            let by_colour: HashMap<usize, Register> = nodes
-                .iter()
-                .filter_map(|node| {
-                    Some((*colours.get(node)?, node_reg(*node)?))
-                })
-                .collect();
-            regs.extend(colours.iter().map(|(n, c)| (*n, by_colour[c])));
-        }
+        let func = Function::new(stage, body);
+        let flow = func.flow(body);
+        let is_fp = func
+            .pseudos
+            .iter()
+            .map(|id| stage.pseudos[*id].is_fp)
+            .collect();
+        let places = regalloc::allocate(REGISTERS, func.ops, &flow, is_fp);
 
         let mut saved: Vec<Register> = Vec::new();
-        let mut slots: HashMap<NodeId, i32> = HashMap::new();
+        let mut slots: HashMap<usize, i32> = HashMap::new();
 
-        for (idx, pseudo) in func.pseudos.iter().enumerate() {
-            let node = func.find(NR_REGS + idx);
-            let location = match regs.get(&node) {
-                Some(reg) => {
-                    if is_callee_saved(*reg) && !saved.contains(reg) {
-                        saved.push(*reg);
+        for (pseudo, place) in func.pseudos.iter().zip(places) {
+            let location = match place {
+                regalloc::Location::Reg(node) => {
+                    let reg = node_reg(node).unwrap();
+                    if is_callee_saved(reg) && !saved.contains(&reg) {
+                        saved.push(reg);
                     }
-                    Location::Reg(*reg)
+                    Location::Reg(reg)
                 }
-                None => {
-                    Location::Stack(*slots.entry(node).or_insert_with(|| {
+                regalloc::Location::Stack(slot) => {
+                    Location::Stack(*slots.entry(slot).or_insert_with(|| {
                         stack = stack.next_multiple_of(8) + 8;
                         -(stack as i32)
                     }))

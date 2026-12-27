@@ -31,26 +31,29 @@ build_debug() {
 check() {
     local name=$1
     shift
-    $cc -o target/$name "$@" && target/$name || echo "FAILED: $* ($?)"
+    $cc $flags -o target/$name "$@" && $emulator target/$name \
+        || echo "FAILED: $flags $* ($?)"
 }
 
-run_tests() {
-    local cc=$1
-    if [ "$STAGE" == "" ]; then
-        echo "Testing $cc against all tests <= chapter $CHAPTER"
-        test_compiler $cc --chapter $CHAPTER --extra-credit
-    else
-        echo "Testing $cc against all tests <= chapter $CHAPTER up to $STAGE stage"
-        test_compiler $cc --chapter $CHAPTER --stage $STAGE --extra-credit --latest-only
-        echo
-        echo "Testing $cc against all tests <= chapter $COMPLETE previously completed"
-        test_compiler $cc --chapter $COMPLETE --extra-credit
-    fi
+# Structs have to be passed in the same way as they are by another compiler.
+check_struct_args() {
+    local other_cc=$1
+    local ours theirs
+    for option in "" --optimize; do
+        for ours in struct_args struct_args_other; do
+            theirs=struct_args_other
+            [ $ours == struct_args ] || theirs=struct_args
+            $cc $flags $option -c -o target/ours.o tests/$ours.c \
+                && $other_cc -O1 -c -o target/theirs.o tests/$theirs.c \
+                && $other_cc -o target/struct_args target/ours.o target/theirs.o \
+                && $emulator target/struct_args \
+                || echo "FAILED: $flags $option tests/$ours.c with $other_cc ($?)"
+        done
+    done
+}
 
-    # Writing a C Compiler does not cover all the ways arrays can be declared but we
-    # do so make sure that the compiler can validate these sloppy array declarations.
-    $cc --validate tests/array_decls.c
-
+# These should work for every target.
+check_programs() {
     for name in \
         int_literals unary_plus comma for_decls const_exprs enums declarators \
         typedefs qualifiers function_pointers address_consts redeclarations \
@@ -83,6 +86,53 @@ run_tests() {
     check type_generic_maths tests/type_generic_maths.c -lm
     check inline tests/inline.c tests/inline_other.c
     check thread_locals tests/thread_locals.c tests/thread_locals_other.c
+    check struct_args tests/struct_args.c tests/struct_args_other.c
+    check struct_args --optimize tests/struct_args.c tests/struct_args_other.c
+}
+
+# RISCV64_FLAGS can have more options, such as where the headers are.
+test_riscv64() {
+    local cc=$1
+    local flags="--target=riscv64-linux-gnu $RISCV64_FLAGS"
+    local emulator=qemu-riscv64
+    export QEMU_LD_PREFIX=${QEMU_LD_PREFIX:-/usr/riscv64-linux-gnu}
+
+    if ! command -v riscv64-linux-gnu-gcc >/dev/null \
+        || ! command -v $emulator >/dev/null; then
+        echo "Not testing riscv64, as it needs riscv64-linux-gnu-gcc and $emulator"
+        return
+    fi
+
+    echo "Testing $cc for riscv64"
+    check_programs
+    for name in values alignments variadic_defs floats long_doubles bit_fields; do
+        check $name --optimize tests/$name.c
+    done
+    check_struct_args riscv64-linux-gnu-gcc
+    $cc $flags -g -S tests/values.c 2>/dev/null \
+        && echo "FAILED: -g was accepted for riscv64"
+}
+
+run_tests() {
+    local cc=$1
+    local flags= emulator=
+    if [ "$STAGE" == "" ]; then
+        echo "Testing $cc against all tests <= chapter $CHAPTER"
+        test_compiler $cc --chapter $CHAPTER --extra-credit
+    else
+        echo "Testing $cc against all tests <= chapter $CHAPTER up to $STAGE stage"
+        test_compiler $cc --chapter $CHAPTER --stage $STAGE --extra-credit --latest-only
+        echo
+        echo "Testing $cc against all tests <= chapter $COMPLETE previously completed"
+        test_compiler $cc --chapter $COMPLETE --extra-credit
+    fi
+
+    # Writing a C Compiler does not cover all the ways arrays can be declared but we
+    # do so make sure that the compiler can validate these sloppy array declarations.
+    $cc --validate tests/array_decls.c
+
+    check_programs
+    check_struct_args gcc
 
     # What -E writes should compile to the same thing.
     for name in includes packing; do
@@ -161,6 +211,7 @@ else
 fi
 cargo test -q --lib 2>&1
 run_tests $CC
+test_riscv64 $CC
 
 echo
 echo "=== Build + test with simd feature ==="
@@ -173,3 +224,4 @@ else
 fi
 cargo test -q --lib --features simd 2>&1
 run_tests $CC_SIMD
+test_riscv64 $CC_SIMD

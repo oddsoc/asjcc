@@ -10,7 +10,7 @@ int next(int *p) {
 int main(void) {
     int i = 7;
     int calls = 0;
-    char c = -3;
+    signed char c = -3;
     unsigned char uc = 200;
     unsigned int u = 4000000000u;
     double d = -2.5;

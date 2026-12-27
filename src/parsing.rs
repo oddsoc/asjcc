@@ -4245,11 +4245,16 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 (AstKind::ConstLongDouble(value), long_double_type())
             }
             // A plain character constant is an int, but the value of one that
-            // fits in a byte is that of a (signed) char converted to an int.
+            // fits in a byte is that of a char converted to an int.
             Tag::ConstChar(value) => {
                 match Encoding::split(token.as_str(self.buf)).0 {
                     Encoding::Plain if (0..=0xFF).contains(&value) => {
-                        (AstKind::ConstInt(value as i8 as i32), int_type(true))
+                        let value = if abi().is_char_signed() {
+                            value as i8 as i32
+                        } else {
+                            value
+                        };
+                        (AstKind::ConstInt(value), int_type(true))
                     }
                     Encoding::Utf32 => (
                         AstKind::ConstUnsignedInt(value as u32),

@@ -118,10 +118,10 @@ impl Value {
         };
 
         match (&ty.kind, is_signed(ty)) {
-            (TypeKind::Char | TypeKind::SignedChar, _) => {
+            (TypeKind::Char | TypeKind::SignedChar, true) => {
                 Some(AstKind::ConstChar(bits as i8))
             }
-            (TypeKind::UnsignedChar, _) => {
+            (TypeKind::Char | TypeKind::UnsignedChar, _) => {
                 Some(AstKind::ConstUnsignedChar(bits as u8))
             }
             // There aren't any constants with these types, but an int can hold

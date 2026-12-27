@@ -61,13 +61,14 @@ int format(const char *fmt, ...) {
     return len;
 }
 
-/* the caller sees how far a function it passes a list to has got */
+/* the caller sees how far a function it passes a list to has got, but only if
+ * a list is an array, or it passes a pointer to one */
 int next(va_list args) { return va_arg(args, int); }
 int next_through(va_list *args) { return va_arg(*args, int); }
 int shared(int first, ...) {
     va_list args;
     va_start(args, first);
-    int a = next(args), b = next_through(&args), c = va_arg(args, int);
+    int a = sizeof args != sizeof(void *) ? next(args) : next_through(&args), b = next_through(&args), c = va_arg(args, int);
     va_end(args);
     return first * 1000 + a * 100 + b * 10 + c;
 }
@@ -135,6 +136,8 @@ int main(void) {
     if (shared(1, 2, 3, 4) != 1234 || twice(3, 1, 2, 3) != 10506) return 12;
     if (named(1, 2, 3, m, 1, 1, 1, 1, 1, b, 0.5, 7) != 17570.5) return 13;
     if (in_memory(7, 1L, 2L, 3L, 4L, 5L, 6L, 7L).v[2] != 10) return 14;
+#ifdef __x86_64__
     if (sizeof(va_list) != 24) return 15;
+#endif
     return 0;
 }

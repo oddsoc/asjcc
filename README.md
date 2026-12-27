@@ -16,7 +16,7 @@ While the implementation mostly follows the book’s approach, some areas differ
 
 ## Current Limitations
 
-The only platform currently supported is Linux on x86_64.
+orc runs on Linux on x86_64. It can compile for that, or for Linux on 64-bit RISC-V with `--target=riscv64-linux-gnu`, which doesn't support `-g` yet.
 
 ---
 
@@ -35,6 +35,10 @@ or, with SIMD acceleration:
 ```bash
 cargo +nightly build -r --features "simd"
 ```
+
+## Tests
+
+`scripts/test.sh` runs the book's tests and orc's own. The ones for RISC-V are only run if `riscv64-linux-gnu-gcc` and `qemu-riscv64` are installed.
 
 ## GCC's torture tests
 
@@ -106,6 +110,13 @@ Link against an external library:
 orc -lm -o math_app main.c
 ```
 
+Compile for 64-bit RISC-V, and run the result with QEMU. This needs a cross compiler, `riscv64-linux-gnu-gcc`, to assemble and link, and its C library's headers in `/usr/riscv64-linux-gnu/include`:
+
+```bash
+orc --target=riscv64-linux-gnu -o prog prog.c
+qemu-riscv64 -L /usr/riscv64-linux-gnu ./prog
+```
+
 Debug a program with GDB:
 
 ```bash
@@ -131,7 +142,7 @@ gdb ./prog
 | `--validate` | Run the parser and full semantic analysis (type checking, etc.) without generating code. |
 | `--codegen` | Run the full pipeline and print intermediate representations (three-address-code, MIR) to stdout. |
 | `-std=<standard>` | The version of C to compile: `c17`, the default, or `c23`, which isn't complete. `gnu17` and `gnu23` mean the same. |
-| `--target=<target>` | What to compile for. The only one so far is `x86_64-linux-gnu`, the default. |
+| `--target=<target>` | What to compile for: `x86_64-linux-gnu`, the default, or `riscv64-linux-gnu`. |
 | `--optimize` | Enable all of the optimisations below. None are enabled by default. |
 | `--fold-constants` | Evaluate constant expressions at compile time. |
 | `--eliminate-unreachable-code` | Remove code which can never run, along with useless jumps and labels. |

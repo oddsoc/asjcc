@@ -19,7 +19,7 @@ double *pointer();
 static int add(a, b) int a, b; { return a + b; }
 
 static int mixed(c, s, f, d, p, b)
-    register char c;
+    register signed char c;
     short s;
     float f;
     double d;
@@ -93,7 +93,7 @@ int main() {
     struct pair p = {1, 2};
     struct big b = {{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}};
     int values[3] = {1, 2, 3};
-    char minus_one = -1;
+    signed char minus_one = -1;
     short minus_two = -2;
     float one_and_half = 1.5f;
     _Bool yes = 1;

@@ -1,0 +1,570 @@
+//  SPDX-License-Identifier: MIT
+/*
+ *  Copyright (c) 2025 Andrew Scott-Jones
+ *
+ *  Permission is hereby granted, free of charge, to any person obtaining a
+ *  copy of this software and associated documentation files (the "Software"),
+ *  to deal in the Software without restriction, including without limitation
+ *  the rights to use, copy, modify, merge, publish, distribute, sublicense,
+ *  and/or sell copies of the Software, and to permit persons to whom the
+ *  Software is furnished to do so, subject to the following conditions:
+ *
+ *  The above copyright notice and this permission notice shall be included in
+ *  all copies or substantial portions of the Software.
+ *
+ *  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+ *  OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ *  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ *  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ *  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+ *  FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+ *  DEALINGS IN THE SOFTWARE.
+ */
+// How arguments and results are passed, which is the same for a result as it is
+// for a first argument.
+
+use super::lower::{CALLER_SP, MirGenerator, Place, is_in_memory};
+use super::mir::*;
+use crate::air::tac::{self, Tac, TacId};
+use crate::types::{
+    BitField, TypeKind, TypeRef, alignment_of, as_base_type, is_fp_type,
+    is_function_type, is_long_double_type, is_scalar_type, is_signed,
+    is_struct_type, size_of,
+};
+
+#[derive(Debug, Clone, Copy)]
+enum Location {
+    Reg(Reg),
+    // An offset into the arguments on the stack.
+    Stack(usize),
+}
+
+// Part of a value, and where it goes.
+#[derive(Debug, Clone, Copy)]
+struct Piece {
+    off: usize,
+    size: usize,
+    is_signed: bool,
+    location: Location,
+}
+
+#[derive(Debug)]
+enum Passing {
+    Pieces(Vec<Piece>),
+    // What's passed is a pointer to a copy of it.
+    Reference(Location),
+}
+
+// Gives out the registers and then the stack.
+#[derive(Default)]
+struct Assigner {
+    nr_int: usize,
+    nr_fp: usize,
+    stack: usize,
+}
+
+struct Field {
+    off: usize,
+    size: usize,
+    is_fp: bool,
+    is_signed: bool,
+}
+
+// A bit-field counts as an integer, even without a name. What's loaded for it is
+// only the bytes which it's in, as the rest of its unit could be something else.
+fn bit_field(bits: &BitField, off: usize) -> Field {
+    let start = bits.start / 8;
+    Field {
+        off: off + start,
+        size: (bits.end().div_ceil(8) - start).next_power_of_two(),
+        is_fp: false,
+        is_signed: true,
+    }
+}
+
+// Finds the scalars in a type, returning false if it can't be passed as them.
+// Only up to two can be, so it stops when there are any more.
+fn flatten(ty: &TypeRef, off: usize, fields: &mut Vec<Field>) -> bool {
+    match &ty.kind {
+        TypeKind::Struct(def) => {
+            if def.is_union {
+                return false;
+            }
+            for bits in def.unnamed_bit_fields() {
+                fields.push(bit_field(bits, off));
+            }
+            def.members().iter().all(|member| {
+                if let Some(bits) = &member.bits {
+                    fields.push(bit_field(bits, off));
+                    return true;
+                }
+                flatten(&member.ty, off + member.offset, fields)
+            })
+        }
+        TypeKind::Array(len) => {
+            let elem_ty = as_base_type(ty);
+            (0..*len).all(|idx| {
+                let off = off + idx * size_of(&elem_ty);
+                size_of(&elem_ty) == 0 || flatten(&elem_ty, off, fields)
+            })
+        }
+        // Pointers don't count as integers here.
+        TypeKind::LongDouble | TypeKind::Pointer => false,
+        _ => {
+            fields.push(Field {
+                off,
+                size: size_of(ty),
+                is_fp: is_fp_type(ty),
+                is_signed: is_signed(ty) || size_of(ty) >= 4,
+            });
+            fields.len() <= 2
+        }
+    }
+}
+
+impl Assigner {
+    fn next_word(&mut self) -> Location {
+        if self.nr_int < NR_ARG_REGS {
+            self.nr_int += 1;
+            Location::Reg(int_arg(self.nr_int - 1))
+        } else {
+            self.stack += 8;
+            Location::Stack(self.stack - 8)
+        }
+    }
+
+    // One or two floating point numbers, or one along with an integer, each get
+    // a register of their own if there are enough left.
+    fn assign_fields(&mut self, ty: &TypeRef) -> Option<Vec<Piece>> {
+        let mut fields = Vec::new();
+        if size_of(ty) > 16 || !flatten(ty, 0, &mut fields) || fields.len() > 2
+        {
+            return None;
+        }
+
+        // A bit-field can have a few bytes too many, which the next one replaces.
+        fields.sort_by_key(|field| field.off);
+        let nr_fp = fields.iter().filter(|field| field.is_fp).count();
+        let nr_int = fields.len() - nr_fp;
+        if nr_fp == 0
+            || self.nr_fp + nr_fp > NR_ARG_REGS
+            || self.nr_int + nr_int > NR_ARG_REGS
+        {
+            return None;
+        }
+
+        let pieces = fields.iter().map(|field| {
+            let reg = if field.is_fp {
+                self.nr_fp += 1;
+                fp_arg(self.nr_fp - 1)
+            } else {
+                self.nr_int += 1;
+                int_arg(self.nr_int - 1)
+            };
+            Piece {
+                off: field.off,
+                size: field.size,
+                is_signed: field.is_signed,
+                location: Location::Reg(reg),
+            }
+        });
+        Some(pieces.collect())
+    }
+
+    fn assign(&mut self, ty: &TypeRef, is_named: bool) -> Passing {
+        if is_named && let Some(pieces) = self.assign_fields(ty) {
+            return Passing::Pieces(pieces);
+        }
+
+        let size = size_of(ty);
+        if size > 16 {
+            return Passing::Reference(self.next_word());
+        }
+
+        let is_aligned = alignment_of(ty) >= 16;
+        if is_aligned && !is_named && self.nr_int < NR_ARG_REGS {
+            self.nr_int = self.nr_int.next_multiple_of(2);
+        }
+        if is_aligned && self.nr_int == NR_ARG_REGS {
+            self.stack = self.stack.next_multiple_of(16);
+        }
+
+        let pieces = (0..size.div_ceil(8)).map(|idx| Piece {
+            off: idx * 8,
+            size: if is_scalar_type(ty) { size.min(8) } else { 8 },
+            is_signed: is_signed(ty) || size >= 4,
+            location: self.next_word(),
+        });
+        Passing::Pieces(pieces.collect())
+    }
+}
+
+fn is_returned_in_memory(ty: &TypeRef) -> bool {
+    is_struct_type(ty) && size_of(ty) > 16
+}
+
+impl MirGenerator {
+    // Where something is in memory, making sure that all of its last word can
+    // be read. That's already so for variables on the stack.
+    fn whole_words(&mut self, id: TacId, ty: &TypeRef) -> Address {
+        let address = self.address_of(id);
+        let is_local =
+            matches!(&self.tac[id], Tac::Operand(tac::Operand::Pseudo { .. }));
+        if is_local || (size_of(ty).is_multiple_of(8) && alignment_of(ty) >= 8)
+        {
+            return address;
+        }
+
+        let slot = self.object_slot(ty, 8);
+        let (size, alignment) = (size_of(ty), alignment_of(ty));
+        self.copy_bytes(slot.clone(), address, size, alignment);
+        slot
+    }
+
+    fn load_piece(&mut self, piece: &Piece, address: &Address, dst: Reg) {
+        self.emit(Op::Load {
+            dst,
+            address: address.plus(piece.off),
+            size: piece.size,
+            is_signed: piece.is_signed,
+        });
+    }
+
+    // Puts a scalar in the register for it, which could be an integer one even
+    // if it isn't an integer.
+    fn pass_scalar(&mut self, dst: Reg, value: Reg, ty: &TypeRef) {
+        match dst {
+            Reg::X(_) if is_fp_type(ty) => {
+                self.emit(Op::FpToBits(dst, value, size_of(ty)))
+            }
+            _ => self.move_scalar(dst, value, ty),
+        }
+    }
+
+    // Points at an argument on the stack, from inside the function which it was
+    // passed to.
+    fn incoming(&mut self, off: usize) -> Address {
+        let base = self.incoming_base();
+        Address::new(base, (self.function.reserved + off) as i64)
+    }
+
+    // What the frame pointer would be if the frame wasn't aligned.
+    fn incoming_base(&mut self) -> Reg {
+        if self.function.alignment <= 16 {
+            return FP;
+        }
+        let base = self.int_pseudo();
+        self.load_word(base, Address::new(FP, CALLER_SP));
+        base
+    }
+
+    pub fn receive_params(
+        &mut self,
+        return_ty: &TypeRef,
+        params: &[TacId],
+        is_variadic: bool,
+    ) {
+        let mut assigner = Assigner::default();
+        if is_returned_in_memory(return_ty) {
+            assigner.next_word();
+            let ptr = self.int_pseudo();
+            self.emit(Op::Move(ptr, A0));
+            self.function.return_ptr = Some(ptr);
+        }
+
+        let passing: Vec<(TacId, TypeRef, Passing)> = params
+            .iter()
+            .map(|param| {
+                let ty = self.operand_type(*param);
+                let passing = assigner.assign(&ty, true);
+                (*param, ty, passing)
+            })
+            .collect();
+
+        if is_variadic {
+            // The registers are saved just below the stack arguments, so that
+            // they're all in order.
+            let nr_saved = NR_ARG_REGS - assigner.nr_int;
+            self.function.reserved = (nr_saved * 8).next_multiple_of(16);
+            self.function.extra_args = if nr_saved == 0 {
+                assigner.stack as i64
+            } else {
+                -(nr_saved as i64 * 8)
+            };
+            if nr_saved != 0 {
+                let base = self.incoming_base();
+                let reserved = self.function.reserved as i64;
+                for idx in assigner.nr_int..NR_ARG_REGS {
+                    let off = reserved - (NR_ARG_REGS - idx) as i64 * 8;
+                    self.store(int_arg(idx), Address::new(base, off), 8);
+                }
+            }
+        }
+
+        // Empty the registers first, as copying could need a call.
+        let mut references = Vec::new();
+        let mut on_stack = Vec::new();
+        for (param, ty, passing) in passing {
+            match passing {
+                Passing::Reference(Location::Reg(reg)) => {
+                    let ptr = self.int_pseudo();
+                    self.emit(Op::Move(ptr, reg));
+                    references.push((param, ptr));
+                }
+                Passing::Reference(Location::Stack(off)) => {
+                    let ptr = self.int_pseudo();
+                    let address = self.incoming(off);
+                    self.load_word(ptr, address);
+                    references.push((param, ptr));
+                }
+                Passing::Pieces(pieces) => {
+                    for piece in pieces {
+                        match piece.location {
+                            Location::Reg(reg) => {
+                                self.receive(param, &ty, &piece, reg)
+                            }
+                            Location::Stack(off) => {
+                                on_stack.push((param, ty.clone(), piece, off))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        for (param, ty, piece, off) in on_stack {
+            let from = self.incoming(off);
+            if is_in_memory(&ty) {
+                let reg = self.int_pseudo();
+                self.load_word(reg, from);
+                let to = self.address_of(param).plus(piece.off);
+                self.store(reg, to, 8);
+            } else {
+                self.copy_from(param, from);
+            }
+        }
+        for (param, ptr) in references {
+            self.copy_from(param, Address::new(ptr, 0));
+        }
+    }
+
+    // Puts part of a value which was passed in a register where it belongs.
+    // There's always room for whole words.
+    fn receive(&mut self, dst: TacId, ty: &TypeRef, piece: &Piece, reg: Reg) {
+        if is_in_memory(ty) {
+            let address = self.address_of(dst).plus(piece.off);
+            self.store(reg, address, piece.size);
+            return;
+        }
+
+        match self.place(dst) {
+            Place::Reg(dst) if is_fp_type(ty) && matches!(reg, Reg::X(_)) => {
+                self.emit(Op::FpFromBits(dst, reg, size_of(ty)))
+            }
+            Place::Reg(dst) => self.move_scalar(dst, reg, ty),
+            Place::Memory(address) => self.store(reg, address, size_of(ty)),
+        }
+    }
+
+    pub fn call(
+        &mut self,
+        ty: &TypeRef,
+        func: TacId,
+        args: &[TacId],
+        nr_named: Option<usize>,
+        dst: Option<TacId>,
+    ) {
+        let mut assigner = Assigner::default();
+        // The caller always has to give somewhere to put the result.
+        let result = is_returned_in_memory(ty).then(|| {
+            assigner.next_word();
+            match dst {
+                Some(dst) => self.address_of(dst),
+                None => self.object_slot(ty, alignment_of(ty)),
+            }
+        });
+
+        // Anything which could need a call of its own has to be done before
+        // using the registers.
+        let mut pieces = Vec::new();
+        let mut references = Vec::new();
+        for (idx, arg) in args.iter().enumerate() {
+            let ty = self.operand_type(*arg);
+            let is_named = nr_named.is_none_or(|nr| idx < nr);
+
+            match assigner.assign(&ty, is_named) {
+                Passing::Reference(location) => {
+                    let copy = self.object_slot(&ty, alignment_of(&ty));
+                    self.copy_to(&ty, copy.clone(), *arg);
+                    references.push((location, copy));
+                }
+                Passing::Pieces(parts) if is_in_memory(&ty) => {
+                    let address = self.whole_words(*arg, &ty);
+                    let ty_pieces = parts.into_iter().map(|part| {
+                        (part, None, Some(address.clone()), ty.clone())
+                    });
+                    pieces.extend(ty_pieces);
+                }
+                Passing::Pieces(parts) => {
+                    let value = self.value(*arg);
+                    let ty_pieces = parts
+                        .into_iter()
+                        .map(|part| (part, Some(value), None, ty.clone()));
+                    pieces.extend(ty_pieces);
+                }
+            }
+        }
+
+        // Either the name of a function, or a register which points to one.
+        let callee = match &self.tac[func] {
+            Tac::Operand(tac::Operand::Sym(ty, name))
+                if is_function_type(ty) =>
+            {
+                Callee::Sym(name.clone())
+            }
+            _ => Callee::Reg(self.value(func)),
+        };
+
+        self.function.outgoing = self
+            .function
+            .outgoing
+            .max(assigner.stack.next_multiple_of(16));
+
+        // The stack ones come first, to have the others in use for less time.
+        let is_on_stack =
+            |location: &Location| matches!(location, Location::Stack(_));
+        pieces.sort_by_key(|(piece, ..)| !is_on_stack(&piece.location));
+
+        let mut used = Vec::new();
+        for (piece, value, address, ty) in pieces {
+            match (piece.location, value) {
+                (Location::Reg(reg), Some(value)) => {
+                    self.pass_scalar(reg, value, &ty);
+                    used.push(reg);
+                }
+                (Location::Reg(reg), None) => {
+                    self.load_piece(&piece, address.as_ref().unwrap(), reg);
+                    used.push(reg);
+                }
+                (Location::Stack(off), Some(value)) => {
+                    let size = if is_fp_type(&ty) { size_of(&ty) } else { 8 };
+                    self.store(value, Address::new(SP, off as i64), size);
+                }
+                (Location::Stack(off), None) => {
+                    let reg = self.int_pseudo();
+                    self.load_piece(&piece, address.as_ref().unwrap(), reg);
+                    self.store(reg, Address::new(SP, off as i64), 8);
+                }
+            }
+        }
+        for (location, copy) in references {
+            match location {
+                Location::Reg(reg) => {
+                    self.address_in(reg, copy);
+                    used.push(reg);
+                }
+                Location::Stack(off) => {
+                    let reg = self.int_pseudo();
+                    self.address_in(reg, copy);
+                    self.store(reg, Address::new(SP, off as i64), 8);
+                }
+            }
+        }
+        if let Some(result) = &result {
+            self.address_in(A0, result.clone());
+            used.push(A0);
+        }
+
+        self.emit(Op::Call(callee, used));
+
+        if result.is_none()
+            && let Some(dst) = dst
+            && let Passing::Pieces(pieces) =
+                Assigner::default().assign(ty, true)
+        {
+            for piece in pieces {
+                let Location::Reg(reg) = piece.location else {
+                    unreachable!()
+                };
+                self.receive(dst, ty, &piece, reg);
+            }
+        }
+    }
+
+    pub fn return_stmt(&mut self, ty: &TypeRef, value: Option<TacId>) {
+        let Some(value) = value else {
+            self.emit(Op::Return(Vec::new()));
+            return;
+        };
+
+        if is_returned_in_memory(ty) {
+            let ptr = self.function.return_ptr.unwrap();
+            self.copy_to(ty, Address::new(ptr, 0), value);
+            self.emit(Op::Return(Vec::new()));
+            return;
+        }
+
+        let Passing::Pieces(pieces) = Assigner::default().assign(ty, true)
+        else {
+            unreachable!()
+        };
+        let mut used = Vec::new();
+        if is_in_memory(ty) {
+            let address = self.whole_words(value, ty);
+            for piece in pieces {
+                let Location::Reg(reg) = piece.location else {
+                    unreachable!()
+                };
+                self.load_piece(&piece, &address, reg);
+                used.push(reg);
+            }
+        } else {
+            let reg = if is_fp_type(ty) { FA0 } else { A0 };
+            let value = self.value_as(value, ty);
+            self.pass_scalar(reg, value, ty);
+            used.push(reg);
+        }
+        self.emit(Op::Return(used));
+    }
+
+    pub fn va_start(&mut self, list: TacId) {
+        let list = self.value(list);
+        let base = self.incoming_base();
+        let off = self.function.reserved as i64 + self.function.extra_args;
+        let first = self.int_pseudo();
+        self.address_in(first, Address::new(base, off));
+        self.store(first, Address::new(list, 0), 8);
+    }
+
+    // The arguments are all in order, whether they were in registers or not.
+    pub fn va_arg(&mut self, ty: &TypeRef, list: TacId, dst: TacId) {
+        let list = Address::new(self.value(list), 0);
+        let mut next = self.int_pseudo();
+        self.load_word(next, list.clone());
+
+        let size = size_of(ty);
+        if size > 16 {
+            let after = self.int_pseudo();
+            self.alu_imm(AluOp::Add, after, next, 8);
+            self.store(after, list, 8);
+            let ptr = self.int_pseudo();
+            self.load_word(ptr, Address::new(next, 0));
+            self.copy_from(dst, Address::new(ptr, 0));
+            return;
+        }
+
+        if alignment_of(ty) >= 16 {
+            let [biased, aligned] = [(); 2].map(|_| self.int_pseudo());
+            self.alu_imm(AluOp::Add, biased, next, 15);
+            self.alu_imm(AluOp::And, aligned, biased, -16);
+            next = aligned;
+        }
+        let after = self.int_pseudo();
+        let taken = size.next_multiple_of(8) as i64;
+        self.alu_imm(AluOp::Add, after, next, taken);
+        self.store(after, list, 8);
+
+        debug_assert!(!is_long_double_type(ty) || size == 16);
+        self.copy_from(dst, Address::new(next, 0));
+    }
+}

@@ -78,7 +78,11 @@ int main(void) {
     if (1 / zero >= 0 || zero || (x > 0 ? 0 : 1)) return 14;
 
     sprintf(text, "%.20Lg %Lf %d", third, ten, 7);
+#if LDBL_MANT_DIG == 64
     if (strcmp(text, "0.33333333333333333334 10.000000 7")) return 15;
+#else
+    if (strcmp(text, "0.33333333333333333333 10.000000 7")) return 15;
+#endif
     if (LDBL_MAX * 2 <= LDBL_MAX || LDBL_EPSILON + 1 == 1) return 16;
     if (LDBL_MIN / 2 == 0) return 17;
     return 0;

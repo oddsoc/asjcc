@@ -21,6 +21,8 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
+use std::fmt::Write;
+
 pub const OPERAND_COL: usize = 8;
 
 pub fn pad_inst(s: &str) -> String {
@@ -34,9 +36,24 @@ pub fn pad_inst(s: &str) -> String {
             for _ in 0..pad {
                 out.push(' ');
             }
-            out.push_str(&rest[i..].trim_start_matches([' ', '\t']));
+            out.push_str(rest[i..].trim_start_matches([' ', '\t']));
         }
         _ => out.push_str(rest),
+    }
+    out
+}
+
+pub fn escape_ascii(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    for &b in bytes {
+        match b {
+            b'"' | b'\\' => {
+                out.push('\\');
+                out.push(b as char);
+            }
+            0x20..=0x7E => out.push(b as char),
+            _ => write!(out, "\\{:03o}", b).unwrap(),
+        }
     }
     out
 }

@@ -33,7 +33,7 @@ struct changes { char a;
 
 /* Bit-fields follow on from each other whatever the limit is. */
 #pragma pack(16)
-struct crossing { char a : 5; char b : 6; int c : 30; };
+struct crossing { signed char a : 5; char b : 6; int c : 30; };
 #pragma pack(0)
 struct not_crossing { char a : 5; char b : 6; int c : 30; };
 

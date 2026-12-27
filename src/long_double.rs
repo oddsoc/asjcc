@@ -23,26 +23,65 @@
 
 use std::cmp::Ordering;
 
+use crate::abi::abi;
+
+// Both of the formats have an exponent of 15 bits.
 const SIGN: u16 = 0x8000;
 const MAX_EXPONENT: u16 = 0x7fff;
 
-// The power of two which the lowest bit of the smallest value is worth.
-const MIN_LOW_BIT: i32 = -16445;
+// A value has to be less than two to the power of this.
+const LIMIT: i32 = 16384;
 
-// An x87 extended precision number, which there isn't a Rust type for.
+// What a long double is depends on the target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LongDouble {
-    pub sign_exponent: u16,
-    pub mantissa: u64,
+pub enum Format {
+    // x87 extended precision, which stores the top bit of the mantissa.
+    Extended,
+    // IEEE 754 binary128.
+    Quad,
 }
 
-// The magnitude of a number. When it's finite this is the mantissa multiplied
-// by a power of two, and the top bit of the mantissa is set unless it's zero.
-#[derive(Clone, Copy)]
+impl Format {
+    fn precision(self) -> i32 {
+        match self {
+            Self::Extended => 64,
+            Self::Quad => 113,
+        }
+    }
+
+    // The power of two which the lowest bit of the smallest value is worth.
+    fn min_low_bit(self) -> i32 {
+        3 - LIMIT - self.precision()
+    }
+}
+
+// The value of a long double, which there isn't a Rust type for. It's always
+// one which the target's format can hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LongDouble {
+    is_negative: bool,
+    magnitude: Magnitude,
+}
+
+// When a number is finite this is the mantissa multiplied by a power of two, and
+// the top bit of the mantissa is set unless they're both zero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Magnitude {
-    Finite(u64, i32),
+    Finite(u128, i32),
     Infinite,
     Nan,
+}
+
+// The top half of a product, and whether any of the rest of it is set.
+fn multiply(a: u128, b: u128) -> (u128, bool) {
+    let low = |n: u128| n & u64::MAX as u128;
+    let (a0, a1, b0, b1) = (low(a), a >> 64, low(b), b >> 64);
+
+    let bottom = a0 * b0;
+    let middle = a1 * b0 + (bottom >> 64);
+    let (middle, carry) = (a0 * b1).overflowing_add(middle);
+    let top = a1 * b1 + (middle >> 64) + ((carry as u128) << 64);
+    (top, low(bottom) | low(middle) != 0)
 }
 
 // Rounds to the nearest number with some precision, or the even one if there
@@ -150,73 +189,101 @@ pub fn parse_hex_f32(text: &str) -> f32 {
 }
 
 impl LongDouble {
-    const NAN: Self = Self::from_parts(false, MAX_EXPONENT, 3 << 62);
+    const NAN: Self = Self {
+        is_negative: false,
+        magnitude: Magnitude::Nan,
+    };
 
-    const fn from_parts(negative: bool, exponent: u16, mantissa: u64) -> Self {
+    fn infinity(is_negative: bool) -> Self {
         Self {
-            sign_exponent: exponent | if negative { SIGN } else { 0 },
-            mantissa,
+            is_negative,
+            magnitude: Magnitude::Infinite,
         }
     }
 
-    fn infinity(negative: bool) -> Self {
-        Self::from_parts(negative, MAX_EXPONENT, 1 << 63)
-    }
-
-    fn zero(negative: bool) -> Self {
-        Self::from_parts(negative, 0, 0)
+    fn zero(is_negative: bool) -> Self {
+        Self {
+            is_negative,
+            magnitude: Magnitude::Finite(0, 0),
+        }
     }
 
     fn rounded(
-        negative: bool,
+        is_negative: bool,
         mantissa: u128,
         exponent: i32,
         is_inexact: bool,
     ) -> Self {
-        let (mut mantissa, mut low_bit) =
-            round(mantissa, exponent, is_inexact, 64, MIN_LOW_BIT);
-        if mantissa >> 64 != 0 {
-            mantissa >>= 1;
-            low_bit += 1;
+        let format = abi().long_double_format();
+        let (mantissa, exponent) = round(
+            mantissa,
+            exponent,
+            is_inexact,
+            format.precision(),
+            format.min_low_bit(),
+        );
+        if mantissa == 0 {
+            return Self::zero(is_negative);
         }
 
-        // The top bit is only clear for the numbers with the lowest exponent.
-        let exponent = if mantissa >> 63 != 0 {
-            low_bit - MIN_LOW_BIT + 1
-        } else {
-            0
-        };
-        if exponent >= MAX_EXPONENT as i32 {
-            Self::infinity(negative)
-        } else {
-            Self::from_parts(negative, exponent as u16, mantissa as u64)
+        let unused = mantissa.leading_zeros() as i32;
+        let exponent = exponent - unused;
+        if exponent + 128 > LIMIT {
+            return Self::infinity(is_negative);
         }
-    }
-
-    fn is_negative(self) -> bool {
-        self.sign_exponent & SIGN != 0
-    }
-
-    fn magnitude(self) -> Magnitude {
-        let exponent = self.sign_exponent & !SIGN;
-
-        if exponent == MAX_EXPONENT {
-            if self.mantissa << 1 == 0 {
-                Magnitude::Infinite
-            } else {
-                Magnitude::Nan
-            }
-        } else if self.mantissa == 0 {
-            Magnitude::Finite(0, 0)
-        } else {
-            let unused = self.mantissa.leading_zeros();
-            let low_bit = exponent.max(1) as i32 - 1 + MIN_LOW_BIT;
-            Magnitude::Finite(self.mantissa << unused, low_bit - unused as i32)
+        Self {
+            is_negative,
+            magnitude: Magnitude::Finite(mantissa << unused, exponent),
         }
     }
 
     pub fn is_zero(self) -> bool {
-        matches!(self.magnitude(), Magnitude::Finite(0, _))
+        matches!(self.magnitude, Magnitude::Finite(0, _))
+    }
+
+    // Whether all of the bits are zero, which they aren't for negative zero.
+    pub fn is_all_zeros(self) -> bool {
+        self.is_zero() && !self.is_negative
+    }
+
+    // The exponent as it's stored, and as much of the mantissa as there's room
+    // for. The top bit of that is only clear if the stored exponent is zero.
+    fn encode(self, format: Format) -> (u16, u128) {
+        let top = 1 << (format.precision() - 1);
+        match self.magnitude {
+            Magnitude::Nan => (MAX_EXPONENT, top | top >> 1),
+            Magnitude::Infinite => (MAX_EXPONENT, top),
+            Magnitude::Finite(0, _) => (0, 0),
+            Magnitude::Finite(mantissa, exponent) => {
+                let min_low_bit = format.min_low_bit();
+                let low_bit =
+                    (exponent + 128 - format.precision()).max(min_low_bit);
+                let mantissa = mantissa >> (low_bit - exponent);
+                let exponent = if mantissa & top != 0 {
+                    low_bit - min_low_bit + 1
+                } else {
+                    0
+                };
+                (exponent as u16, mantissa)
+            }
+        }
+    }
+
+    fn sign(self) -> u16 {
+        if self.is_negative { SIGN } else { 0 }
+    }
+
+    // The sign and exponent, and the mantissa.
+    pub fn to_extended(self) -> (u16, u64) {
+        let (exponent, mantissa) = self.encode(Format::Extended);
+        (exponent | self.sign(), mantissa as u64)
+    }
+
+    // The top bit of the mantissa isn't stored.
+    pub fn to_quad(self) -> u128 {
+        let (exponent, mantissa) = self.encode(Format::Quad);
+        let fraction = mantissa & ((1 << 112) - 1);
+        ((exponent | self.sign()) as u128) << 112 | fraction
     }
 
     // Reads a number, which has already been checked.
@@ -260,19 +327,22 @@ impl LongDouble {
     }
 
     pub fn from_f64(value: f64) -> Self {
-        let negative = value.is_sign_negative();
+        let is_negative = value.is_sign_negative();
         let bits = value.to_bits();
         let exponent = (bits >> 52) as i32 & 0x7ff;
         let fraction = bits & ((1 << 52) - 1);
 
         if value.is_nan() {
-            Self::from_parts(negative, MAX_EXPONENT, 3 << 62 | fraction << 11)
+            Self {
+                is_negative,
+                ..Self::NAN
+            }
         } else if value.is_infinite() {
-            Self::infinity(negative)
+            Self::infinity(is_negative)
         } else {
             let implicit = ((exponent != 0) as u64) << 52;
             let mantissa = (fraction | implicit) as u128;
-            Self::rounded(negative, mantissa, exponent.max(1) - 1075, false)
+            Self::rounded(is_negative, mantissa, exponent.max(1) - 1075, false)
         }
     }
 
@@ -282,11 +352,11 @@ impl LongDouble {
 
     // The bits of the nearest number in a smaller format, apart from its sign.
     fn narrow(self, precision: i32, min_low_bit: i32, infinity: u64) -> u64 {
-        match self.magnitude() {
+        match self.magnitude {
             Magnitude::Nan => infinity | infinity >> 1,
             Magnitude::Infinite => infinity,
             Magnitude::Finite(mantissa, exponent) => round_to_bits(
-                mantissa as u128,
+                mantissa,
                 exponent,
                 false,
                 precision,
@@ -298,26 +368,26 @@ impl LongDouble {
 
     pub fn to_f64(self) -> f64 {
         let bits = self.narrow(53, -1074, f64::INFINITY.to_bits());
-        f64::from_bits(bits | (self.is_negative() as u64) << 63)
+        f64::from_bits(bits | (self.is_negative as u64) << 63)
     }
 
     pub fn to_f32(self) -> f32 {
         let bits = self.narrow(24, -149, f32::INFINITY.to_bits() as u64);
-        f32::from_bits(bits as u32 | (self.is_negative() as u32) << 31)
+        f32::from_bits(bits as u32 | (self.is_negative as u32) << 31)
     }
 
     // Without any fraction. One which is too big for any integer type is just
     // given as a large number.
     pub fn to_integer(self) -> i128 {
-        let value = match self.magnitude() {
+        let value = match self.magnitude {
             Magnitude::Nan => return 0,
             Magnitude::Infinite => 1 << 100,
-            Magnitude::Finite(_, exponent) if exponent > 0 => 1 << 100,
+            Magnitude::Finite(_, exponent) if exponent + 128 > 100 => 1 << 100,
             Magnitude::Finite(mantissa, exponent) => {
                 mantissa.checked_shr(-exponent as u32).unwrap_or(0) as i128
             }
         };
-        if self.is_negative() { -value } else { value }
+        if self.is_negative { -value } else { value }
     }
 }
 
@@ -326,7 +396,7 @@ impl std::ops::Neg for LongDouble {
 
     fn neg(self) -> Self {
         Self {
-            sign_exponent: self.sign_exponent ^ SIGN,
+            is_negative: !self.is_negative,
             ..self
         }
     }
@@ -336,10 +406,10 @@ impl std::ops::Add for LongDouble {
     type Output = Self;
 
     fn add(self, other: Self) -> Self {
-        let negative = self.is_negative();
-        let is_subtraction = negative != other.is_negative();
+        let negative = self.is_negative;
+        let is_subtraction = negative != other.is_negative;
 
-        let ((m0, e0), (m1, e1)) = match (self.magnitude(), other.magnitude()) {
+        let ((m0, e0), (m1, e1)) = match (self.magnitude, other.magnitude) {
             (Magnitude::Nan, _) | (_, Magnitude::Nan) => return Self::NAN,
             (Magnitude::Infinite, Magnitude::Infinite) if is_subtraction => {
                 return Self::NAN;
@@ -356,12 +426,13 @@ impl std::ops::Add for LongDouble {
             }
         };
 
-        // Line up the smaller number with the larger one.
+        // Line up the smaller number with the larger one. The lowest bits aren't
+        // used, so this leaves enough room.
         if (e0, m0) < (e1, m1) {
             return other + self;
         }
-        let large = (m0 as u128) << 62;
-        let unshifted = (m1 as u128) << 62;
+        let large = m0 >> 2;
+        let unshifted = m1 >> 2;
         let shift = (e0 - e1) as u32;
         let small = unshifted.checked_shr(shift).unwrap_or(0);
         let is_inexact = small.checked_shl(shift).unwrap_or(0) != unshifted;
@@ -374,7 +445,7 @@ impl std::ops::Add for LongDouble {
         if sum == 0 {
             return Self::zero(false);
         }
-        Self::rounded(negative, sum, e0 - 62, is_inexact)
+        Self::rounded(negative, sum, e0 + 2, is_inexact)
     }
 }
 
@@ -390,12 +461,12 @@ impl std::ops::Mul for LongDouble {
     type Output = Self;
 
     fn mul(self, other: Self) -> Self {
-        let negative = self.is_negative() != other.is_negative();
+        let negative = self.is_negative != other.is_negative;
 
-        match (self.magnitude(), other.magnitude()) {
+        match (self.magnitude, other.magnitude) {
             (Magnitude::Finite(m0, e0), Magnitude::Finite(m1, e1)) => {
-                let product = m0 as u128 * m1 as u128;
-                Self::rounded(negative, product, e0 + e1, false)
+                let (product, is_inexact) = multiply(m0, m1);
+                Self::rounded(negative, product, e0 + e1 + 128, is_inexact)
             }
             (Magnitude::Nan, _) | (_, Magnitude::Nan) => Self::NAN,
             _ if self.is_zero() || other.is_zero() => Self::NAN,
@@ -408,9 +479,9 @@ impl std::ops::Div for LongDouble {
     type Output = Self;
 
     fn div(self, other: Self) -> Self {
-        let negative = self.is_negative() != other.is_negative();
+        let negative = self.is_negative != other.is_negative;
 
-        match (self.magnitude(), other.magnitude()) {
+        match (self.magnitude, other.magnitude) {
             (Magnitude::Nan, _)
             | (_, Magnitude::Nan)
             | (Magnitude::Infinite, Magnitude::Infinite)
@@ -420,11 +491,10 @@ impl std::ops::Div for LongDouble {
             }
             (_, Magnitude::Infinite) => Self::zero(negative),
             (Magnitude::Finite(m0, e0), Magnitude::Finite(m1, e1)) => {
-                let (m0, m1) = ((m0 as u128) << 64, m1 as u128);
-                let rest = (m0 % m1) << 32;
-                let quotient = ((m0 / m1) << 32) | (rest / m1);
-                let is_inexact = rest % m1 != 0;
-                Self::rounded(negative, quotient, e0 - e1 - 96, is_inexact)
+                let (quotient, exponent, is_inexact) =
+                    Big::from_u128(m0).divide(Big::from_u128(m1));
+                let exponent = exponent + e0 - e1;
+                Self::rounded(negative, quotient, exponent, is_inexact)
             }
         }
     }
@@ -434,13 +504,13 @@ impl PartialOrd for LongDouble {
     // There is no order when either is a NaN.
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         let key = |value: Self| {
-            let (exponent, mantissa) = match value.magnitude() {
+            let (exponent, mantissa) = match value.magnitude {
                 Magnitude::Nan => return None,
                 Magnitude::Infinite => (i32::MAX, 0),
                 Magnitude::Finite(0, _) => (i32::MIN, 0),
                 Magnitude::Finite(mantissa, exponent) => (exponent, mantissa),
             };
-            let is_negative = value.is_negative() && !value.is_zero();
+            let is_negative = value.is_negative && !value.is_zero();
             Some((is_negative, (exponent, mantissa)))
         };
 
@@ -462,6 +532,15 @@ struct Big(Vec<u32>);
 impl Big {
     fn from(value: u32) -> Self {
         Self(if value == 0 { vec![] } else { vec![value] })
+    }
+
+    fn from_u128(value: u128) -> Self {
+        let mut words: Vec<u32> =
+            (0..4).map(|idx| (value >> (idx * 32)) as u32).collect();
+        while words.last() == Some(&0) {
+            words.pop();
+        }
+        Self(words)
     }
 
     fn nr_bits(&self) -> i32 {
@@ -533,5 +612,39 @@ impl Big {
         }
 
         (quotient, exponent - 127, !self.0.is_empty())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::abi::set_abi;
+    use crate::target::Target;
+
+    #[test]
+    fn multiplies_every_part() {
+        let max = u128::MAX;
+        assert_eq!(multiply(max, max), (max - 1, true));
+        assert_eq!(multiply(1 << 127, 1 << 127), (1 << 126, false));
+        assert_eq!(multiply(max, 1 << 64), (u64::MAX as u128, true));
+        assert_eq!(multiply(3, 5), (0, true));
+    }
+
+    // These would be the same on any target.
+    #[test]
+    fn encodes_both_formats() {
+        set_abi(Target::default().abi());
+        for (text, extended, quad) in [
+            ("1", (0x3fff, 1 << 63), 0x3fff << 112),
+            ("1.5", (0x3fff, 3 << 62), 0x3fff8 << 108),
+            // The smallest which Extended has, which isn't for Quad.
+            ("0x1p-16445", (0, 1), 1 << 49),
+            ("0", (0, 0), 0),
+        ] {
+            let value = LongDouble::parse(text);
+            assert_eq!(value.to_extended(), extended);
+            assert_eq!(value.to_quad(), quad);
+            assert_eq!((-value).to_quad(), quad | 1 << 127);
+        }
     }
 }

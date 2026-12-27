@@ -21,5 +21,6 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
+pub mod riscv64;
 pub(crate) mod syntax;
 pub mod x86_64;

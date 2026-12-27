@@ -15,12 +15,17 @@ int main(void) {
         || sizeof 0x1p1l != sizeof(long double)) return 4;
     if (!SAME(double, 0x1.999999999999ap-4, 0.1)) return 5;
     if (!SAME(float, 0x1.99999ap-4f, 0.1f)) return 6;
+#if LDBL_MANT_DIG == 64
     if (!SAME(long double, 0x1.999999999999999ap-4L, 0.1L)) return 7;
+    if (!SAME(long double, 0x1p-63L, LDBL_EPSILON)) return 12;
+#elif LDBL_MANT_DIG == 113
+    if (0x1.999999999999999999999999999ap-4L != 0.1L) return 7;
+    if (0x1p-112L != LDBL_EPSILON) return 12;
+#endif
     if (!SAME(double, 0x1.fffffffffffffp1023, DBL_MAX)) return 8;
     if (!SAME(float, 0x1.fffffep127f, FLT_MAX)) return 9;
     if (!SAME(double, 0x1p-1022, DBL_MIN)) return 10;
     if (!SAME(double, 0x1p-1074, 4.9406564584124654e-324)) return 11;
-    if (!SAME(long double, 0x1p-63L, LDBL_EPSILON)) return 12;
 
     /* Halfway between two numbers, these go to the even one. */
     if (0x1.00000000000008p0 != 1 || 0x1.00000000000018p0 != 0x1.0000000000002p0)

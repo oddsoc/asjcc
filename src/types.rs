@@ -375,7 +375,7 @@ fn base_char_type(kind: TypeKind, is_signed: bool) -> TypeRef {
 }
 
 pub fn char_type() -> TypeRef {
-    base_char_type(TypeKind::Char, true)
+    base_char_type(TypeKind::Char, abi().is_char_signed())
 }
 
 // The type of a string's elements.
@@ -894,6 +894,14 @@ pub fn is_variadic_type(ty: &TypeRef) -> bool {
             ..
         }
     )
+}
+
+// The parameters of a function, other than any variadic ones.
+pub fn param_types(ty: &TypeRef) -> &[TypeRef] {
+    match &ty.kind {
+        TypeKind::Function { param_tys, .. } => param_tys,
+        _ => unreachable!(),
+    }
 }
 
 // Whether something of this type can be called.
@@ -2746,7 +2754,7 @@ impl TypeAnnotator {
         Ok(fields)
     }
 
-    // A va_list is an array, so what's used is a pointer to its element.
+    // When a va_list is an array, what's used is a pointer to its element.
     fn annotate_va_list(
         &mut self,
         arena: &mut AstArena,
@@ -2754,13 +2762,23 @@ impl TypeAnnotator {
         id: AstId,
         is_modified: bool,
     ) -> Result<(), Error> {
-        let (_, ty) = self.annotate_and_convert(arena, symtab, id)?;
-        let elem = as_base_type(&abi().va_list_type());
+        let list_ty = abi().va_list_type();
 
-        let is_va_list = is_pointer_type(&ty) && {
-            let pointee = as_base_type(&ty);
-            is_unqualified_match(&pointee, &elem)
-                && !(is_modified && has_qualifier(&pointee, CONST))
+        let is_va_list = if is_array_type(&list_ty) {
+            let (_, ty) = self.annotate_and_convert(arena, symtab, id)?;
+            is_pointer_type(&ty) && {
+                let pointee = as_base_type(&ty);
+                is_unqualified_match(&pointee, &as_base_type(&list_ty))
+                    && !(is_modified && has_qualifier(&pointee, CONST))
+            }
+        } else if is_modified {
+            let (_, ty) = self.annotate(arena, symtab, id)?;
+            is_unqualified_match(&ty, &list_ty)
+                && is_lvalue(arena, id)
+                && !has_qualifier(&ty, CONST)
+        } else {
+            let (_, ty) = self.annotate_and_convert(arena, symtab, id)?;
+            is_unqualified_match(&ty, &list_ty)
         };
 
         if is_va_list {

@@ -24,7 +24,6 @@
 use std::collections::{HashMap, HashSet};
 
 use super::abi::SysvAbi;
-use super::addressing::{find_foldable, pseudo_name};
 use super::fixup::Fixup;
 use super::regalloc::RegisterAllocator;
 use crate::air::ssa;
@@ -32,6 +31,10 @@ use crate::air::tac::{self, AirStage, Section, Tac, TacArena, TacId};
 use crate::debug::{DebugInfo, Line, Storage};
 use crate::mir::MirGenerator as AbstractMirGenerator;
 use crate::mir::abi::Abi;
+use crate::mir::addressing::{
+    aliased_variables, count_uses, find_foldable, pseudo_name,
+};
+use crate::mir::switches::{MAX_CASES_IN_TURN, group_cases};
 
 use crate::long_double::LongDouble;
 use crate::types::{
@@ -485,22 +488,14 @@ enum Class {
     Padding,
 }
 
+// The value of a case, and where it is.
+type Case = (u64, MirId);
+
 struct ArgLocs {
     // The register, the argument, and which eightbyte of it goes there.
     regs: Vec<(Register, TacId, usize)>,
     stack: Vec<TacId>,
 }
-
-// The value of a case, and where it is.
-type Case = (u64, MirId);
-
-// A jump table needs this many cases to be worthwhile, and no more than this
-// many entries for each of them.
-const MIN_TABLE_CASES: usize = 5;
-const MAX_ENTRIES_PER_CASE: u64 = 4;
-
-// Any more than this are searched rather than being tried in turn.
-const MAX_CASES_IN_TURN: usize = 4;
 
 #[derive(Debug)]
 pub struct MirArena {
@@ -1423,7 +1418,7 @@ impl MirGenerator {
             tac::Op::JumpOnNotZero { expr, label } => (*expr, *label, true),
             _ => return false,
         };
-        let is_only_use = is_comparison(op)
+        let is_only_use = op.is_comparison()
             && op.target().is_some_and(|dst| {
                 pseudo_name(&self.tac_arena, dst).is_some_and(|name| {
                     pseudo_name(&self.tac_arena, expr) == Some(name)
@@ -1949,9 +1944,9 @@ impl MirGenerator {
                 ty,
                 func,
                 args,
-                is_variadic,
+                nr_named,
                 dst,
-            } => self.call(ty, *func, args, *is_variadic, *dst),
+            } => self.call(ty, *func, args, nr_named.is_some(), *dst),
             tac::Op::Return(ty, value) => self.return_stmt(ty, *value),
             // These were removed before starting.
             tac::Op::Phi { .. } => unreachable!(),
@@ -2160,54 +2155,6 @@ impl MirGenerator {
         }
     }
 
-    fn count_uses(&self, body: &[TacId]) -> HashMap<String, usize> {
-        let mut nr_uses = HashMap::new();
-        for id in body {
-            let Tac::Op(op) = &self.tac_arena[*id] else {
-                continue;
-            };
-            for src in op.sources() {
-                if let Some(name) = pseudo_name(&self.tac_arena, src) {
-                    *nr_uses.entry(name.to_string()).or_insert(0) += 1;
-                }
-            }
-        }
-        nr_uses
-    }
-
-    fn aliased_variables(
-        &self,
-        params: &[TacId],
-        body: &[TacId],
-    ) -> HashSet<String> {
-        let tac = &self.tac_arena;
-        let mut aliased: HashSet<String> = body
-            .iter()
-            .filter_map(|id| match &tac[*id] {
-                Tac::Op(tac::Op::GetAddr { src, .. }) => Some(*src),
-                _ => None,
-            })
-            .filter_map(|src| pseudo_name(tac, src))
-            .map(str::to_string)
-            .collect();
-
-        if tac.keep_variables {
-            let set = body.iter().filter_map(|id| match &tac[*id] {
-                Tac::Op(op) => Some(op),
-                _ => None,
-            });
-            aliased.extend(
-                set.flat_map(|op| op.sources().into_iter().chain(op.target()))
-                    .chain(params.iter().copied())
-                    .filter_map(|id| pseudo_name(tac, id))
-                    .filter(|name| tac.is_kept(name))
-                    .map(str::to_string),
-            );
-        }
-
-        aliased
-    }
-
     // Gives a place to every variable a debugger could ask about, even if it's
     // never used.
     fn place_variables(&mut self, name: &str) {
@@ -2245,8 +2192,8 @@ impl MirGenerator {
         params: &[TacId],
         body: &[TacId],
     ) {
-        let aliased = self.aliased_variables(params, body);
-        let nr_uses = self.count_uses(body);
+        let aliased = aliased_variables(&self.tac_arena, params, body);
+        let nr_uses = count_uses(&self.tac_arena, body);
         let foldable = find_foldable(&self.tac_arena, body, &nr_uses, &aliased);
         self.function = FunctionState {
             aliased,
@@ -2469,45 +2416,6 @@ impl AbstractMirGenerator for MirGenerator {
 
         stage
     }
-}
-
-fn is_comparison(op: &tac::Op) -> bool {
-    matches!(
-        op,
-        tac::Op::Not { .. }
-            | tac::Op::Equal { .. }
-            | tac::Op::NotEq { .. }
-            | tac::Op::Less { .. }
-            | tac::Op::LessOrEq { .. }
-            | tac::Op::Greater { .. }
-            | tac::Op::GreaterOrEq { .. }
-    )
-}
-
-// Splits sorted cases into those which get a jump table, and single ones.
-fn group_cases(cases: &[Case]) -> Vec<&[Case]> {
-    let mut groups = Vec::new();
-    let mut rest = cases;
-
-    while let Some((first, _)) = rest.first() {
-        let len = rest
-            .iter()
-            .zip(1..)
-            .take_while(|((value, _), count)| {
-                value.wrapping_sub(*first) < count * MAX_ENTRIES_PER_CASE
-            })
-            .count();
-        let (group, others) = rest.split_at(len);
-
-        if len >= MIN_TABLE_CASES {
-            groups.push(group);
-        } else {
-            groups.extend(group.chunks(1));
-        }
-        rest = others;
-    }
-
-    groups
 }
 
 // The class of each eightbyte of a value, or nothing if it goes in memory.

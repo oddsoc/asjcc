@@ -81,6 +81,6 @@ int main(void) {
 
     if (L"a" "\xff"[0] != 'a' || JOIN("", L"\xffff")[0] != 0xFFFF) return 19;
     if (L != 5 || sizeof L"" != 4 || sizeof u'a' != 2 || u'a' - 98 > 0) return 20;
-    if ('\377' != -1 || '\xe9' >= 0 || 'ab' != 24930) return 21;
+    if ('\377' != (char)-1 || '\xe9' != (char)0xe9 || 'ab' != 24930) return 21;
     return 0;
 }

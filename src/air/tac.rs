@@ -46,7 +46,8 @@ pub enum Op {
         ty: TypeRef,
         func: TacId,
         args: Vec<TacId>,
-        is_variadic: bool,
+        // How many of the arguments aren't variadic, if any of them could be.
+        nr_named: Option<usize>,
         dst: Option<TacId>,
     },
     FpToInt {
@@ -384,6 +385,19 @@ macro_rules! jump_labels {
 }
 
 impl Op {
+    pub fn is_comparison(&self) -> bool {
+        matches!(
+            self,
+            Self::Not { .. }
+                | Self::Equal { .. }
+                | Self::NotEq { .. }
+                | Self::Less { .. }
+                | Self::LessOrEq { .. }
+                | Self::Greater { .. }
+                | Self::GreaterOrEq { .. }
+        )
+    }
+
     // The values which are read. Not what GetAddr points at, as only its
     // address is used.
     pub fn sources(&self) -> Vec<TacId> {
@@ -2027,8 +2041,11 @@ impl<'src> TacGenerator<'src> {
             as_base_type(&func_ty)
         };
         // Without a prototype, it could turn out to be variadic.
-        let is_variadic =
-            is_variadic_type(&func_ty) || !has_prototype(&func_ty);
+        let nr_named = if has_prototype(&func_ty) {
+            is_variadic_type(&func_ty).then(|| param_types(&func_ty).len())
+        } else {
+            Some(args.len())
+        };
 
         let result = self.tmp_var(node.ty.clone());
         let func = if is_direct {
@@ -2048,7 +2065,7 @@ impl<'src> TacGenerator<'src> {
             ty: node.ty.clone(),
             func,
             args: arg_vals,
-            is_variadic,
+            nr_named,
             dst: (!is_void_type(&node.ty)).then_some(result),
         });
 
@@ -2387,6 +2404,20 @@ impl<'src> TacGenerator<'src> {
 
         let addr = self.add_offset(addr, off);
         self.alloc(Tac::Operand(Operand::PlainOperand(addr)))
+    }
+
+    // A pointer to a va_list, which is what it is already if it's an array.
+    fn va_list(&mut self, arena: &AstArena, list: AstId) -> TacId {
+        let list_ty = abi().va_list_type();
+        if is_array_type(&list_ty) {
+            return self.expr_and_convert(arena, list);
+        }
+
+        let address = self.addr_of(arena, &pointer_type(&list_ty), list);
+        match self.arena[address.0] {
+            Tac::Operand(Operand::PlainOperand(address)) => address,
+            _ => unreachable!(),
+        }
     }
 
     fn convert(&mut self, operand: TacId, ty: &TypeRef) -> TacId {
@@ -2742,20 +2773,26 @@ impl<'src> TacGenerator<'src> {
             }
 
             AstKind::VaOp { op, list, src } => {
-                let list = self.expr_and_convert(arena, *list);
+                let list = self.va_list(arena, *list);
                 match op {
                     VaOp::Start => {
                         self.emit_op(Op::VaStart { list });
                     }
                     VaOp::Copy => {
                         let src = self.expr_and_convert(arena, src.unwrap());
-                        let ty = as_base_type(&abi().va_list_type());
-                        let copy = self.tmp_var(ty.clone());
-                        self.emit_op(Op::Load {
-                            ty: ty.clone(),
-                            src,
-                            dst: copy,
-                        });
+                        let list_ty = abi().va_list_type();
+                        let (ty, copy) = if is_array_type(&list_ty) {
+                            let ty = as_base_type(&list_ty);
+                            let copy = self.tmp_var(ty.clone());
+                            self.emit_op(Op::Load {
+                                ty: ty.clone(),
+                                src,
+                                dst: copy,
+                            });
+                            (ty, copy)
+                        } else {
+                            (list_ty, src)
+                        };
                         self.emit_op(Op::Store {
                             ty,
                             src: copy,
@@ -2768,7 +2805,7 @@ impl<'src> TacGenerator<'src> {
             }
 
             AstKind::VaArg { list, .. } => {
-                let list = self.expr_and_convert(arena, *list);
+                let list = self.va_list(arena, *list);
                 result = self.tmp_var(ty.clone());
                 self.emit_op(Op::VaArg {
                     ty,
