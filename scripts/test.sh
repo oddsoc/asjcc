@@ -122,12 +122,13 @@ test_x86_64() {
             | diff ${file%.c}.txt - || fail "$file"
     done
 
-    # Compiling the same file again should give the same thing. -S writes next to
-    # the source, so this uses a copy.
+    # Compiling the same file again should give the same thing, apart from
+    # __TIME__. -S writes next to the source, so this uses a copy.
     for file in $(tests_in portable); do
         cp $file $OUT/repeat.c
         for run in 1 2 3; do
-            $cc -S $OUT/repeat.c && cksum < $OUT/repeat.s
+            $cc -S $OUT/repeat.c \
+                && sed 's/"..:..:.."/""/' $OUT/repeat.s | cksum
         done | uniq | wc -l | grep -qx 1 || fail "$file isn't always the same"
     done
 
