@@ -1300,6 +1300,19 @@ fn replace_with_cast(
     arena.replace(id, cast);
 }
 
+// Swaps an integer with the pointer which it's being added to. Each operand is
+// given with what it's been converted to.
+fn put_pointer_first(
+    arena: &mut AstArena,
+    (left, integer): (AstId, AstId),
+    (right, pointer): (AstId, AstId),
+) {
+    // This could be the left operand itself, which is about to be replaced.
+    let integer = arena.alloc_clone(integer);
+    arena.replace(left, pointer);
+    replace_with_cast(arena, right, integer, &long_type(true));
+}
+
 // The same, for when it's assigned to something of that type.
 fn assign_to(
     arena: &mut AstArena,
@@ -1999,9 +2012,7 @@ impl TypeAnnotator {
                     replace_with_cast(arena, *right, rhs, &long_type(true));
                     node_ty = base_type(&lhs_ty).expect("expected a pointer");
                 } else if is_int_type(&lhs_ty) && is_pointer_type(&rhs_ty) {
-                    let int_cast = cast_to(arena, lhs, &long_type(true));
-                    arena.replace(*left, rhs);
-                    arena.replace(*right, int_cast);
+                    put_pointer_first(arena, (*left, lhs), (*right, rhs));
                     node_ty = base_type(&rhs_ty).expect("expected a pointer");
                 } else {
                     return Err(type_error(
@@ -2036,9 +2047,7 @@ impl TypeAnnotator {
                     replace_with_cast(arena, *right, rhs, &long_type(true));
                     node_ty = lhs_ty;
                 } else if is_int_type(&lhs_ty) && is_pointer_type(&rhs_ty) {
-                    let int_cast = cast_to(arena, lhs, &long_type(true));
-                    arena.replace(*left, rhs);
-                    arena.replace(*right, int_cast);
+                    put_pointer_first(arena, (*left, lhs), (*right, rhs));
                     node_ty = rhs_ty;
                 } else {
                     return Err(type_error(
