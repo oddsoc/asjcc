@@ -407,7 +407,8 @@ pub enum Object {
         value: Vec<u8>,
     },
     InitSym(String, i64),
-    InitLabel(MirId),
+    // How far a label is from the start of a jump table.
+    InitLabel(MirId, String),
 }
 
 // How a debugger finds the caller of a function, and what its registers were.
@@ -1371,19 +1372,20 @@ impl MirGenerator {
         for (case, label) in cases {
             labels[case.wrapping_sub(first) as usize] = *label;
         }
+        let name = format!(".LJ{}", self.jump_tables.len());
         let inits: Vec<MirId> = labels
             .iter()
-            .map(|label| self.alloc(Mir::Object(Object::InitLabel(*label))))
+            .map(|label| Object::InitLabel(*label, name.clone()))
+            .map(|init| self.alloc(Mir::Object(init)))
             .collect();
 
-        let name = format!(".LJ{}", self.jump_tables.len());
         let table = self.alloc(Mir::Object(Object::Data {
             name: name.clone(),
             global: false,
             section: Section::ReadOnly,
-            total_size: inits.len() * 8,
+            total_size: inits.len() * 4,
             inits,
-            alignment: 8,
+            alignment: 4,
         }));
         self.jump_tables.push(table);
 
@@ -1392,13 +1394,16 @@ impl MirGenerator {
         self.emit_op(Op::Lea(table, base, 8));
         let index = self.pseudo(8, false);
         self.mov(offset, index);
-        let target = Operand::Idx {
+        let entry = Operand::Idx {
             base,
             index,
-            scale: 8,
+            scale: 4,
             off: 0,
         };
-        let target = self.alloc(Mir::Operand(target, 8));
+        let entry = self.alloc(Mir::Operand(entry, 4));
+        let target = self.pseudo(8, false);
+        self.sign_extend(entry, target);
+        self.emit_op(Op::Add(base, target, 8));
 
         labels.sort_by_key(|label| label.0);
         labels.dedup();

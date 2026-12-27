@@ -27,7 +27,7 @@ A comparison followed by a jump gets similar treatment. If the jump is the only 
 
 ## Switches
 
-`switches.rs` sorts out the cases of a `switch`. Cases which are close together are grouped, and a group becomes a jump table if it has at least five cases and no more than four entries in the table for each. Other cases are groups of one.
+`switches.rs` sorts out the cases of a `switch`. Cases which are close together are grouped, and a group becomes a jump table if it has at least five cases and no more than four entries in the table for each. Other cases are groups of one. The entries of a table are relative to its start, so it works in position-independent code.
 
 Up to four groups are tried one after another. With more than that, the code compares with the middle one and does each half in the same way.
 

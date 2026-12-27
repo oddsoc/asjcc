@@ -544,9 +544,10 @@ fn fmt_init_value(
             }
             *size
         }
-        Mir::Object(Object::InitLabel(label)) => {
-            writeln!(f, "\t.quad {}", AsmMir { arena, id: *label }).unwrap();
-            8
+        Mir::Object(Object::InitLabel(label, table)) => {
+            let label = AsmMir { arena, id: *label };
+            writeln!(f, "\t.long {} - {}", label, table).unwrap();
+            4
         }
         Mir::Object(Object::InitSym(name, off)) => {
             if *off == 0 {

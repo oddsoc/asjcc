@@ -141,6 +141,26 @@ test_x86_64() {
         done
     fi
 
+    # A jump table can be anywhere in memory.
+    cat > $OUT/table.c <<'END'
+int choose(int n) {
+    switch (n) {
+    case 1: return 5;
+    case 2: return 9;
+    case 3: return 1;
+    case 4: return 7;
+    case 6: return 8;
+    default: return 0;
+    }
+}
+int main(void) {
+    return choose(1) != 5 || choose(6) != 8 || choose(5) || choose(-1);
+}
+END
+    $cc -c -o $OUT/table.o $OUT/table.c \
+        && gcc -pie -Wl,-z,text -o $OUT/table $OUT/table.o && $OUT/table \
+        || fail "a jump table with -pie"
+
     # A string can only initialise an array of the same kind of character.
     for decl in 'int a[] = "a"' 'char a[] = L"a"' 'unsigned a[] = L"a"' \
         'int a[1] = L"ab"' 'char *a = L"a"'; do

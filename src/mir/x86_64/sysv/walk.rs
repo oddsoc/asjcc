@@ -117,7 +117,7 @@ impl Tree for MirStage {
                 | Object::InitLongDouble(_)
                 | Object::InitString { .. }
                 | Object::InitSym(..)
-                | Object::InitLabel(_) => None,
+                | Object::InitLabel(..) => None,
             },
             Mir::Meta(meta) => match meta {
                 Meta::Label(_) | Meta::Line(_) | Meta::Cfi(_) => None,
@@ -214,7 +214,7 @@ pub trait MirVisitor {
                 self.visit_init_string(stage, id)
             }
             Mir::Object(Object::InitSym(..)) => self.visit_init_sym(stage, id),
-            Mir::Object(Object::InitLabel(_)) => {
+            Mir::Object(Object::InitLabel(..)) => {
                 self.visit_init_label(stage, id)
             }
             Mir::Meta(Meta::Label(_)) => self.visit_label(stage, id),
