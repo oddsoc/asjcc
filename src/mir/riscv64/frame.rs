@@ -27,7 +27,6 @@
 // which were saved next to them. It's rounded down if the frame needs to be
 // aligned to more than the stack is.
 
-use super::lower::CALLER_SP;
 use super::mir::*;
 use super::regalloc::{Place, allocate};
 
@@ -35,6 +34,7 @@ struct Rewriter {
     places: Vec<Place>,
     pseudos: Vec<Pseudo>,
     code: Vec<Inst>,
+    word: usize,
 }
 
 pub fn finish(func: &mut Function) {
@@ -44,6 +44,7 @@ pub fn finish(func: &mut Function) {
         places,
         pseudos: std::mem::take(&mut func.pseudos),
         code: Vec::with_capacity(old_code.len()),
+        word: func.word,
     };
 
     let mut body = Vec::with_capacity(old_code.len());
@@ -119,7 +120,19 @@ impl Rewriter {
                 imm,
                 is_word: false,
             } if !fits_imm(*imm) => {
-                self.add(*dst, *lhs, *imm);
+                let rhs = ADDRESS_SCRATCH;
+                self.code.push(Inst::Op(Op::LoadImm(rhs, *imm)));
+                self.code.push(Inst::Op(Op::Alu {
+                    op: AluOp::Add,
+                    dst: *dst,
+                    lhs: *lhs,
+                    rhs,
+                    is_word: false,
+                }));
+                return;
+            }
+            Op::PtrAddImm(dst, base, off) if !fits_imm(*off) => {
+                self.add(*dst, *base, *off);
                 return;
             }
             _ => {}
@@ -127,27 +140,14 @@ impl Rewriter {
         self.code.push(Inst::Op(op));
     }
 
-    fn add(&mut self, dst: Reg, lhs: Reg, value: i64) {
-        let is_word = false;
-        let op = AluOp::Add;
-        let sum = if fits_imm(value) {
-            Op::AluImm {
-                op,
-                dst,
-                lhs,
-                imm: value,
-                is_word,
-            }
+    // Moves a pointer.
+    fn add(&mut self, dst: Reg, base: Reg, off: i64) {
+        let sum = if fits_imm(off) {
+            Op::PtrAddImm(dst, base, off)
         } else {
-            let rhs = ADDRESS_SCRATCH;
-            self.code.push(Inst::Op(Op::LoadImm(rhs, value)));
-            Op::Alu {
-                op,
-                dst,
-                lhs,
-                rhs,
-                is_word,
-            }
+            let index = ADDRESS_SCRATCH;
+            self.code.push(Inst::Op(Op::LoadImm(index, off)));
+            Op::PtrAdd(dst, base, index)
         };
         self.code.push(Inst::Op(sum));
     }
@@ -237,11 +237,20 @@ impl Rewriter {
         }
     }
 
+    fn saved_size(&self, reg: Reg) -> usize {
+        if matches!(reg, Reg::F(_)) {
+            8
+        } else {
+            self.word
+        }
+    }
+
     fn prologue(&mut self, func: &Function) {
         let is_aligned = func.alignment > 16;
         let size =
             (func.stack + func.outgoing).next_multiple_of(func.alignment);
         let reserved = func.reserved as i64;
+        let word = self.word as i64;
 
         if is_aligned {
             // The old values are kept in registers until there's somewhere to
@@ -253,30 +262,31 @@ impl Rewriter {
             self.push(mask);
             self.push(Op::Alu {
                 op: AluOp::And,
-                dst: FP,
+                dst: ADDRESS_SCRATCH,
                 lhs: old_sp,
                 rhs: ADDRESS_SCRATCH,
                 is_word: false,
             });
+            self.push(Op::PtrSetAddress(FP, old_sp, ADDRESS_SCRATCH));
             self.add(SP, FP, -(size as i64));
-            self.store(RA, -8, 8);
-            self.store(old_fp, -16, 8);
-            self.store(old_sp, CALLER_SP, 8);
+            self.store(RA, -word, self.word);
+            self.store(old_fp, -word * 2, self.word);
+            self.store(old_sp, -word * 3, self.word);
         } else {
             // This is done in two parts if the offsets would be too large.
             let total = size as i64 + reserved;
             let first = if fits_imm(-total) {
                 total
             } else {
-                reserved + 16
+                reserved + word * 2
             };
             let base = first - reserved;
             self.add(SP, SP, -first);
-            for (reg, off) in [(RA, base - 8), (FP, base - 16)] {
+            for (reg, off) in [(RA, base - word), (FP, base - word * 2)] {
                 self.push(Op::Store {
                     src: reg,
                     address: Address::new(SP, off),
-                    size: 8,
+                    size: self.word,
                 });
             }
             self.add(FP, SP, base);
@@ -286,27 +296,28 @@ impl Rewriter {
         }
 
         for (reg, off) in &func.saved {
-            self.store(*reg, *off, 8);
+            self.store(*reg, *off, self.saved_size(*reg));
         }
     }
 
     // Nothing below the stack pointer can be relied on, so it's moved last.
     fn epilogue(&mut self, func: &Function) {
         for (reg, off) in &func.saved {
-            self.load(*reg, *off, 8);
+            self.load(*reg, *off, self.saved_size(*reg));
         }
 
         let reserved = func.reserved as i64;
-        self.load(RA, -8, 8);
+        let word = self.word as i64;
+        self.load(RA, -word, self.word);
         if func.alignment > 16 {
             let [old_fp, old_sp] = INT_SCRATCH;
-            self.load(old_fp, -16, 8);
-            self.load(old_sp, CALLER_SP, 8);
+            self.load(old_fp, -word * 2, self.word);
+            self.load(old_sp, -word * 3, self.word);
             self.add(SP, old_sp, reserved);
             self.push(Op::Move(FP, old_fp));
         } else {
             let [old_fp, _] = INT_SCRATCH;
-            self.load(old_fp, -16, 8);
+            self.load(old_fp, -word * 2, self.word);
             self.add(SP, FP, reserved);
             self.push(Op::Move(FP, old_fp));
         }

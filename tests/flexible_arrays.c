@@ -33,7 +33,8 @@ struct tail change(struct tail t) {
 int main(void) {
     if (sizeof(struct text) != 4 || sizeof(struct numbers) != 8) return 1;
     if (sizeof(struct tail) != 8 || sizeof(struct path) != 8) return 2;
-    if (sizeof(struct table) != 8 || sizeof(struct list) != 16) return 3;
+    if (sizeof(struct table) != 8) return 3;
+    if (sizeof(struct list) != 2 * sizeof(void *)) return 3;
     if ((long)&((struct tail *)0)->rest != 6) return 4;
     if (empty.length != 5 || nested.before != 1 || nested.text.length != 2)
         return 5;

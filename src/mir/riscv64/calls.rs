@@ -23,13 +23,12 @@
 // How arguments and results are passed, which is the same for a result as it is
 // for a first argument.
 
-use super::lower::{CALLER_SP, MirGenerator, Place, is_in_memory};
+use super::lower::{MirGenerator, Place, is_in_memory};
 use super::mir::*;
 use crate::air::tac::{self, Tac, TacId};
 use crate::types::{
     BitField, TypeKind, TypeRef, alignment_of, as_base_type, is_fp_type,
-    is_function_type, is_long_double_type, is_scalar_type, is_signed,
-    is_struct_type, size_of,
+    is_function_type, is_scalar_type, is_signed, is_struct_type, size_of,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -58,6 +57,7 @@ enum Passing {
 // Gives out the registers and then the stack.
 #[derive(Default)]
 struct Assigner {
+    is_purecap: bool,
     nr_int: usize,
     nr_fp: usize,
     stack: usize,
@@ -124,13 +124,28 @@ fn flatten(ty: &TypeRef, off: usize, fields: &mut Vec<Field>) -> bool {
 
 impl Assigner {
     fn next_word(&mut self) -> Location {
-        if self.nr_int < NR_ARG_REGS {
-            self.nr_int += 1;
-            Location::Reg(int_arg(self.nr_int - 1))
-        } else {
-            self.stack += 8;
-            Location::Stack(self.stack - 8)
+        self.next_reg(true).unwrap_or_else(|| self.next_on_stack(8))
+    }
+
+    fn next_pointer(&mut self, is_named: bool) -> Location {
+        let size = if self.is_purecap { 16 } else { 8 };
+        self.next_reg(is_named)
+            .unwrap_or_else(|| self.next_on_stack(size))
+    }
+
+    // With capabilities, arguments which aren't named are always on the stack.
+    fn next_reg(&mut self, is_named: bool) -> Option<Location> {
+        if self.nr_int == NR_ARG_REGS || (self.is_purecap && !is_named) {
+            return None;
         }
+        self.nr_int += 1;
+        Some(Location::Reg(int_arg(self.nr_int - 1)))
+    }
+
+    fn next_on_stack(&mut self, size: usize) -> Location {
+        let off = self.stack.next_multiple_of(size);
+        self.stack = off + size;
+        Location::Stack(off)
     }
 
     // One or two floating point numbers, or one along with an integer, each get
@@ -178,14 +193,23 @@ impl Assigner {
 
         let size = size_of(ty);
         if size > 16 {
-            return Passing::Reference(self.next_word());
+            return Passing::Reference(self.next_pointer(is_named));
+        }
+        if self.is_purecap && has_pointer(ty) {
+            return Passing::Pieces(vec![Piece {
+                off: 0,
+                size: 16,
+                is_signed: true,
+                location: self.next_pointer(is_named),
+            }]);
         }
 
         let is_aligned = alignment_of(ty) >= 16;
+        let has_regs = !self.is_purecap || is_named;
         if is_aligned && !is_named && self.nr_int < NR_ARG_REGS {
             self.nr_int = self.nr_int.next_multiple_of(2);
         }
-        if is_aligned && self.nr_int == NR_ARG_REGS {
+        if is_aligned && (self.nr_int == NR_ARG_REGS || !has_regs) {
             self.stack = self.stack.next_multiple_of(16);
         }
 
@@ -193,9 +217,25 @@ impl Assigner {
             off: idx * 8,
             size: if is_scalar_type(ty) { size.min(8) } else { 8 },
             is_signed: is_signed(ty) || size >= 4,
-            location: self.next_word(),
+            location: if has_regs {
+                self.next_word()
+            } else {
+                self.next_on_stack(8)
+            },
         });
         Passing::Pieces(pieces.collect())
+    }
+}
+
+// Whether something the size of a capability has one in it.
+pub fn has_pointer(ty: &TypeRef) -> bool {
+    match &ty.kind {
+        TypeKind::Pointer => true,
+        TypeKind::Array(_) => has_pointer(&as_base_type(ty)),
+        TypeKind::Struct(def) => {
+            def.members().iter().any(|member| has_pointer(&member.ty))
+        }
+        _ => false,
     }
 }
 
@@ -204,6 +244,26 @@ fn is_returned_in_memory(ty: &TypeRef) -> bool {
 }
 
 impl MirGenerator {
+    fn assigner(&self) -> Assigner {
+        Assigner {
+            is_purecap: self.is_purecap,
+            ..Assigner::default()
+        }
+    }
+
+    pub fn load_ptr(&mut self, dst: Reg, address: Address) {
+        self.emit(Op::Load {
+            dst,
+            address,
+            size: self.word,
+            is_signed: true,
+        });
+    }
+
+    fn store_ptr(&mut self, src: Reg, address: Address) {
+        self.store(src, address, self.word);
+    }
+
     // Where something is in memory, making sure that all of its last word can
     // be read. That's already so for variables on the stack.
     fn whole_words(&mut self, id: TacId, ty: &TypeRef) -> Address {
@@ -216,8 +276,7 @@ impl MirGenerator {
         }
 
         let slot = self.object_slot(ty, 8);
-        let (size, alignment) = (size_of(ty), alignment_of(ty));
-        self.copy_bytes(slot.clone(), address, size, alignment);
+        self.copy_bytes(slot.clone(), address, ty);
         slot
     }
 
@@ -254,7 +313,7 @@ impl MirGenerator {
             return FP;
         }
         let base = self.int_pseudo();
-        self.load_word(base, Address::new(FP, CALLER_SP));
+        self.load_ptr(base, Address::new(FP, -(self.word as i64) * 3));
         base
     }
 
@@ -264,7 +323,7 @@ impl MirGenerator {
         params: &[TacId],
         is_variadic: bool,
     ) {
-        let mut assigner = Assigner::default();
+        let mut assigner = self.assigner();
         if is_returned_in_memory(return_ty) {
             assigner.next_word();
             let ptr = self.int_pseudo();
@@ -284,7 +343,11 @@ impl MirGenerator {
         if is_variadic {
             // The registers are saved just below the stack arguments, so that
             // they're all in order.
-            let nr_saved = NR_ARG_REGS - assigner.nr_int;
+            let nr_saved = if self.is_purecap {
+                0
+            } else {
+                NR_ARG_REGS - assigner.nr_int
+            };
             self.function.reserved = (nr_saved * 8).next_multiple_of(16);
             self.function.extra_args = if nr_saved == 0 {
                 assigner.stack as i64
@@ -314,7 +377,7 @@ impl MirGenerator {
                 Passing::Reference(Location::Stack(off)) => {
                     let ptr = self.int_pseudo();
                     let address = self.incoming(off);
-                    self.load_word(ptr, address);
+                    self.load_ptr(ptr, address);
                     references.push((param, ptr));
                 }
                 Passing::Pieces(pieces) => {
@@ -336,9 +399,16 @@ impl MirGenerator {
             let from = self.incoming(off);
             if is_in_memory(&ty) {
                 let reg = self.int_pseudo();
-                self.load_word(reg, from);
+                self.load_piece(
+                    &piece,
+                    &Address {
+                        off: from.off - piece.off as i64,
+                        ..from
+                    },
+                    reg,
+                );
                 let to = self.address_of(param).plus(piece.off);
-                self.store(reg, to, 8);
+                self.store(reg, to, piece.size);
             } else {
                 self.copy_from(param, from);
             }
@@ -374,7 +444,7 @@ impl MirGenerator {
         nr_named: Option<usize>,
         dst: Option<TacId>,
     ) {
-        let mut assigner = Assigner::default();
+        let mut assigner = self.assigner();
         // The caller always has to give somewhere to put the result.
         let result = is_returned_in_memory(ty).then(|| {
             assigner.next_word();
@@ -396,6 +466,7 @@ impl MirGenerator {
                 Passing::Reference(location) => {
                     let copy = self.object_slot(&ty, alignment_of(&ty));
                     self.copy_to(&ty, copy.clone(), *arg);
+                    let copy = self.bounded(copy, size_of(&ty));
                     references.push((location, copy));
                 }
                 Passing::Pieces(parts) if is_in_memory(&ty) => {
@@ -447,13 +518,17 @@ impl MirGenerator {
                     used.push(reg);
                 }
                 (Location::Stack(off), Some(value)) => {
-                    let size = if is_fp_type(&ty) { size_of(&ty) } else { 8 };
+                    let size = if is_fp_type(&ty) {
+                        size_of(&ty)
+                    } else {
+                        piece.size.max(8)
+                    };
                     self.store(value, Address::new(SP, off as i64), size);
                 }
                 (Location::Stack(off), None) => {
                     let reg = self.int_pseudo();
                     self.load_piece(&piece, address.as_ref().unwrap(), reg);
-                    self.store(reg, Address::new(SP, off as i64), 8);
+                    self.store(reg, Address::new(SP, off as i64), piece.size);
                 }
             }
         }
@@ -466,12 +541,13 @@ impl MirGenerator {
                 Location::Stack(off) => {
                     let reg = self.int_pseudo();
                     self.address_in(reg, copy);
-                    self.store(reg, Address::new(SP, off as i64), 8);
+                    self.store_ptr(reg, Address::new(SP, off as i64));
                 }
             }
         }
         if let Some(result) = &result {
-            self.address_in(A0, result.clone());
+            let result = self.bounded(result.clone(), size_of(ty));
+            self.address_in(A0, result);
             used.push(A0);
         }
 
@@ -479,8 +555,7 @@ impl MirGenerator {
 
         if result.is_none()
             && let Some(dst) = dst
-            && let Passing::Pieces(pieces) =
-                Assigner::default().assign(ty, true)
+            && let Passing::Pieces(pieces) = self.assigner().assign(ty, true)
         {
             for piece in pieces {
                 let Location::Reg(reg) = piece.location else {
@@ -504,8 +579,7 @@ impl MirGenerator {
             return;
         }
 
-        let Passing::Pieces(pieces) = Assigner::default().assign(ty, true)
-        else {
+        let Passing::Pieces(pieces) = self.assigner().assign(ty, true) else {
             unreachable!()
         };
         let mut used = Vec::new();
@@ -533,38 +607,49 @@ impl MirGenerator {
         let off = self.function.reserved as i64 + self.function.extra_args;
         let first = self.int_pseudo();
         self.address_in(first, Address::new(base, off));
-        self.store(first, Address::new(list, 0), 8);
+        self.store_ptr(first, Address::new(list, 0));
     }
 
     // The arguments are all in order, whether they were in registers or not.
     pub fn va_arg(&mut self, ty: &TypeRef, list: TacId, dst: TacId) {
         let list = Address::new(self.value(list), 0);
         let mut next = self.int_pseudo();
-        self.load_word(next, list.clone());
+        self.load_ptr(next, list.clone());
 
         let size = size_of(ty);
-        if size > 16 {
-            let after = self.int_pseudo();
-            self.alu_imm(AluOp::Add, after, next, 8);
-            self.store(after, list, 8);
-            let ptr = self.int_pseudo();
-            self.load_word(ptr, Address::new(next, 0));
-            self.copy_from(dst, Address::new(ptr, 0));
-            return;
-        }
-
-        if alignment_of(ty) >= 16 {
+        let is_reference = size > 16;
+        let taken = if is_reference {
+            self.word
+        } else {
+            size.next_multiple_of(8)
+        };
+        // What points at a large argument is only aligned as a pointer.
+        let alignment = if is_reference {
+            self.word
+        } else {
+            alignment_of(ty)
+        };
+        if alignment >= 16 {
             let [biased, aligned] = [(); 2].map(|_| self.int_pseudo());
-            self.alu_imm(AluOp::Add, biased, next, 15);
+            self.ptr_add_imm(biased, next, 15);
             self.alu_imm(AluOp::And, aligned, biased, -16);
-            next = aligned;
+            next = if self.is_purecap {
+                let ptr = self.int_pseudo();
+                self.emit(Op::PtrSetAddress(ptr, biased, aligned));
+                ptr
+            } else {
+                aligned
+            };
         }
         let after = self.int_pseudo();
-        let taken = size.next_multiple_of(8) as i64;
-        self.alu_imm(AluOp::Add, after, next, taken);
-        self.store(after, list, 8);
+        self.ptr_add_imm(after, next, taken as i64);
+        self.store_ptr(after, list);
 
-        debug_assert!(!is_long_double_type(ty) || size == 16);
+        if is_reference {
+            let ptr = self.int_pseudo();
+            self.load_ptr(ptr, Address::new(next, 0));
+            next = ptr;
+        }
         self.copy_from(dst, Address::new(next, 0));
     }
 }

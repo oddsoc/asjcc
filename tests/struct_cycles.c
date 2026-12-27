@@ -14,8 +14,10 @@ struct holder { char space[sizeof(table)]; struct holder *next; };
 
 int main(void) {
     char local[sizeof(struct hook)];
-    if (sizeof value_size != 16 || sizeof hook_size != 17) return 1;
-    if (sizeof(struct holder) != 56 || sizeof local != 40) return 2;
+    int word = sizeof(void *);
+    if (sizeof value_size != 2 * word || sizeof hook_size != 2 * word + 1)
+        return 1;
+    if (sizeof(struct holder) != 7 * word || sizeof local != 5 * word) return 2;
 
     struct inner in = {4, 0};
     struct outer out = {&in};

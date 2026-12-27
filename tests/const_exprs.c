@@ -74,8 +74,9 @@ int main(void) {
     if (sizeof(same) != 16) return 19;
     if (sizeof(nested) != 48) return 20;
     if (sizeof(cast) != 8) return 21;
-    if (sizeof(struct node) != 32) return 22;
-    if (sizeof(object) != 80) return 23;
+    int is_large = sizeof(void *) == 16;
+    if (sizeof(struct node) != (is_large ? 48 : 32)) return 22;
+    if (sizeof(object) != (is_large ? 128 : 80)) return 23;
     if (sizeof(member) != 16) return 24;
     if (sizeof(filled) != 16 || filled[2] != 3 || filled[3] != 0) return 25;
     if (sizeof(product_type) != 32) return 26;
@@ -105,7 +106,7 @@ int main(void) {
         if (sizeof(small) != 1) return 32;
     }
     char large[sizeof(struct node)];
-    if (sizeof(large) != 32) return 33;
+    if (sizeof(large) != (is_large ? 48 : 32)) return 33;
 
     double nan = 0.0 / 0.0;
     if (nan == nan || 0.0 / 0.0 == 0.0 / 0.0) return 34;

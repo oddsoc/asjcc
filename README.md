@@ -16,7 +16,7 @@ While the implementation mostly follows the book’s approach, some areas differ
 
 ## Current Limitations
 
-orc runs on Linux on x86_64. It can compile for that, or for Linux on 64-bit RISC-V with `--target=riscv64-linux-gnu`, which doesn't support `-g` yet.
+orc runs on Linux on x86_64. It can compile for that, or for Linux on 64-bit RISC-V with `--target=riscv64-linux-gnu`, which doesn't support `-g` yet. There's also experimental support for [CHERI](#cheri).
 
 ---
 
@@ -38,7 +38,7 @@ cargo +nightly build -r --features "simd"
 
 ## Tests
 
-`scripts/test.sh` runs the book's tests and orc's own. The ones for RISC-V are only run if `riscv64-linux-gnu-gcc` and `qemu-riscv64` are installed.
+`scripts/test.sh` runs the book's tests and orc's own. The ones for RISC-V are only run if `riscv64-linux-gnu-gcc` and `qemu-riscv64` are installed, and the ones for CHERI if [its tools](#cheri) are.
 
 ## GCC's torture tests
 
@@ -117,6 +117,16 @@ orc --target=riscv64-linux-gnu -o prog prog.c
 qemu-riscv64 -L /usr/riscv64-linux-gnu ./prog
 ```
 
+#### CHERI
+
+With `--target=riscv64y-none-elf` every pointer is a CHERI capability, which can only be used to access what it points to. Going outside an array or a variable, or using a pointer which was made from a number, stops the program instead of doing something else. This is for version 0.9.10 or later of the RVY extension, and programs which run without an operating system.
+
+It needs a `clang`, `lld` and `qemu-system-riscv64y` which are for that extension. These have been tested: the `rvy-0910-wip` branch of [LLVM](https://github.com/Capabilities-Limited/cheri-alliance-llvm-project), and its version of [QEMU](https://github.com/Capabilities-Limited/cheri-alliance-qemu). `tests/purecap` has an example of what a program needs to start:
+
+```bash
+orc --target=riscv64y-none-elf -c -o prog.o prog.c
+```
+
 Debug a program with GDB:
 
 ```bash
@@ -142,7 +152,7 @@ gdb ./prog
 | `--validate` | Run the parser and full semantic analysis (type checking, etc.) without generating code. |
 | `--codegen` | Run the full pipeline and print intermediate representations (three-address-code, MIR) to stdout. |
 | `-std=<standard>` | The version of C to compile: `c17`, the default, or `c23`, which isn't complete. `gnu17` and `gnu23` mean the same. |
-| `--target=<target>` | What to compile for: `x86_64-linux-gnu`, the default, or `riscv64-linux-gnu`. |
+| `--target=<target>` | What to compile for: `x86_64-linux-gnu`, the default, `riscv64-linux-gnu` or `riscv64y-none-elf`. |
 | `--optimize` | Enable all of the optimisations below. None are enabled by default. |
 | `--fold-constants` | Evaluate constant expressions at compile time. |
 | `--eliminate-unreachable-code` | Remove code which can never run, along with useless jumps and labels. |

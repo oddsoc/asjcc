@@ -93,15 +93,16 @@ int main(void) {
     if (f) return 19;
     void *any = (void *)add;
     if (((binary *)any)(6, 7) != 13) return 20;
-    if (sizeof(f) != 8 || sizeof(&add) != 8 || sizeof(int (*)(int)) != 8)
-        return 21;
+    unsigned long size = sizeof(void *);
+    if (sizeof(f) != size || sizeof(&add) != size) return 21;
+    if (sizeof(int (*)(int)) != size) return 21;
     unary *indirect = &global;
     if ((*indirect)(3) != 9 || indirect[0](4) != 16) return 22;
     if ((1 ? add : sub)(1, 1) != 2 || (calls++, sub)(1, 1) != 0) return 23;
     unary volatile v = negate;
     if (v(1) != -1) return 24;
-    if (apply_unnamed(square, 3) != 9 || sizeof(int (*(*)(int))(void)) != 8)
-        return 25;
+    if (apply_unnamed(square, 3) != 9) return 25;
+    if (sizeof(int (*(*)(int))(void)) != size) return 25;
     add;
     return 0;
 }

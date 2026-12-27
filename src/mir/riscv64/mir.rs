@@ -216,6 +216,14 @@ pub enum Op {
     // The size is that of the destination, and the source has the other one.
     FpToFp(Reg, Reg, usize),
     SymAddress(Reg, Address),
+    // Pointers are capabilities if the target has them, which only these can
+    // move: by a register, or by a constant.
+    PtrAdd(Reg, Reg, Reg),
+    PtrAddImm(Reg, Reg, i64),
+    // Gives a capability the address in the last register.
+    PtrSetAddress(Reg, Reg, Reg),
+    // Only allows a capability to be used for this many bytes from its address.
+    PtrBounds(Reg, Reg, usize),
     // How far a thread's variable is from the thread pointer.
     ThreadOffset(Reg, String),
     Load {
@@ -269,11 +277,15 @@ impl Op {
             | Self::FpToFp(dst, src, _)
             | Self::IntToFp { dst, src, .. }
             | Self::FpToInt { dst, src, .. }
+            | Self::PtrAddImm(dst, src, _)
+            | Self::PtrBounds(dst, src, _)
             | Self::AluImm { dst, lhs: src, .. } => {
                 visit(src, Read);
                 visit(dst, Write);
             }
-            Self::Alu { dst, lhs, rhs, .. }
+            Self::PtrAdd(dst, lhs, rhs)
+            | Self::PtrSetAddress(dst, lhs, rhs)
+            | Self::Alu { dst, lhs, rhs, .. }
             | Self::Fp { dst, lhs, rhs, .. }
             | Self::FpCompare { dst, lhs, rhs, .. } => {
                 visit(lhs, Read);
@@ -331,6 +343,8 @@ pub struct Function {
     // is where a variadic function saves its other arguments.
     pub reserved: usize,
     pub alignment: usize,
+    // How much of the stack a saved integer register needs.
+    pub word: usize,
     // The registers to put back at the end, and where they're kept.
     pub saved: Vec<(Reg, i64)>,
 }
@@ -342,7 +356,7 @@ pub enum Init {
     Double(f64),
     LongDouble(LongDouble),
     String { size: usize, value: Vec<u8> },
-    Sym(String, i64),
+    Sym { name: String, off: i64, size: usize },
     Label(usize),
 }
 
@@ -354,8 +368,12 @@ impl Init {
             Self::Double(value) => value.to_bits() == 0,
             Self::LongDouble(value) => value.is_all_zeros(),
             Self::String { value, .. } => value.iter().all(|b| *b == 0),
-            Self::Sym(..) | Self::Label(_) => false,
+            Self::Sym { .. } | Self::Label(_) => false,
         }
+    }
+
+    pub fn is_capability(&self) -> bool {
+        matches!(self, Self::Sym { size: 16, .. })
     }
 
     // Unlike comparing them, this tells zeros with different signs apart.
@@ -387,6 +405,7 @@ pub enum Object {
 
 #[derive(Debug)]
 pub struct Program {
+    pub is_purecap: bool,
     pub objects: Vec<Object>,
 }
 

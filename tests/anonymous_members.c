@@ -34,12 +34,13 @@ struct value swap(struct value v) {
 }
 
 int main(void) {
-    if (sizeof(struct value) != 24 || sizeof(struct bits) != 12) return 1;
+    if (sizeof(struct value) != 3 * sizeof(void *)) return 1;
+    if (sizeof(struct bits) != 12) return 1;
     if (global.number != 42 || global.last != 7 || global.x != 42) return 2;
     if (list[0].number != 2 || list[1].kind != 4 || list[1].last != 6) return 3;
-    if (sizeof list != 72 || list[2].number != 8 || list[2].last != 9) return 4;
+    if (sizeof list != 3 * sizeof(struct value) || list[2].number != 8 || list[2].last != 9) return 4;
     if (flags.low != 5 || flags.high != 1000 || flags.a != -1) return 5;
-    if (address != (char *)&global + 10) return 6;
+    if (address != (char *)&global.number + 2) return 6;
 
     struct value v = {3, .5, 4}, *p = &v;
     if (v.number != 0 || v.last != 4) return 7;
@@ -49,7 +50,7 @@ int main(void) {
     p->y = 2;
     v = swap(v);
     if (v.x != 2 || p->y != 1 || swap(v).x != 1 || v.kind != 3) return 9;
-    if ((char *)&p->last - (char *)p != 16) return 10;
+    if ((char *)&p->last - (char *)p != 2 * (int)sizeof(void *)) return 10;
 
     struct bits b = {'u'};
     b.high = 4095;

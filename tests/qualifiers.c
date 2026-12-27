@@ -105,7 +105,8 @@ int main(void) {
     if (any != plain) return 20;
     *(char *)view = 'C';
     if (buffer[0] != 'C') return 21;
-    if (sizeof(const int) != 4 || sizeof(volatile char *const) != 8) return 22;
+    if (sizeof(const int) != 4) return 22;
+    if (sizeof(volatile char *const) != sizeof(void *)) return 22;
     if ((const int)2.5 != 2) return 23;
 
     const char *const *list = names;

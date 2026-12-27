@@ -113,6 +113,90 @@ test_riscv64() {
         && echo "FAILED: -g was accepted for riscv64"
 }
 
+# This needs the versions of clang, lld and QEMU which are for CHERI's RVY
+# extension. PURECAP_LIBS can be the functions for long doubles.
+test_purecap() {
+    local cc=$1
+    local triple=riscv64y-none-elf
+    local dir=target/purecap
+    local case expected option status name
+
+    if ! command -v qemu-system-riscv64y >/dev/null \
+        || ! clang --target=riscv64-none-elf -march=rv64y0p910mafdc \
+            -menable-experimental-extensions -mabi=l64pc128d -c \
+            -x assembler /dev/null -o /dev/null 2>/dev/null; then
+        echo "Not testing purecap, as it needs qemu-system-riscv64y and its clang"
+        return
+    fi
+
+    # Compiles, links and runs a program on the bare emulator.
+    run_purecap() {
+        local name=$1 option=$2
+        shift 2
+        local objects=()
+        for file in tests/purecap/libc.c "$@"; do
+            [[ $file == *.c ]] || continue
+            objects+=("$dir/$(basename $file .c).o")
+            $cc --target=$triple $option $flags -Itests/purecap/include \
+                -Itests/include -c -o ${objects[-1]} $file || return
+        done
+        ld.lld -T tests/purecap/link.ld -o $dir/$name $dir/start.o \
+            "${objects[@]}" $PURECAP_LIBS || return
+        timeout 60 qemu-system-riscv64y -machine virt -bios none \
+            -display none -monitor none -serial stdio -kernel $dir/$name \
+            </dev/null
+    }
+
+    echo "Testing $cc for $triple"
+    mkdir -p $dir
+    clang --target=riscv64-none-elf -march=rv64y0p910mafdc \
+        -menable-experimental-extensions -mabi=l64pc128d \
+        -c -o $dir/start.o tests/purecap/start.S
+
+    local flags=
+    for option in "" --optimize; do
+        for name in purecap/capabilities int_literals unary_plus comma \
+            for_decls const_exprs enums declarators typedefs qualifiers \
+            function_pointers address_consts redeclarations shorts floats \
+            variadic_calls variadic_defs bit_fields anonymous_members \
+            flexible_arrays array_params attributes bools offsets atomics \
+            string_labels struct_cycles fp_literals designators switches \
+            predefined_macros packing own_bool block_functions \
+            compound_literals static_asserts generic_selections long_longs \
+            alignments values old_style_functions hex_floats incomplete_types \
+            wide_strings; do
+            run_purecap $(basename $name) "$option" tests/$name.c \
+                || echo "FAILED: $triple $option tests/$name.c ($?)"
+        done
+
+        if [ "$PURECAP_LIBS" != "" ]; then
+            for name in conditions addressing own_headers struct_args; do
+                other=tests/${name}_other.c
+                [ -f $other ] || other=
+                run_purecap $name "$option" tests/$name.c $other \
+                    || echo "FAILED: $triple $option tests/$name.c ($?)"
+            done
+        fi
+
+        # Each of these is a different way of going outside something. What's
+        # returned says whether it was found by running, loading or storing.
+        for case in {0..20}; do
+            case $case in
+                0) expected=0 ;;
+                17) expected=96 ;;
+                2 | 4 | 11 | 16 | 18) expected=98 ;;
+                *) expected=97 ;;
+            esac
+            flags=-DCASE=$case
+            run_purecap traps "$option" tests/purecap/traps.c
+            status=$?
+            [ $status == $expected ] || echo "FAILED: $triple $option" \
+                "tests/purecap/traps.c with CASE=$case ($status)"
+        done
+        flags=
+    done
+}
+
 run_tests() {
     local cc=$1
     local flags= emulator=
@@ -212,6 +296,7 @@ fi
 cargo test -q --lib 2>&1
 run_tests $CC
 test_riscv64 $CC
+test_purecap $CC
 
 echo
 echo "=== Build + test with simd feature ==="
@@ -225,3 +310,4 @@ fi
 cargo test -q --lib --features simd 2>&1
 run_tests $CC_SIMD
 test_riscv64 $CC_SIMD
+test_purecap $CC_SIMD

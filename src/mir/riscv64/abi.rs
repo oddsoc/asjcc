@@ -25,14 +25,22 @@ use crate::long_double::Format;
 use crate::mir::abi::Abi;
 use crate::types::{TypeRef, pointer_type, void_type};
 
-pub struct Lp64dAbi;
+pub const STACK_ALIGNMENT: usize = 16;
 
-impl Abi for Lp64dAbi {
+pub struct RiscvAbi {
+    pointer_size: usize,
+}
+
+pub static LP64D: RiscvAbi = RiscvAbi { pointer_size: 8 };
+// Every pointer is a capability.
+pub static L64PC128D: RiscvAbi = RiscvAbi { pointer_size: 16 };
+
+impl Abi for RiscvAbi {
     fn pointer_size(&self) -> usize {
-        8
+        self.pointer_size
     }
     fn pointer_alignment(&self) -> usize {
-        8
+        self.pointer_size
     }
     fn char_size(&self) -> usize {
         1
@@ -101,7 +109,7 @@ impl Abi for Lp64dAbi {
         8
     }
     fn stack_alignment(&self) -> usize {
-        16
+        STACK_ALIGNMENT
     }
 
     // This points at the next argument.

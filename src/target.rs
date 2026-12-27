@@ -34,6 +34,8 @@ pub enum Target {
     #[default]
     X86_64Linux,
     Riscv64Linux,
+    // Bare metal, where every pointer is a CHERI capability.
+    Riscv64Purecap,
 }
 
 // A program which has been compiled, but hasn't been written as assembly yet.
@@ -55,7 +57,10 @@ const X86_64_LINUX_MACROS: &str = r#"
 #define __LDBL_MANT_DIG__ 64
 "#;
 
-const RISCV64_LINUX_MACROS: &str = r#"
+macro_rules! riscv64_macros {
+    ($others:literal) => {
+        concat!(
+            r#"
 #define __riscv 1
 #define __riscv_xlen 64
 #define __riscv_flen 64
@@ -69,20 +74,41 @@ const RISCV64_LINUX_MACROS: &str = r#"
 #define __riscv_compressed 1
 #define __riscv_cmodel_medany 1
 #define __CHAR_UNSIGNED__ 1
+#define __ELF__ 1
+#define __LDBL_MANT_DIG__ 113
+"#,
+            $others
+        )
+    };
+}
+
+const RISCV64_LINUX_MACROS: &str = riscv64_macros!(
+    r#"
 #define __linux__ 1
 #define __linux 1
 #define __gnu_linux__ 1
 #define __unix__ 1
 #define __unix 1
-#define __ELF__ 1
-#define __LDBL_MANT_DIG__ 113
-"#;
+"#
+);
+
+const RISCV64_PURECAP_MACROS: &str = riscv64_macros!(
+    r#"
+#define __riscv_clen 128
+#define __CHERI__ 1
+#define __CHERI_PURE_CAPABILITY__ 2
+#define __CHERI_CAPABILITY_WIDTH__ 128
+#define __CHERI_ADDRESS_BITS__ 64
+#define __SIZEOF_CHERI_CAPABILITY__ 16
+"#
+);
 
 impl Target {
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
             "x86_64-linux-gnu" => Some(Self::X86_64Linux),
             "riscv64-linux-gnu" => Some(Self::Riscv64Linux),
+            "riscv64y-none-elf" => Some(Self::Riscv64Purecap),
             _ => None,
         }
     }
@@ -90,7 +116,8 @@ impl Target {
     pub fn abi(self) -> &'static dyn Abi {
         match self {
             Self::X86_64Linux => &sysv::SysvAbi,
-            Self::Riscv64Linux => &riscv64::Lp64dAbi,
+            Self::Riscv64Linux => &riscv64::LP64D,
+            Self::Riscv64Purecap => &riscv64::L64PC128D,
         }
     }
 
@@ -105,6 +132,7 @@ impl Target {
         match self {
             Self::X86_64Linux => X86_64_LINUX_MACROS,
             Self::Riscv64Linux => RISCV64_LINUX_MACROS,
+            Self::Riscv64Purecap => RISCV64_PURECAP_MACROS,
         }
     }
 
@@ -117,6 +145,7 @@ impl Target {
                 "/usr/include",
             ],
             Self::Riscv64Linux => &["/usr/riscv64-linux-gnu/include"],
+            Self::Riscv64Purecap => &[],
         }
     }
 
@@ -125,6 +154,18 @@ impl Target {
         match self {
             Self::X86_64Linux => ("cc", &["-no-pie"]),
             Self::Riscv64Linux => ("riscv64-linux-gnu-gcc", &["-no-pie"]),
+            Self::Riscv64Purecap => (
+                "clang",
+                &[
+                    "--target=riscv64-none-elf",
+                    "-march=rv64y0p910mafdc",
+                    "-menable-experimental-extensions",
+                    "-mabi=l64pc128d",
+                    "-nostdlib",
+                    "-static",
+                    "-Wno-unused-command-line-argument",
+                ],
+            ),
         }
     }
 
@@ -133,7 +174,7 @@ impl Target {
             Self::X86_64Linux => {
                 Box::new(sysv::mir::MirGenerator::new().lower(stage))
             }
-            Self::Riscv64Linux => {
+            Self::Riscv64Linux | Self::Riscv64Purecap => {
                 Box::new(riscv64::lower::MirGenerator::new().lower(stage))
             }
         }

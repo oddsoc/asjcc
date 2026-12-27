@@ -74,8 +74,12 @@ int main(void) {
     if (*p_member != 4 || *p_arrow != 1 || p_deref != &one) return 6;
     if (*p_const != 2 || any != &one || *(int *)bytes != 3) return 7;
     if (*tail != 'i' || *middle != 'r') return 8;
+    if (number != (size)&list[1] || number_add != (long)&list[2]) return 9;
+#ifndef __CHERI_PURE_CAPABILITY__
     if (*(int *)number != 2 || *(int *)number_add != 3) return 9;
-    if (offset != 12 || small_offset != 24) return 10;
+#endif
+    if (offset != 12) return 10;
+    if (small_offset != (sizeof(void *) == 16 ? 32 : 24)) return 10;
     if ((size)absolute != 20 || (long)minus_one != -1 || null) return 11;
     if (chosen != &one) return 12;
     if (first.next->next != &first || second.next->name != 'f') return 13;

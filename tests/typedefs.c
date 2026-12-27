@@ -76,7 +76,7 @@ int main(void) {
     /* casts, sizeof and expressions which look like them */
     if ((number)2.9 != 2) return 12;
     if ((size)-1 != s) return 13;
-    if (sizeof(size) != 8 || sizeof(number *) != 8) return 14;
+    if (sizeof(size) != 8 || sizeof(number *) != sizeof(void *)) return 14;
     if ((n)-1 != 4) return 15;
     if (sizeof(n) != 4 || sizeof (n) + 1 != 5) return 16;
     if (((point *)&origin)->y != 4) return 17;

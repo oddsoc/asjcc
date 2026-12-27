@@ -28,4 +28,4 @@ pub mod lower;
 pub mod mir;
 mod regalloc;
 
-pub use abi::Lp64dAbi;
+pub use abi::{L64PC128D, LP64D, STACK_ALIGNMENT};

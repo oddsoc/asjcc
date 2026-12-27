@@ -45,7 +45,7 @@ int main(void) {
     if (sizeof(tentative) != 8 || tentative[1]) return 3;
     single[0] = 3;
     if (single[0] != 3 || sized[0] || tentative[0]) return 4;
-    if (sizeof(names) != 16 || names[1][1] != 'c') return 5;
+    if (sizeof(names) != 2 * sizeof(void *) || names[1][1] != 'c') return 5;
     if (sizeof(grid) != 24 || grid[1][0] != 4) return 6;
     if (sizeof(*row) != 12 || (*row)[2] != 6) return 7;
     if (count != 3 || sizeof(copy) != 12) return 8;

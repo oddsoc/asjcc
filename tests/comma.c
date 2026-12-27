@@ -91,7 +91,7 @@ int main(void) {
     /* the type is that of the right side, after conversion */
     if (sizeof(a, 1.0) != 8) return 22;
     if (sizeof(1.0, a) != 4) return 23;
-    if (sizeof(0, table) != 8) return 24;
+    if (sizeof(0, table) != sizeof(void *)) return 24;
     if (sizeof(0, ch) != 1) return 25;
     p = (a, table);
     if (p[1] != 2) return 26;

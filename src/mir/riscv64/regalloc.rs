@@ -131,10 +131,11 @@ pub fn allocate(func: &mut Function) -> Vec<Place> {
     let is_fp = func.pseudos.iter().map(|pseudo| pseudo.is_fp).collect();
     let locations = regalloc::allocate(REGISTERS, ops, &flow, is_fp);
 
-    let mut stack = func.stack.next_multiple_of(8);
+    let mut stack = func.stack.next_multiple_of(func.word);
     let mut slots: Vec<Option<i64>> = vec![None; func.pseudos.len()];
+    let word = func.word;
     let mut new_slot = || {
-        stack += 8;
+        stack += word;
         -(stack as i64)
     };
 

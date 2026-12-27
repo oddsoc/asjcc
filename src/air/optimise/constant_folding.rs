@@ -64,9 +64,9 @@ impl Const {
     }
 }
 
-// Extends a value of some size to 64 bits.
+// Extends a value of some size to 64 bits. Nothing larger has more than that.
 fn extend(bits: u64, size: usize, signed: bool) -> u64 {
-    let shift = 64 - size as u32 * 8;
+    let shift = 64 - size.min(8) as u32 * 8;
 
     if signed {
         (((bits << shift) as i64) >> shift) as u64

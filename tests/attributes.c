@@ -43,7 +43,7 @@ int main(void) {
     if (sizeof(nested) != 13 || sizeof(number) != 8) return 5;
     if (__alignof__(struct event) != 1 || _Alignof(struct wide) != 16) return 6;
     if (_Alignof(struct both) != 4 || _Alignof(long double) != 16) return 7;
-    if (_Alignof(int[3]) != 4 || __alignof(char *) != 8) return 8;
+    if (_Alignof(int[3]) != 4 || __alignof(char *) != sizeof(void *)) return 8;
     if (sizeof(struct moved) != 12) return 20;
     if (sizeof(named) != 8 || _Alignof(named) != 16) return 19;
 

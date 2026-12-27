@@ -97,8 +97,98 @@ fn int_suffix(size: usize, is_signed: bool) -> &'static str {
     }
 }
 
+// The instructions which use capabilities. Those which only use one as an
+// address are the same as without them.
+fn fmt_purecap_op(op: &Op) -> Option<String> {
+    let text = match op {
+        Op::Move(dst, src) => format!("ymv {}, {}", name(dst), name(src)),
+        Op::PtrAdd(dst, base, index) => {
+            format!("yadd {}, {}, {}", name(dst), name(base), name(index))
+        }
+        Op::PtrAddImm(dst, base, off) => {
+            format!("yaddi {}, {}, {off}", name(dst), name(base))
+        }
+        Op::PtrSetAddress(dst, src, address) => {
+            format!("yaddrw {}, {}, {}", name(dst), name(src), name(address))
+        }
+        Op::PtrBounds(dst, src, size) if has_bounds_imm(*size) => {
+            format!("ybndswi {}, {}, {size}", name(dst), name(src))
+        }
+        // The size is rounded up if it's too large to be exact.
+        Op::PtrBounds(dst, src, size) => {
+            let scratch = name(&ADDRESS_SCRATCH);
+            let bounds =
+                format!("ybndsrw {}, {}, {scratch}", name(dst), name(src));
+            format!("li {scratch}, {size}\n{}", pad_inst(&bounds))
+        }
+        Op::SymAddress(dst, address) => {
+            format!("lgy {}, {}", name(dst), fmt_address(address))
+        }
+        Op::ThreadOffset(dst, symbol) => {
+            format!("cla.tls.ie {}, {symbol}", name(dst))
+        }
+        Op::Load {
+            dst: dst @ Reg::X(_),
+            address,
+            size: 16,
+            ..
+        } => format!("ly {}, {}", name(dst), fmt_address(address)),
+        Op::Store {
+            src: src @ Reg::X(_),
+            address,
+            size: 16,
+        } => format!("sy {}, {}", name(src), fmt_address(address)),
+        // Only one order for the registers isn't reserved.
+        Op::Branch {
+            cond: cond @ (Cond::Equal | Cond::NotEqual),
+            lhs: Reg::X(lhs),
+            rhs: Reg::X(rhs),
+            label,
+        } => {
+            let [lhs, rhs] = [lhs.max(rhs), lhs.min(rhs)].map(|n| Reg::X(*n));
+            fmt_branch(*cond, &lhs, &rhs, *label)
+        }
+        _ => return None,
+    };
+    Some(text)
+}
+
+fn fmt_branch(cond: Cond, lhs: &Reg, rhs: &Reg, label: usize) -> String {
+    let op = match cond {
+        Cond::Equal => "beq",
+        Cond::NotEqual => "bne",
+        Cond::Less => "blt",
+        Cond::GreaterOrEq => "bge",
+        Cond::LessUnsigned => "bltu",
+        Cond::GreaterOrEqUnsigned => "bgeu",
+    };
+    format!("{op} {}, {}, .L{label}", name(lhs), name(rhs))
+}
+
+// Whether there's an instruction for setting the bounds to this size.
+fn has_bounds_imm(size: usize) -> bool {
+    match size {
+        1..256 | 4096 => true,
+        256..512 => size.is_multiple_of(8),
+        512..4096 => size.is_multiple_of(16),
+        _ => false,
+    }
+}
+
 fn fmt_op(op: &Op) -> String {
     match op {
+        Op::PtrAdd(dst, base, index) => {
+            format!("add {}, {}, {}", name(dst), name(base), name(index))
+        }
+        Op::PtrAddImm(dst, base, off) => {
+            format!("addi {}, {}, {off}", name(dst), name(base))
+        }
+        Op::PtrSetAddress(dst, _, address) => {
+            format!("mv {}, {}", name(dst), name(address))
+        }
+        Op::PtrBounds(dst, src, _) => {
+            format!("mv {}, {}", name(dst), name(src))
+        }
         Op::LoadImm(dst, value) => format!("li {}, {value}", name(dst)),
         Op::Move(dst, src) => format!("mv {}, {}", name(dst), name(src)),
         Op::FpMove(dst, src, size) => {
@@ -261,17 +351,7 @@ fn fmt_op(op: &Op) -> String {
             lhs,
             rhs,
             label,
-        } => {
-            let op = match cond {
-                Cond::Equal => "beq",
-                Cond::NotEqual => "bne",
-                Cond::Less => "blt",
-                Cond::GreaterOrEq => "bge",
-                Cond::LessUnsigned => "bltu",
-                Cond::GreaterOrEqUnsigned => "bgeu",
-            };
-            format!("{op} {}, {}, .L{label}", name(lhs), name(rhs))
-        }
+        } => fmt_branch(*cond, lhs, rhs, *label),
         Op::Return(_) => "ret".to_string(),
     }
 }
@@ -285,6 +365,8 @@ fn write_init(out: &mut String, init: &Init) -> usize {
                 2 => writeln!(out, "\t.half {}", *value as u16),
                 4 => writeln!(out, "\t.word {}", *value as u32),
                 8 => writeln!(out, "\t.dword {value}"),
+                // A pointer which was made from a number can't be used.
+                16 if *value != 0 => writeln!(out, "\t.dword {value}, 0"),
                 _ => {
                     assert!(*value == 0);
                     writeln!(out, "\t.zero {size}")
@@ -314,9 +396,10 @@ fn write_init(out: &mut String, init: &Init) -> usize {
             }
             *size
         }
-        Init::Sym(name, off) => {
-            writeln!(out, "\t.dword {}", fmt_symbol(name, *off)).unwrap();
-            8
+        Init::Sym { name, off, size } => {
+            let directive = if *size == 16 { "chericap" } else { "dword" };
+            writeln!(out, "\t.{directive} {}", fmt_symbol(name, *off)).unwrap();
+            *size
         }
         Init::Label(label) => {
             writeln!(out, "\t.dword .L{label}").unwrap();
@@ -332,7 +415,12 @@ fn write_data(out: &mut String, data: &Data) {
         .iter()
         .rposition(|init| !init.is_zero())
         .map_or(0, |idx| idx + 1);
+    let has_capability = data.inits.iter().any(|init| init.is_capability());
     let (directive, nr_inits) = match data.section {
+        // These aren't set until the program starts.
+        Section::ReadOnly if has_capability => {
+            (".section .data.rel.ro,\"aw\",@progbits", data.inits.len())
+        }
         Section::ReadOnly => (".section .rodata", data.inits.len()),
         Section::ThreadLocal if nr_set == 0 => {
             (".section .tbss,\"awT\",@nobits", 0)
@@ -361,7 +449,7 @@ fn write_data(out: &mut String, data: &Data) {
     }
 }
 
-fn write_function(out: &mut String, func: &Function) {
+fn write_function(out: &mut String, func: &Function, is_purecap: bool) {
     let symbol = &func.name;
     writeln!(out, "\t.text").unwrap();
     if func.is_global {
@@ -373,7 +461,13 @@ fn write_function(out: &mut String, func: &Function) {
     for inst in &func.code {
         match inst {
             Inst::Label(label) => writeln!(out, ".L{label}:").unwrap(),
-            Inst::Op(op) => writeln!(out, "{}", pad_inst(&fmt_op(op))).unwrap(),
+            Inst::Op(op) => {
+                let text = is_purecap
+                    .then(|| fmt_purecap_op(op))
+                    .flatten()
+                    .unwrap_or_else(|| fmt_op(op));
+                writeln!(out, "{}", pad_inst(&text)).unwrap();
+            }
         }
     }
     writeln!(out, "\t.size {symbol}, .-{symbol}").unwrap();
@@ -384,7 +478,9 @@ impl Code for Program {
         let mut out = String::from("\t.option nopic\n\n");
         for object in &self.objects {
             match object {
-                Object::Function(func) => write_function(&mut out, func),
+                Object::Function(func) => {
+                    write_function(&mut out, func, self.is_purecap)
+                }
                 Object::Data(data) => write_data(&mut out, data),
             }
             out.push('\n');

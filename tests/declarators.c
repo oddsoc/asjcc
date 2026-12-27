@@ -42,7 +42,7 @@ int main(void) {
 
     struct table table = {0, 0, 9};
     if (table.last != 9) return 8;
-    if (sizeof(struct table) != 24) return 9;
+    if (sizeof(struct table) != 3 * sizeof(void *)) return 9;
 
     int declared(int y);
     if (y != 3 || declared(y) != 4) return 10;

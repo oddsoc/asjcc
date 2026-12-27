@@ -75,7 +75,7 @@ fn usage(program: &str) {
     eprintln!(
         "  --target=<target>  Compile for x86_64-linux-gnu, the default,"
     );
-    eprintln!("                     or riscv64-linux-gnu");
+    eprintln!("                     riscv64-linux-gnu or riscv64y-none-elf");
     eprintln!("  --optimize         Enable all of the optimisations below");
     eprintln!("  --fold-constants   Evaluate constant expressions");
     eprintln!("  --eliminate-unreachable-code");
