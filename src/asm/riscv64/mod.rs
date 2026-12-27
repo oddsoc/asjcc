@@ -465,10 +465,18 @@ fn write_init(out: &mut String, init: &Init) -> usize {
             }
             *size
         }
-        Init::Sym { name, off, size } => {
-            let directive = if *size == 16 { "chericap" } else { "dword" };
+        Init::Sym {
+            name,
+            off,
+            is_capability,
+        } => {
+            let (directive, size) = if *is_capability {
+                ("chericap", 16)
+            } else {
+                ("dword", 8)
+            };
             writeln!(out, "\t.{directive} {}", fmt_symbol(name, *off)).unwrap();
-            *size
+            size
         }
         Init::Label(label) => {
             writeln!(out, "\t.dword .L{label}").unwrap();

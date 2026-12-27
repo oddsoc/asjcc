@@ -39,6 +39,13 @@ int (*function)(int);
 _Thread_local int per_thread[5];
 struct node nodes[2] = {{1, &nodes[1]}, {2, nodes}};
 
+/* These are all the same size, but only some of them are capabilities. */
+struct two_longs { long a, b; } pair = {1, 2};
+long double quad = 1.5L, quad_copy = 2.5L;
+struct { struct two_longs pair, *ptr; long double quad, *quad_ptr;
+    unsigned long address; } mixed = {{3, 4}, &pair, 2.5L, &quad,
+    (unsigned long)&pair};
+
 static int twice(int n) { return n * 2; }
 int (*const functions[])(int) = {twice, 0};
 
@@ -112,6 +119,12 @@ int main(void) {
         || length_of(many_bytes) > sizeof many_bytes + 128)
         return 2;
     if (!is_exact(5)) return 2;
+    if (mixed.pair.a != 3 || mixed.pair.b != 4
+        || memcmp(&mixed.quad, &quad_copy, sizeof quad)
+        || !is(mixed.ptr, 16) || mixed.ptr->b != 2
+        || !is(mixed.quad_ptr, 16) || mixed.quad_ptr != &quad
+        || mixed.address != (unsigned long)&pair)
+        return 2;
     many_bytes[70000] = 5;
     if (many_bytes[70000] != 5) return 2;
 

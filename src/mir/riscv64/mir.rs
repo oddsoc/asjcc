@@ -378,12 +378,24 @@ pub struct Function {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Init {
-    Integer { size: usize, value: u64 },
+    Integer {
+        size: usize,
+        value: u64,
+    },
     Float(f32),
     Double(f64),
     LongDouble(LongDouble),
-    String { size: usize, value: Vec<u8> },
-    Sym { name: String, off: i64, size: usize },
+    String {
+        size: usize,
+        value: Vec<u8>,
+    },
+    // The address of a symbol, or a capability for it. That depends on the type
+    // of what's being initialised, not on what the symbol is.
+    Sym {
+        name: String,
+        off: i64,
+        is_capability: bool,
+    },
     Label(usize),
 }
 
@@ -400,7 +412,13 @@ impl Init {
     }
 
     pub fn is_capability(&self) -> bool {
-        matches!(self, Self::Sym { size: 16, .. })
+        matches!(
+            self,
+            Self::Sym {
+                is_capability: true,
+                ..
+            }
+        )
     }
 
     // Unlike comparing them, this tells zeros with different signs apart.

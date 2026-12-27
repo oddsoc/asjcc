@@ -1545,7 +1545,7 @@ impl MirGenerator {
                 Init::Sym {
                     name: self.symbol_name(name),
                     off: *off as i64,
-                    size: size_of(ty),
+                    is_capability: self.is_purecap && has_pointer(ty),
                 }
             }
             _ => unreachable!(),
