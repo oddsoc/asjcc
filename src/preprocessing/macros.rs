@@ -962,6 +962,11 @@ mod tests {
         );
         check("__COUNTER__ __COUNTER__ __INCLUDE_LEVEL__", &["0 1 0"]);
         check("a _Pragma(\"once\") b", &["a b"]);
+        check(
+            "#define s(x) #x\n#define p(x) _Pragma(s(x))\n\
+             p(once) a p(b) _Pragma(\ns(c)) d",
+            &[" a d"],
+        );
     }
 
     #[test]

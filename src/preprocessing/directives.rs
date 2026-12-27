@@ -305,7 +305,11 @@ impl Preprocessor {
         if !self.take_opening()? {
             return Err(invalid(self));
         }
-        let string = self.next_visible_unexpanded()?;
+        // A macro can make the string.
+        let mut string = self.next_visible()?;
+        while string.kind == Kind::Newline {
+            string = self.next_visible()?;
+        }
         let closing = self.next_visible_unexpanded()?;
         if string.kind != Kind::String || !self.is(&closing, ")") {
             return Err(invalid(self));
