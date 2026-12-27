@@ -58,6 +58,9 @@ pub fn finish(func: &mut Function) {
         }
     }
 
+    if func.has_args_ptr {
+        rewriter.push(Op::Move(ARGS_PTR, STACK_ARGS_PTR));
+    }
     let needs_frame = needs_frame(func, &body);
     if needs_frame {
         rewriter.prologue(func);

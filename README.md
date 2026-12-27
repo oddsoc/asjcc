@@ -127,6 +127,16 @@ It needs a `clang`, `lld` and `qemu-system-riscv64y` which are for that extensio
 orc --target=riscv64y-none-elf -c -o prog.o prog.c
 ```
 
+`uintptr_t` can hold a capability, as it's `__uintcap_t`, so a pointer which is converted to it and back can still be used. `<cheriintrin.h>` has functions for looking at capabilities and limiting them, such as `cheri_length_get` and `cheri_bounds_set`.
+
+`--target=riscv64y-unknown-freebsd` is for programs which run on [CheriBSD](https://www.cheribsd.org), and has to be told where its headers and libraries are:
+
+```bash
+orc --target=riscv64y-unknown-freebsd --sysroot=<dir> -o prog prog.c
+```
+
+`scripts/test_cheribsd.sh` starts CheriBSD with QEMU and runs orc's tests there. It explains what it needs. The `cheri-rv64y-0910` branch of [CheriBSD](https://github.com/CTSRD-CHERI/cheribsd) has been tested.
+
 Debug a program with GDB:
 
 ```bash
@@ -152,7 +162,8 @@ gdb ./prog
 | `--validate` | Run the parser and full semantic analysis (type checking, etc.) without generating code. |
 | `--codegen` | Run the full pipeline and print intermediate representations (three-address-code, MIR) to stdout. |
 | `-std=<standard>` | The version of C to compile: `c17`, the default, or `c23`, which isn't complete. `gnu17` and `gnu23` mean the same. |
-| `--target=<target>` | What to compile for: `x86_64-linux-gnu`, the default, `riscv64-linux-gnu` or `riscv64y-none-elf`. |
+| `--target=<target>` | What to compile for: `x86_64-linux-gnu`, the default, `riscv64-linux-gnu`, `riscv64y-none-elf` or `riscv64y-unknown-freebsd`. |
+| `--sysroot=<dir>` | Use the headers and libraries in `<dir>`. |
 | `--optimize` | Enable all of the optimisations below. None are enabled by default. |
 | `--fold-constants` | Evaluate constant expressions at compile time. |
 | `--eliminate-unreachable-code` | Remove code which can never run, along with useless jumps and labels. |

@@ -57,6 +57,7 @@ pub struct Config {
     pub debug: bool,
     pub standard: Standard,
     pub target: Target,
+    pub sysroot: Option<String>,
 }
 
 fn usage(program: &str) {
@@ -75,7 +76,9 @@ fn usage(program: &str) {
     eprintln!(
         "  --target=<target>  Compile for x86_64-linux-gnu, the default,"
     );
-    eprintln!("                     riscv64-linux-gnu or riscv64y-none-elf");
+    eprintln!("                     riscv64-linux-gnu, riscv64y-none-elf or");
+    eprintln!("                     riscv64y-unknown-freebsd");
+    eprintln!("  --sysroot=<dir>    Use the headers and libraries in <dir>");
     eprintln!("  --optimize         Enable all of the optimisations below");
     eprintln!("  --fold-constants   Evaluate constant expressions");
     eprintln!("  --eliminate-unreachable-code");
@@ -189,6 +192,13 @@ pub fn parse_args(args: &[String]) -> (Vec<Translation>, Config) {
                     eprintln!("unknown target: {}", name);
                     std::process::exit(1);
                 });
+            }
+            _ if arg.starts_with("--sysroot=") => {
+                let path = &arg["--sysroot=".len()..];
+                config
+                    .preprocessor_options
+                    .push(PreprocessorOption::Sysroot(PathBuf::from(path)));
+                config.sysroot = Some(path.to_string());
             }
             _ if arg.starts_with('-') => {
                 eprintln!("unknown option: {}", arg);
@@ -468,6 +478,10 @@ fn assemble_cc(
 
     cmd.args(s_files).args(options).arg("-o").arg(output);
 
+    if let Some(sysroot) = &config.sysroot {
+        cmd.arg(format!("--sysroot={sysroot}"));
+    }
+
     for lib in &config.link_to {
         cmd.arg(format!("-l{}", lib));
     }
@@ -475,7 +489,7 @@ fn assemble_cc(
     match cmd.status() {
         Ok(status) => status.success(),
         Err(e) => {
-            eprintln!("failed to run cc: {}", e);
+            eprintln!("failed to run {linker}: {e}");
             false
         }
     }

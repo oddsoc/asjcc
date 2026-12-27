@@ -34,14 +34,39 @@ use crate::expr::{
 use crate::long_double::LongDouble;
 use crate::preprocessing::Preprocessor;
 use crate::symtab::*;
-use crate::tokenising::{Encoding, Token};
+use crate::tokenising::{CapabilityFn, Encoding, Token};
 use crate::types::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TacId(pub usize);
 
+// What can be done to a capability by an instruction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CapabilityOp {
+    GetTag,
+    GetBase,
+    GetLength,
+    GetPermissions,
+    GetType,
+    // Everything other than the address and the tag.
+    GetMetadata,
+    SetAddress,
+    SetBounds,
+    SetExactBounds,
+    ClearPermissions,
+    // The result doesn't have a tag.
+    SetMetadata,
+    IsSame,
+}
+
 #[derive(Debug, Clone)]
 pub enum Op {
+    Capability {
+        op: CapabilityOp,
+        src: TacId,
+        argument: Option<TacId>,
+        dst: TacId,
+    },
     Call {
         ty: TypeRef,
         func: TacId,
@@ -314,6 +339,9 @@ macro_rules! sources {
             Self::Phi { srcs, .. } => {
                 srcs.into_iter().map(|(_, src)| src).collect()
             }
+            Self::Capability { src, argument, .. } => {
+                [src].into_iter().chain(argument).collect()
+            }
             Self::Jump(_) | Self::GetAddr { .. } => Vec::new(),
         }
     };
@@ -337,6 +365,7 @@ macro_rules! target {
             | Self::CopyToOffset { dst, .. }
             | Self::CopyFromOffset { dst, .. }
             | Self::GetAddr { dst, .. }
+            | Self::Capability { dst, .. }
             | Self::Load { dst, .. }
             | Self::VaArg { dst, .. }
             | Self::Mul { dst, .. }
@@ -503,6 +532,23 @@ pub enum Object {
     },
 }
 
+impl Tac {
+    fn operand_type(&self) -> TypeRef {
+        match self {
+            Self::Operand(
+                Operand::Integer { ty, .. }
+                | Operand::Pseudo { ty, .. }
+                | Operand::Sym(ty, _)
+                | Operand::ThreadLocal(ty, _),
+            ) => ty.clone(),
+            Self::Operand(Operand::Float(_)) => float_type(),
+            Self::Operand(Operand::Double(_)) => double_type(),
+            Self::Operand(Operand::LongDouble(_)) => long_double_type(),
+            _ => unreachable!(),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Meta {
     Label(usize),
@@ -548,18 +594,7 @@ impl TacArena {
     }
 
     pub fn operand_type(&self, id: TacId) -> TypeRef {
-        match &self[id] {
-            Tac::Operand(
-                Operand::Integer { ty, .. }
-                | Operand::Pseudo { ty, .. }
-                | Operand::Sym(ty, _)
-                | Operand::ThreadLocal(ty, _),
-            ) => ty.clone(),
-            Tac::Operand(Operand::Float(_)) => float_type(),
-            Tac::Operand(Operand::Double(_)) => double_type(),
-            Tac::Operand(Operand::LongDouble(_)) => long_double_type(),
-            _ => unreachable!(),
-        }
+        self[id].operand_type()
     }
 
     // Whether a local variable has to stay in memory. The names of those which
@@ -622,6 +657,8 @@ pub struct TacGenerator<'a> {
     tac_code: Vec<TacId>,
     symtab: Option<SymTab>,
     debug: Option<DebugBuilder<'a>>,
+    // What's been made from an integer which can't hold a pointer.
+    untagged: HashSet<TacId>,
 }
 
 impl AirGenerator for TacGenerator<'_> {
@@ -638,6 +675,7 @@ impl AirGenerator for TacGenerator<'_> {
             tac_code: Vec::new(),
             symtab: None,
             debug: None,
+            untagged: HashSet::new(),
         }
     }
 
@@ -1260,13 +1298,18 @@ impl<'src> TacGenerator<'src> {
         let ty = ty.clone();
         let dst = self.tmp_var(ty.clone());
 
-        let op = if is_pointer_type(&ty) {
+        let op = if is_pointer_type(&ty) || is_intcap_type(&ty) {
             let step: i64 = if incr { 1 } else { -1 };
             let rhs = self.integer(&long_type(true), step as u64);
+            let scale = if is_pointer_type(&ty) {
+                size_of(&as_base_type(&ty))
+            } else {
+                1
+            };
             Op::AddPtr {
                 lhs: val,
                 rhs,
-                scale: size_of(&as_base_type(&ty)),
+                scale,
                 dst,
             }
         } else {
@@ -1535,6 +1578,180 @@ impl<'src> TacGenerator<'src> {
         result
     }
 
+    fn capability_op(
+        &mut self,
+        ty: &TypeRef,
+        op: CapabilityOp,
+        src: TacId,
+        argument: Option<TacId>,
+    ) -> TacId {
+        let dst = self.tmp_var(ty.clone());
+        self.emit_op(Op::Capability {
+            op,
+            src,
+            argument,
+            dst,
+        });
+        dst
+    }
+
+    fn capability_fn(
+        &mut self,
+        ty: &TypeRef,
+        function: CapabilityFn,
+        value: TacId,
+        argument: Option<TacId>,
+    ) -> TacId {
+        let value_ty = self.arena[value.0].operand_type();
+        let long_ty = long_type(false);
+
+        let op = match function {
+            CapabilityFn::GetAddress => {
+                return self.cast(&value_ty, ty, value);
+            }
+            CapabilityFn::GetOffset => {
+                let address = self.cast(&value_ty, ty, value);
+                let base =
+                    self.capability_op(ty, CapabilityOp::GetBase, value, None);
+                let dst = self.tmp_var(ty.clone());
+                return self.emit_sub(ty, address, base, dst, ty);
+            }
+            CapabilityFn::SetOffset => {
+                let offset = argument.unwrap();
+                let base = self.capability_op(
+                    &long_ty,
+                    CapabilityOp::GetBase,
+                    value,
+                    None,
+                );
+                let address = self.tmp_var(long_ty.clone());
+                self.emit_add(&long_ty, base, offset, address, &long_ty);
+                let op = CapabilityOp::SetAddress;
+                return self.capability_op(ty, op, value, Some(address));
+            }
+            CapabilityFn::KeepPermissions => {
+                let cleared = self.tmp_var(long_ty);
+                self.emit_op(Op::Inv {
+                    src: argument.unwrap(),
+                    dst: cleared,
+                });
+                let op = CapabilityOp::ClearPermissions;
+                return self.capability_op(ty, op, value, Some(cleared));
+            }
+            CapabilityFn::ClearTag => {
+                let op = CapabilityOp::GetMetadata;
+                let metadata = self.capability_op(&long_ty, op, value, None);
+                let op = CapabilityOp::SetMetadata;
+                return self.capability_op(ty, op, value, Some(metadata));
+            }
+            CapabilityFn::IsSealed => {
+                let op = CapabilityOp::GetType;
+                let sealed_ty = self.capability_op(&long_ty, op, value, None);
+                return self.cast(&long_ty, ty, sealed_ty);
+            }
+            CapabilityFn::GetTag => CapabilityOp::GetTag,
+            CapabilityFn::GetBase => CapabilityOp::GetBase,
+            CapabilityFn::GetLength => CapabilityOp::GetLength,
+            CapabilityFn::GetPermissions => CapabilityOp::GetPermissions,
+            CapabilityFn::GetType => CapabilityOp::GetType,
+            CapabilityFn::SetAddress => CapabilityOp::SetAddress,
+            CapabilityFn::SetBounds => CapabilityOp::SetBounds,
+            CapabilityFn::SetExactBounds => CapabilityOp::SetExactBounds,
+            CapabilityFn::IsSame => CapabilityOp::IsSame,
+        };
+        self.capability_op(ty, op, value, argument)
+    }
+
+    // The address which something that can hold a pointer has.
+    fn address_part(&mut self, ty: &TypeRef, val: TacId) -> TacId {
+        let val_ty = self.arena[val.0].operand_type();
+        if !is_intcap_type(&val_ty) {
+            return val;
+        }
+        let dst = self.tmp_var(ty.clone());
+        self.emit_op(Op::Truncate {
+            ty: ty.clone(),
+            src: val,
+            dst,
+        });
+        dst
+    }
+
+    // Does something with addresses. The result can be used in the same way as
+    // the left operand, unless only the right one can have come from a pointer.
+    fn intcap_op(
+        &mut self,
+        ty: &TypeRef,
+        lhs: TacId,
+        rhs: TacId,
+        dst: TacId,
+        emit: impl FnOnce(&mut Self, &TypeRef, TacId, TacId, TacId) -> TacId,
+    ) -> TacId {
+        let is_untagged = |id: &TacId| {
+            self.untagged.contains(id)
+                || matches!(
+                    self.arena[id.0],
+                    Tac::Operand(Operand::Integer { .. })
+                )
+        };
+        let rhs_ty = self.arena[rhs.0].operand_type();
+        let is_from_right =
+            is_intcap_type(&rhs_ty) && is_untagged(&lhs) && !is_untagged(&rhs);
+        if is_untagged(&lhs) && !is_from_right {
+            self.untagged.insert(dst);
+        }
+
+        let long_ty = long_type(is_signed(ty));
+        let lhs_address = self.address_part(&long_ty, lhs);
+        let rhs_address = self.address_part(&long_ty, rhs);
+        let (source, address) = if is_from_right {
+            (rhs, rhs_address)
+        } else {
+            (lhs, lhs_address)
+        };
+        let result = self.tmp_var(long_ty.clone());
+        emit(self, &long_ty, lhs_address, rhs_address, result);
+        self.move_intcap(source, address, result, dst)
+    }
+
+    // Changes the address of something which can hold a pointer.
+    fn move_intcap(
+        &mut self,
+        src: TacId,
+        from: TacId,
+        to: TacId,
+        dst: TacId,
+    ) -> TacId {
+        let distance = self.tmp_var(long_type(true));
+        self.emit_op(Op::Sub {
+            ty: long_type(true),
+            lhs: to,
+            rhs: from,
+            dst: distance,
+        });
+        self.emit_op(Op::AddPtr {
+            lhs: src,
+            rhs: distance,
+            scale: 1,
+            dst,
+        });
+        dst
+    }
+
+    fn intcap_unary_op(
+        &mut self,
+        ty: &TypeRef,
+        src: TacId,
+        dst: TacId,
+        op: impl FnOnce(TypeRef, TacId, TacId) -> Op,
+    ) -> TacId {
+        let long_ty = long_type(is_signed(ty));
+        let address = self.address_part(&long_ty, src);
+        let result = self.tmp_var(long_ty.clone());
+        self.emit_op(op(long_ty, address, result));
+        self.move_intcap(src, address, result, dst)
+    }
+
     fn emit_add(
         &mut self,
         ty: &TypeRef,
@@ -1551,6 +1768,10 @@ impl<'src> TacGenerator<'src> {
                 rhs,
                 scale: elem_size,
                 dst,
+            });
+        } else if is_intcap_type(ty) {
+            self.intcap_op(ty, lhs, rhs, dst, |tac, ty, l, r, d| {
+                tac.emit_add(ty, l, r, d, ty)
             });
         } else {
             self.emit_op(Op::Add {
@@ -1599,6 +1820,10 @@ impl<'src> TacGenerator<'src> {
                 scale: 1,
                 dst,
             });
+        } else if is_intcap_type(ty) {
+            self.intcap_op(ty, lhs, rhs, dst, |tac, ty, l, r, d| {
+                tac.emit_sub(ty, l, r, d, ty)
+            });
         } else {
             self.emit_op(Op::Sub {
                 ty: ty.clone(),
@@ -1617,6 +1842,9 @@ impl<'src> TacGenerator<'src> {
         rhs: TacId,
         dst: TacId,
     ) -> TacId {
+        if is_intcap_type(ty) {
+            return self.intcap_op(ty, lhs, rhs, dst, Self::emit_mul);
+        }
         self.emit_op(Op::Mul {
             ty: ty.clone(),
             lhs,
@@ -1633,6 +1861,9 @@ impl<'src> TacGenerator<'src> {
         rhs: TacId,
         dst: TacId,
     ) -> TacId {
+        if is_intcap_type(ty) {
+            return self.intcap_op(ty, lhs, rhs, dst, Self::emit_div);
+        }
         self.emit_op(Op::Div {
             ty: ty.clone(),
             lhs,
@@ -1649,6 +1880,9 @@ impl<'src> TacGenerator<'src> {
         rhs: TacId,
         dst: TacId,
     ) -> TacId {
+        if is_intcap_type(ty) {
+            return self.intcap_op(ty, lhs, rhs, dst, Self::emit_mod);
+        }
         self.emit_op(Op::Mod {
             ty: ty.clone(),
             lhs,
@@ -1659,6 +1893,12 @@ impl<'src> TacGenerator<'src> {
     }
 
     fn emit_shl(&mut self, lhs: TacId, rhs: TacId, dst: TacId) -> TacId {
+        let ty = self.arena[dst.0].operand_type();
+        if is_intcap_type(&ty) {
+            return self.intcap_op(&ty, lhs, rhs, dst, |tac, _, l, r, d| {
+                tac.emit_shl(l, r, d)
+            });
+        }
         self.emit_op(Op::LeftShift { lhs, rhs, dst });
         dst
     }
@@ -1670,6 +1910,9 @@ impl<'src> TacGenerator<'src> {
         rhs: TacId,
         dst: TacId,
     ) -> TacId {
+        if is_intcap_type(ty) {
+            return self.intcap_op(ty, lhs, rhs, dst, Self::emit_shr);
+        }
         self.emit_op(Op::RightShift {
             ty: ty.clone(),
             lhs,
@@ -1686,6 +1929,9 @@ impl<'src> TacGenerator<'src> {
         rhs: TacId,
         dst: TacId,
     ) -> TacId {
+        if is_intcap_type(ty) {
+            return self.intcap_op(ty, lhs, rhs, dst, Self::emit_and);
+        }
         self.emit_op(Op::And {
             ty: ty.clone(),
             lhs,
@@ -1702,6 +1948,9 @@ impl<'src> TacGenerator<'src> {
         rhs: TacId,
         dst: TacId,
     ) -> TacId {
+        if is_intcap_type(ty) {
+            return self.intcap_op(ty, lhs, rhs, dst, Self::emit_or);
+        }
         self.emit_op(Op::Or {
             ty: ty.clone(),
             lhs,
@@ -1718,6 +1967,9 @@ impl<'src> TacGenerator<'src> {
         rhs: TacId,
         dst: TacId,
     ) -> TacId {
+        if is_intcap_type(ty) {
+            return self.intcap_op(ty, lhs, rhs, dst, Self::emit_xor);
+        }
         self.emit_op(Op::Xor {
             ty: ty.clone(),
             lhs,
@@ -2266,6 +2518,26 @@ impl<'src> TacGenerator<'src> {
             return self.cast(&int_ty, to_ty, as_int);
         }
 
+        // Only the address matters to anything which can't hold a pointer.
+        if is_intcap_type(from_ty) && !is_pointer_type(to_ty) {
+            let long_ty = long_type(is_signed(from_ty));
+            if !is_intcap_type(to_ty) {
+                let address = self.address_part(&long_ty, src);
+                return self.cast(&long_ty, to_ty, address);
+            }
+        } else if is_intcap_type(to_ty) && !is_pointer_type(from_ty) {
+            let long_ty = long_type(is_signed(to_ty));
+            let address = self.cast(from_ty, &long_ty, src);
+            let dst = self.tmp_object(to_ty.clone());
+            self.emit_op(Op::ZeroExt {
+                ty: to_ty.clone(),
+                src: address,
+                dst,
+            });
+            self.untagged.insert(dst);
+            return dst;
+        }
+
         let dst = self.tmp_object(to_ty.clone());
         let src_is_fp = is_fp_type(from_ty);
         let dst_is_fp = is_fp_type(to_ty);
@@ -2337,6 +2609,11 @@ impl<'src> TacGenerator<'src> {
         lhs: AstId,
     ) -> TacId {
         let (src, dst) = self.unop(arena, &node.ty, lhs);
+        if is_intcap_type(&node.ty) {
+            return self.intcap_unary_op(&node.ty, src, dst, |_, src, dst| {
+                Op::Inv { src, dst }
+            });
+        }
 
         self.emit_op(Op::Inv { src, dst });
 
@@ -2346,6 +2623,11 @@ impl<'src> TacGenerator<'src> {
     fn negate(&mut self, arena: &AstArena, node: &Ast, lhs: AstId) -> TacId {
         let ty = node.ty.clone();
         let (src, dst) = self.unop(arena, &ty, lhs);
+        if is_intcap_type(&ty) {
+            return self.intcap_unary_op(&ty, src, dst, |ty, src, dst| {
+                Op::Neg { ty, src, dst }
+            });
+        }
 
         if is_fp_type(&ty) && !is_long_double_type(&ty) {
             let rhs = self.const_fp(&ty, -0.0);
@@ -2835,6 +3117,17 @@ impl<'src> TacGenerator<'src> {
                     dst,
                 });
                 result = self.tmp_var(ty);
+            }
+
+            AstKind::Capability {
+                function,
+                value,
+                argument,
+            } => {
+                let value = self.expr_and_convert(arena, *value);
+                let argument =
+                    argument.map(|arg| self.expr_and_convert(arena, arg));
+                result = self.capability_fn(&ty, *function, value, argument);
             }
 
             AstKind::SizeOf { size: value, .. }

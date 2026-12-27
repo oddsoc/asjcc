@@ -31,7 +31,7 @@ use crate::ast::*;
 use crate::errors::{Error, ErrorClass::TypeChecking, TypeCheckingError};
 use crate::expr::{is_lvalue, is_null_pointer_const_expr};
 use crate::symtab::*;
-use crate::tokenising::Encoding;
+use crate::tokenising::{CapabilityFn, Encoding};
 use crate::walk::ast::AstVisitor;
 
 pub type TypeRef = Rc<Type>;
@@ -90,6 +90,9 @@ pub enum TypeKind {
     Int,
     Long,
     LongLong,
+    // An integer which can also hold a pointer, when that's a capability. Only
+    // the address is used by arithmetic.
+    IntCap,
     Float,
     Double,
     LongDouble,
@@ -460,6 +463,15 @@ pub fn long_long_type(is_signed: bool) -> TypeRef {
     )
 }
 
+pub fn intcap_type(is_signed: bool) -> TypeRef {
+    arithmetic_type(
+        TypeKind::IntCap,
+        is_signed,
+        abi().pointer_alignment(),
+        abi().pointer_size(),
+    )
+}
+
 pub fn float_type() -> TypeRef {
     arithmetic_type(
         TypeKind::Float,
@@ -813,7 +825,12 @@ pub fn is_int_type(ty: &TypeRef) -> bool {
                 | TypeKind::Int
                 | TypeKind::Long
                 | TypeKind::LongLong
+                | TypeKind::IntCap
         )
+}
+
+pub fn is_intcap_type(ty: &TypeRef) -> bool {
+    matches!(ty.kind, TypeKind::IntCap)
 }
 
 // Whether this is converted to int before being used in an expression.
@@ -927,6 +944,7 @@ pub fn is_arithmetic_type(ty: &TypeRef) -> bool {
 // same size and still not be the same type.
 fn int_type_rank(ty: &TypeRef) -> usize {
     match ty.kind {
+        TypeKind::IntCap => 3,
         TypeKind::LongLong => 2,
         TypeKind::Long => 1,
         _ => 0,
@@ -1232,6 +1250,8 @@ fn get_common_type(arena: &AstArena, id0: AstId, id1: AstId) -> TypeRef {
         high.clone()
     } else if rank0 == rank1 {
         low.clone()
+    } else if is_intcap_type(high) && size_of(low) == abi().long_size() {
+        intcap_type(false)
     } else if size_of(high) > size_of(low) {
         high.clone()
     } else {
@@ -2454,6 +2474,40 @@ impl TypeAnnotator {
                 node_ty = void_type();
             }
 
+            AstKind::Capability {
+                function,
+                value,
+                argument,
+            } => {
+                let ty = self.annotate_capability(arena, symtab, *value)?;
+
+                if let Some(argument) = argument {
+                    if *function == CapabilityFn::IsSame {
+                        self.annotate_capability(arena, symtab, *argument)?;
+                    } else {
+                        let (argument_id, argument_ty) = self
+                            .annotate_and_convert(arena, symtab, *argument)?;
+                        expect_integer(arena, id, &argument_ty)?;
+                        let long_ty = long_type(false);
+                        replace_with_cast(
+                            arena,
+                            *argument,
+                            argument_id,
+                            &long_ty,
+                        );
+                    }
+                }
+
+                node_ty = match function {
+                    CapabilityFn::GetTag
+                    | CapabilityFn::IsSealed
+                    | CapabilityFn::IsSame => bool_type(),
+                    CapabilityFn::GetType => long_type(true),
+                    _ if function.is_change() => unqualified_type(&ty),
+                    _ => long_type(false),
+                };
+            }
+
             AstKind::SizeOf { operand, .. } => {
                 let (_, ty) = self.annotate(arena, symtab, *operand)?;
 
@@ -2789,6 +2843,25 @@ impl TypeAnnotator {
     }
 
     // Returns the type of the object which is loaded or stored.
+    fn annotate_capability(
+        &mut self,
+        arena: &mut AstArena,
+        symtab: &SymTab,
+        id: AstId,
+    ) -> Result<TypeRef, Error> {
+        let (value, ty) = self.annotate_and_convert(arena, symtab, id)?;
+
+        if !is_pointer_type(&ty) && !is_intcap_type(&ty) {
+            return Err(type_error(
+                arena,
+                id,
+                TypeCheckingError::ExpectedCapability,
+            ));
+        }
+        arena.replace(id, value);
+        Ok(ty)
+    }
+
     fn annotate_atomic(
         &mut self,
         arena: &mut AstArena,

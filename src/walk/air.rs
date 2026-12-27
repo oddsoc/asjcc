@@ -52,6 +52,14 @@ impl Tree for AirStage {
                         args.get(index - 1).copied()
                     }
                 }
+                Op::Capability {
+                    src, argument, dst, ..
+                } => match (index, argument) {
+                    (0, _) => Some(*src),
+                    (1, Some(argument)) => Some(*argument),
+                    (1, None) | (2, Some(_)) => Some(*dst),
+                    _ => None,
+                },
                 Op::FpToInt { src, dst, .. }
                 | Op::FpToUlong { src, dst, .. }
                 | Op::FpToFp { src, dst }
@@ -182,6 +190,7 @@ pub trait AirVisitor {
     fn visit(&mut self, stage: &mut AirStage, id: TacId) -> Result<(), Error> {
         match &stage.tac[id] {
             Tac::Op(Op::Call { .. }) => self.visit_call(stage, id),
+            Tac::Op(Op::Capability { .. }) => self.visit_capability(stage, id),
             Tac::Op(Op::FpToInt { .. }) => self.visit_fp_to_int(stage, id),
             Tac::Op(Op::FpToUlong { .. }) => self.visit_fp_to_ulong(stage, id),
             Tac::Op(Op::FpToFp { .. }) => self.visit_fp_to_fp(stage, id),
@@ -389,6 +398,14 @@ pub trait AirVisitor {
     }
 
     fn visit_add(
+        &mut self,
+        _s: &mut AirStage,
+        _id: TacId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn visit_capability(
         &mut self,
         _s: &mut AirStage,
         _id: TacId,

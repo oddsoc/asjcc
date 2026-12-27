@@ -39,6 +39,74 @@ pub enum BuiltinFn {
     OffsetOf,
     AtomicLoad,
     AtomicStore,
+    Capability(CapabilityFn),
+}
+
+// Those which use capabilities, for the targets which have them.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum CapabilityFn {
+    GetTag,
+    GetAddress,
+    GetBase,
+    GetLength,
+    GetOffset,
+    GetPermissions,
+    GetType,
+    IsSealed,
+    SetAddress,
+    SetOffset,
+    SetBounds,
+    SetExactBounds,
+    KeepPermissions,
+    ClearTag,
+    IsSame,
+}
+
+impl CapabilityFn {
+    const ALL: [(Self, &'static str); 15] = [
+        (Self::GetTag, "__builtin_cheri_tag_get"),
+        (Self::GetAddress, "__builtin_cheri_address_get"),
+        (Self::GetBase, "__builtin_cheri_base_get"),
+        (Self::GetLength, "__builtin_cheri_length_get"),
+        (Self::GetOffset, "__builtin_cheri_offset_get"),
+        (Self::GetPermissions, "__builtin_cheri_perms_get"),
+        (Self::GetType, "__builtin_cheri_type_get"),
+        (Self::IsSealed, "__builtin_cheri_sealed_get"),
+        (Self::SetAddress, "__builtin_cheri_address_set"),
+        (Self::SetOffset, "__builtin_cheri_offset_set"),
+        (Self::SetBounds, "__builtin_cheri_bounds_set"),
+        (Self::SetExactBounds, "__builtin_cheri_bounds_set_exact"),
+        (Self::KeepPermissions, "__builtin_cheri_perms_and"),
+        (Self::ClearTag, "__builtin_cheri_tag_clear"),
+        (Self::IsSame, "__builtin_cheri_equal_exact"),
+    ];
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        let (function, _) = Self::ALL.iter().find(|(_, n)| *n == name)?;
+        Some(*function)
+    }
+
+    pub fn name(self) -> &'static str {
+        let (_, name) = Self::ALL.iter().find(|(f, _)| *f == self).unwrap();
+        name
+    }
+
+    // Whether it changes a capability, instead of finding something out.
+    pub fn is_change(self) -> bool {
+        matches!(
+            self,
+            Self::SetAddress
+                | Self::SetOffset
+                | Self::SetBounds
+                | Self::SetExactBounds
+                | Self::KeepPermissions
+                | Self::ClearTag
+        )
+    }
+
+    pub fn has_second_argument(self) -> bool {
+        self == Self::IsSame || (self.is_change() && self != Self::ClearTag)
+    }
 }
 
 impl std::fmt::Display for BuiltinFn {
@@ -51,6 +119,7 @@ impl std::fmt::Display for BuiltinFn {
             BuiltinFn::OffsetOf => "__builtin_offsetof",
             BuiltinFn::AtomicLoad => "__atomic_load_n",
             BuiltinFn::AtomicStore => "__atomic_store_n",
+            BuiltinFn::Capability(function) => function.name(),
         };
         write!(f, "{name}")
     }
@@ -141,8 +210,10 @@ pub enum TokenTag {
     SizeOf,
     Short,
     Inline,
+    NoReturn,
     Float,
     VaList,
+    IntCap,
     Extension,
     Attribute,
     AlignAs,
@@ -318,8 +389,10 @@ impl std::fmt::Display for TokenTag {
             TokenTag::SizeOf => write!(f, "sizeof"),
             TokenTag::Short => write!(f, "short"),
             TokenTag::Inline => write!(f, "inline"),
+            TokenTag::NoReturn => write!(f, "_Noreturn"),
             TokenTag::Float => write!(f, "float"),
             TokenTag::VaList => write!(f, "__builtin_va_list"),
+            TokenTag::IntCap => write!(f, "__intcap"),
             TokenTag::Extension => write!(f, "__extension__"),
             TokenTag::Attribute => write!(f, "__attribute__"),
             TokenTag::AlignAs => write!(f, "_Alignas"),

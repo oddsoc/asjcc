@@ -64,7 +64,7 @@ check_programs() {
         predefined_macros own_headers packing own_bool block_functions \
         compound_literals static_asserts generic_selections long_longs \
         alignments values old_style_functions hex_floats incomplete_types \
-        wide_strings; do
+        wide_strings noreturn; do
         check $name tests/$name.c
     done
 
@@ -155,7 +155,8 @@ test_purecap() {
 
     local flags=
     for option in "" --optimize; do
-        for name in purecap/capabilities int_literals unary_plus comma \
+        for name in purecap/capabilities purecap/builtins \
+            purecap/intcaps noreturn int_literals unary_plus comma \
             for_decls const_exprs enums declarators typedefs qualifiers \
             function_pointers address_consts redeclarations shorts floats \
             variadic_calls variadic_defs bit_fields anonymous_members \
@@ -253,7 +254,7 @@ run_tests() {
     # Each of these has mistakes in it, and the errors for them in a text file.
     for name in error_places error_recovery needs_c23 static_assert_errors \
         alignment_errors thread_local_errors old_style_errors \
-        string_prefix_errors; do
+        string_prefix_errors noreturn_errors; do
         $cc --validate tests/$name.c 2>&1 | sed 's/\x1b\[[0-9]*m//g' \
             | diff tests/$name.txt - \
             || echo "FAILED: tests/$name.c"

@@ -241,6 +241,13 @@ impl AstArena<'_> {
                 1 => Some(*type_spec),
                 _ => None,
             },
+            AstKind::Capability {
+                value, argument, ..
+            } => match index {
+                0 => Some(*value),
+                1 => *argument,
+                _ => None,
+            },
             AstKind::AtomicStore { pointer, value } => match index {
                 0 => Some(*pointer),
                 1 => Some(*value),
@@ -367,6 +374,7 @@ pub trait AstVisitor {
             AstKind::AlignOf { .. } => self.visit_align_of(stage, id),
             AstKind::AtomicLoad { .. } => self.visit_atomic_load(stage, id),
             AstKind::AtomicStore { .. } => self.visit_atomic_store(stage, id),
+            AstKind::Capability { .. } => self.visit_capability(stage, id),
             AstKind::AddrOf { .. } => self.visit_addr_of(stage, id),
             AstKind::Deref { .. } => self.visit_deref(stage, id),
         }
@@ -1021,6 +1029,14 @@ pub trait AstVisitor {
     }
 
     fn visit_atomic_load(
+        &mut self,
+        _stage: &mut AstStage<'_>,
+        _id: AstId,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn visit_capability(
         &mut self,
         _stage: &mut AstStage<'_>,
         _id: AstId,

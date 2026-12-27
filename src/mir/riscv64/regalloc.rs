@@ -80,7 +80,7 @@ fn op_info(op: &Op) -> OpInfo {
         Op::Move(dst, src) | Op::FpMove(dst, src, _) => {
             info.copy = reg_node(*src).zip(reg_node(*dst));
         }
-        Op::Call(_, args) => {
+        Op::Call(_, args, _) => {
             info.reads.extend(args.iter().filter_map(|r| reg_node(*r)));
             info.writes = (0..NR_REGS)
                 .filter(|node| !(REGISTERS.is_callee_saved)(*node))

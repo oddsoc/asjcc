@@ -78,15 +78,17 @@ pub struct FunctionState {
     contained: HashSet<String>,
     pointees: HashMap<String, Address>,
     // Where the first of the extra arguments of a variadic function is, from the
-    // frame pointer.
+    // start of those on the stack.
     pub extra_args: i64,
     // Where to put a result which is returned in memory.
     pub return_ptr: Option<Reg>,
+    // The capability for the arguments on the stack, if it's needed.
+    pub args_ptr: Option<Reg>,
     pub reserved: usize,
     pub outgoing: usize,
     pub stack: usize,
     pub alignment: usize,
-    code: Vec<Inst>,
+    pub code: Vec<Inst>,
     pseudos: Vec<Pseudo>,
 }
 
@@ -311,6 +313,14 @@ impl MirGenerator {
                 };
                 self.function.variables.insert(name, place.clone());
                 place
+            }
+            Tac::Operand(tac::Operand::ThreadLocal(_, name))
+                if abi().has_thread_table() =>
+            {
+                // This can already only be used for the variable.
+                let ptr = self.int_pseudo();
+                self.emit(Op::ThreadPointer(ptr, name));
+                Place::Memory(Address::new(ptr, 0))
             }
             Tac::Operand(tac::Operand::ThreadLocal(ty, name)) => {
                 let offset = self.int_pseudo();
@@ -576,7 +586,7 @@ impl MirGenerator {
     }
 
     pub fn call_library(&mut self, name: &str, args: Vec<Reg>) {
-        self.emit(Op::Call(Callee::Sym(name.to_string()), args));
+        self.emit(Op::Call(Callee::Sym(name.to_string()), args, None));
     }
 
     // Quad precision is done by functions, which take and return each half of a
@@ -1341,6 +1351,23 @@ impl MirGenerator {
                 scale,
                 dst,
             } => self.add_ptr(*lhs, *rhs, *scale, *dst),
+            tac::Op::Capability {
+                op,
+                src,
+                argument,
+                dst,
+            } => {
+                let src = self.value(*src);
+                let argument = argument.map(|id| self.value(id));
+                let result = self.int_pseudo();
+                self.emit(Op::Capability {
+                    op: *op,
+                    dst: result,
+                    src,
+                    argument,
+                });
+                self.set(*dst, result);
+            }
             tac::Op::Not { dst, .. }
             | tac::Op::Equal { dst, .. }
             | tac::Op::NotEq { dst, .. }
@@ -1480,6 +1507,7 @@ impl MirGenerator {
             stack: state.stack,
             outgoing: state.outgoing,
             reserved: state.reserved,
+            has_args_ptr: state.args_ptr.is_some(),
             alignment: state.alignment,
             word: self.word,
             saved: Vec::new(),
@@ -1607,15 +1635,31 @@ fn bounds_alignment(size: usize) -> usize {
     alignment
 }
 
+// This includes the variables which are only used through a pointer, and what a
+// call returns even if that isn't used.
 fn largest_object(tac: &TacArena, body: &[TacId]) -> usize {
+    let size_of_objects = |op: &tac::Op| {
+        let pointee = match op {
+            tac::Op::GetAddr { src, .. } => Some(*src),
+            _ => None,
+        };
+        let result = match op {
+            tac::Op::Call { ty, .. } => size_of(ty),
+            _ => 0,
+        };
+        op.sources()
+            .into_iter()
+            .chain(op.target())
+            .chain(pointee)
+            .filter(|id| pseudo_name(tac, *id).is_some())
+            .map(|id| size_of(&tac.operand_type(id)))
+            .fold(result, usize::max)
+    };
     body.iter()
         .filter_map(|id| match &tac[*id] {
-            Tac::Op(op) => Some(op),
+            Tac::Op(op) => Some(size_of_objects(op)),
             _ => None,
         })
-        .flat_map(|op| op.sources().into_iter().chain(op.target()))
-        .filter(|id| pseudo_name(tac, *id).is_some())
-        .map(|id| size_of(&tac.operand_type(id)))
         .max()
         .unwrap_or(0)
 }

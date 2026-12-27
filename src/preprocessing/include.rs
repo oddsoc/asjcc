@@ -38,7 +38,8 @@ use crate::tokenising::TokenTag;
 // directory with this name.
 const OWN_DIRECTORY: &str = "<orc>";
 
-const OWN_HEADERS: [(&str, &str); 8] = [
+const OWN_HEADERS: [(&str, &str); 9] = [
+    ("cheriintrin.h", include_str!("../../include/cheriintrin.h")),
     ("float.h", include_str!("../../include/float.h")),
     ("iso646.h", include_str!("../../include/iso646.h")),
     ("stdalign.h", include_str!("../../include/stdalign.h")),
@@ -65,6 +66,16 @@ impl Directories {
         Self {
             paths: paths.map(PathBuf::from).collect(),
             nr_added: 0,
+        }
+    }
+
+    // Looks for the C library's headers somewhere other than in /.
+    pub fn set_sysroot(&mut self, sysroot: &Path) {
+        // Those which orc has itself come first.
+        for path in &mut self.paths[self.nr_added + 1..] {
+            if let Ok(rest) = path.strip_prefix("/") {
+                *path = sysroot.join(rest);
+            }
         }
     }
 

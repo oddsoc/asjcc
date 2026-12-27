@@ -23,7 +23,7 @@
 
 use std::fmt::Write;
 
-use crate::air::tac::Section;
+use crate::air::tac::{CapabilityOp, Section};
 use crate::asm::syntax::{escape_ascii, pad_inst};
 use crate::mir::riscv64::mir::*;
 use crate::target::Code;
@@ -97,6 +97,36 @@ fn int_suffix(size: usize, is_signed: bool) -> &'static str {
     }
 }
 
+fn capability_op_name(op: CapabilityOp) -> &'static str {
+    match op {
+        CapabilityOp::GetTag => "ytagr",
+        CapabilityOp::GetBase => "ybaser",
+        CapabilityOp::GetLength => "ylenr",
+        CapabilityOp::GetPermissions => "ypermr",
+        CapabilityOp::GetType => "ytyper",
+        CapabilityOp::GetMetadata => "yhir",
+        CapabilityOp::SetAddress => "yaddrw",
+        CapabilityOp::SetBounds => "ybndsrw",
+        CapabilityOp::SetExactBounds => "ybndsw",
+        CapabilityOp::ClearPermissions => "ypermc",
+        CapabilityOp::SetMetadata => "yhiw",
+        CapabilityOp::IsSame => "yeq",
+    }
+}
+
+// Gives a function a capability for its arguments on the stack.
+fn fmt_stack_args(size: usize) -> String {
+    let ptr = name(&STACK_ARGS_PTR);
+    match size {
+        0 => format!("ymv {ptr}, zero"),
+        _ if has_bounds_imm(size) => format!("ybndswi {ptr}, sp, {size}"),
+        _ => {
+            let bounds = format!("ybndsrw {ptr}, sp, {ptr}");
+            format!("li {ptr}, {size}\n{}", pad_inst(&bounds))
+        }
+    }
+}
+
 // The instructions which use capabilities. Those which only use one as an
 // address are the same as without them.
 fn fmt_purecap_op(op: &Op) -> Option<String> {
@@ -110,6 +140,20 @@ fn fmt_purecap_op(op: &Op) -> Option<String> {
         }
         Op::PtrSetAddress(dst, src, address) => {
             format!("yaddrw {}, {}, {}", name(dst), name(src), name(address))
+        }
+        Op::Capability {
+            op,
+            dst,
+            src,
+            argument: Some(argument),
+        } => {
+            let inst = capability_op_name(*op);
+            let (dst, src) = (name(dst), name(src));
+            format!("{inst} {dst}, {src}, {}", name(argument))
+        }
+        Op::Capability { op, dst, src, .. } => {
+            let inst = capability_op_name(*op);
+            format!("{inst} {}, {}", name(dst), name(src))
         }
         Op::PtrBounds(dst, src, size) if has_bounds_imm(*size) => {
             format!("ybndswi {}, {}, {size}", name(dst), name(src))
@@ -126,6 +170,15 @@ fn fmt_purecap_op(op: &Op) -> Option<String> {
         }
         Op::ThreadOffset(dst, symbol) => {
             format!("cla.tls.ie {}, {symbol}", name(dst))
+        }
+        Op::ThreadPointer(dst, symbol) => {
+            let dst = name(dst);
+            let high = format!("lui {dst}, %tgot_tprel_hi({symbol})");
+            // The assembler doesn't have a way to say what this is for, but
+            // the linker has no use for that.
+            let add = format!("yadd {dst}, tp, {dst}");
+            let load = format!("ly {dst}, %tgot_tprel_lo({symbol})({dst})");
+            format!("{high}\n{}\n{}", pad_inst(&add), pad_inst(&load))
         }
         Op::Load {
             dst: dst @ Reg::X(_),
@@ -185,6 +238,12 @@ fn fmt_op(op: &Op) -> String {
         }
         Op::PtrSetAddress(dst, _, address) => {
             format!("mv {}, {}", name(dst), name(address))
+        }
+        Op::Capability { .. } => {
+            unreachable!("the target doesn't have capabilities")
+        }
+        Op::ThreadPointer(..) => {
+            unreachable!("the target doesn't have a table for each thread")
         }
         Op::PtrBounds(dst, src, _) => {
             format!("mv {}, {}", name(dst), name(src))
@@ -342,8 +401,18 @@ fn fmt_op(op: &Op) -> String {
                 Base::Reg(_) => text,
             }
         }
-        Op::Call(Callee::Sym(symbol), _) => format!("call {symbol}"),
-        Op::Call(Callee::Reg(reg), _) => format!("jalr {}", name(reg)),
+        Op::Call(callee, _, stack_args) => {
+            let call = match callee {
+                Callee::Sym(symbol) => format!("call {symbol}"),
+                Callee::Reg(reg) => format!("jalr {}", name(reg)),
+            };
+            match stack_args {
+                None => call,
+                Some(size) => {
+                    format!("{}\n{}", fmt_stack_args(*size), pad_inst(&call))
+                }
+            }
+        }
         Op::Jump(label) => format!("j .L{label}"),
         Op::JumpReg(reg, _) => format!("jr {}", name(reg)),
         Op::Branch {

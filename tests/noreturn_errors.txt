@@ -1,0 +1,35 @@
+tests/noreturn_errors.c:3:1: error: only functions can be _Noreturn
+  1 │  /* Each line with a comment has a mistake with _Noreturn. */
+  2 │  _Noreturn void a(void);
+  3 │  _Noreturn int b;                /* a variable */
+    │  ~~~~~~~~^
+tests/noreturn_errors.c:4:6: error: only functions can be _Noreturn
+  2 │  _Noreturn void a(void);
+  3 │  _Noreturn int b;                /* a variable */
+  4 │  void _Noreturn (*c)(void);      /* a pointer to a function */
+    │       ~~~~~~~~^
+tests/noreturn_errors.c:5:9: error: only functions can be _Noreturn
+  3 │  _Noreturn int b;                /* a variable */
+  4 │  void _Noreturn (*c)(void);      /* a pointer to a function */
+  5 │  typedef _Noreturn void d(void); /* a typedef */
+    │          ~~~~~~~~^
+tests/noreturn_errors.c:6:7: error: only functions can be _Noreturn
+  4 │  void _Noreturn (*c)(void);      /* a pointer to a function */
+  5 │  typedef _Noreturn void d(void); /* a typedef */
+  6 │  int e(_Noreturn int a);         /* a parameter */
+    │        ~~~~~~~~^
+tests/noreturn_errors.c:8:5: error: only functions can be _Noreturn
+  6 │  int e(_Noreturn int a);         /* a parameter */
+  7 │  struct f {
+  8 │      _Noreturn int a;            /* a member */
+    │      ~~~~~~~~^
+tests/noreturn_errors.c:11:19: error: only functions can be _Noreturn
+  9 │  };
+ 10 │  int g(void) {
+ 11 │      return sizeof(_Noreturn int);   /* a type name */
+    │                    ~~~~~~~~^
+tests/noreturn_errors.c:13:10: error: invalid type specifier
+ 11 │      return sizeof(_Noreturn int);   /* a type name */
+ 12 │  }
+ 13 │  _Noreturn;                      /* nothing is declared */
+    │           ^

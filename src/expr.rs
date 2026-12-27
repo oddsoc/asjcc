@@ -136,10 +136,10 @@ impl Value {
             (TypeKind::Int, false) => {
                 Some(AstKind::ConstUnsignedInt(bits as u32))
             }
-            (TypeKind::Long | TypeKind::LongLong, true) => {
+            (TypeKind::Long | TypeKind::LongLong | TypeKind::IntCap, true) => {
                 Some(AstKind::ConstLong(bits as i64))
             }
-            (TypeKind::Long | TypeKind::LongLong, false) => {
+            (TypeKind::Long | TypeKind::LongLong | TypeKind::IntCap, false) => {
                 Some(AstKind::ConstUnsignedLong(bits))
             }
             _ => None,
@@ -150,7 +150,7 @@ impl Value {
 // The closest value to a number which an integer type has, or for those which
 // are smaller than an int, which that does.
 fn clamped_bits(value: i128, ty: &TypeRef) -> u64 {
-    let (min, max) = match (size_of(ty), is_signed(ty)) {
+    let (min, max) = match (size_of(ty).min(8), is_signed(ty)) {
         (8, true) => (i64::MIN as i128, i64::MAX as i128),
         (8, false) => (0, u64::MAX as i128),
         (4, false) => (0, u32::MAX as i128),
@@ -219,7 +219,7 @@ fn fold_shift(
     lhs: Value,
     rhs: Value,
 ) -> Option<Value> {
-    let count = rhs.bits()? as u32 % (size_of(ty) as u32 * 8);
+    let count = rhs.bits()? as u32 % (size_of(ty).min(8) as u32 * 8);
 
     match (kind, lhs) {
         (AstKind::LeftShift { .. }, Value::Signed(n)) => {
@@ -518,7 +518,7 @@ pub fn const_address(
         AstKind::Cast { expr, .. } => {
             let address = const_address(arena, symtab, *expr)?;
 
-            if is_pointer_type(ty) || (is_int_type(ty) && size_of(ty) == 8) {
+            if is_pointer_type(ty) || (is_int_type(ty) && size_of(ty) >= 8) {
                 return Some(address);
             }
 

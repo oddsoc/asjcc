@@ -7,8 +7,5 @@ typedef unsigned char uint8_t;
 typedef unsigned short uint16_t;
 typedef unsigned uint32_t;
 typedef unsigned long uint64_t;
-
-/* These can only hold an address, so can't be made back into a pointer which
- * works. */
-typedef long intptr_t;
-typedef unsigned long uintptr_t;
+typedef __intcap_t intptr_t;
+typedef __uintcap_t uintptr_t;

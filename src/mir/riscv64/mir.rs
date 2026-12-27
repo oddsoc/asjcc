@@ -21,7 +21,7 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
-use crate::air::tac::Section;
+use crate::air::tac::{CapabilityOp, Section};
 use crate::long_double::LongDouble;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -51,6 +51,11 @@ pub const NR_ARG_REGS: usize = 8;
 pub const INT_SCRATCH: [Reg; 2] = [Reg::X(29), Reg::X(30)];
 pub const FP_SCRATCH: [Reg; 2] = [Reg::F(30), Reg::F(31)];
 pub const ADDRESS_SCRATCH: Reg = Reg::X(31);
+
+// What points at a function's arguments on the stack when it's called, if the
+// target needs that. It's kept in the other one until the frame is ready.
+pub const STACK_ARGS_PTR: Reg = Reg::X(31);
+pub const ARGS_PTR: Reg = Reg::X(5);
 
 pub fn int_arg(idx: usize) -> Reg {
     Reg::X(10 + idx as u8)
@@ -222,10 +227,18 @@ pub enum Op {
     PtrAddImm(Reg, Reg, i64),
     // Gives a capability the address in the last register.
     PtrSetAddress(Reg, Reg, Reg),
+    Capability {
+        op: CapabilityOp,
+        dst: Reg,
+        src: Reg,
+        argument: Option<Reg>,
+    },
     // Only allows a capability to be used for this many bytes from its address.
     PtrBounds(Reg, Reg, usize),
     // How far a thread's variable is from the thread pointer.
     ThreadOffset(Reg, String),
+    // Loads the pointer to a thread's variable from its table of them.
+    ThreadPointer(Reg, String),
     Load {
         dst: Reg,
         address: Address,
@@ -237,8 +250,9 @@ pub enum Op {
         address: Address,
         size: usize,
     },
-    // The registers are the ones which hold arguments.
-    Call(Callee, Vec<Reg>),
+    // The registers are the ones which hold arguments. If the target gives
+    // functions a capability for those on the stack, this also has their size.
+    Call(Callee, Vec<Reg>, Option<usize>),
     Jump(usize),
     // Goes to an address which is one of these labels.
     JumpReg(Reg, Vec<usize>),
@@ -268,7 +282,8 @@ impl Op {
         match self {
             Self::LoadImm(dst, _)
             | Self::SymAddress(dst, _)
-            | Self::ThreadOffset(dst, _) => visit(dst, Write),
+            | Self::ThreadOffset(dst, _)
+            | Self::ThreadPointer(dst, _) => visit(dst, Write),
             Self::Move(dst, src)
             | Self::FpMove(dst, src, _)
             | Self::FpFromBits(dst, src, _)
@@ -281,6 +296,15 @@ impl Op {
             | Self::PtrBounds(dst, src, _)
             | Self::AluImm { dst, lhs: src, .. } => {
                 visit(src, Read);
+                visit(dst, Write);
+            }
+            Self::Capability {
+                dst, src, argument, ..
+            } => {
+                visit(src, Read);
+                if let Some(argument) = argument {
+                    visit(argument, Read);
+                }
                 visit(dst, Write);
             }
             Self::PtrAdd(dst, lhs, rhs)
@@ -304,15 +328,16 @@ impl Op {
                     visit(base, Read);
                 }
             }
-            Self::Call(Callee::Reg(target), _) | Self::JumpReg(target, _) => {
+            Self::Call(Callee::Reg(target), ..) | Self::JumpReg(target, _) => {
                 visit(target, Read)
             }
             Self::Branch { lhs, rhs, .. } => {
                 visit(lhs, Read);
                 visit(rhs, Read);
             }
-            Self::Call(Callee::Sym(_), _) | Self::Jump(_) | Self::Return(_) => {
-            }
+            Self::Call(Callee::Sym(_), ..)
+            | Self::Jump(_)
+            | Self::Return(_) => {}
         }
     }
 }
@@ -342,6 +367,8 @@ pub struct Function {
     // How much is kept between the frame pointer and the stack arguments, which
     // is where a variadic function saves its other arguments.
     pub reserved: usize,
+    // Whether it uses the capability for its arguments on the stack.
+    pub has_args_ptr: bool,
     pub alignment: usize,
     // How much of the stack a saved integer register needs.
     pub word: usize,

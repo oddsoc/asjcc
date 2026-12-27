@@ -29,15 +29,37 @@ pub const STACK_ALIGNMENT: usize = 16;
 
 pub struct RiscvAbi {
     pointer_size: usize,
+    has_bounded_args: bool,
+    has_thread_table: bool,
 }
 
-pub static LP64D: RiscvAbi = RiscvAbi { pointer_size: 8 };
+pub static LP64D: RiscvAbi = RiscvAbi {
+    pointer_size: 8,
+    has_bounded_args: false,
+    has_thread_table: false,
+};
 // Every pointer is a capability.
-pub static L64PC128D: RiscvAbi = RiscvAbi { pointer_size: 16 };
+pub static L64PC128D: RiscvAbi = RiscvAbi {
+    pointer_size: 16,
+    has_bounded_args: false,
+    has_thread_table: false,
+};
+// The same, other than for arguments on the stack and thread-local variables.
+pub static CHERIBSD: RiscvAbi = RiscvAbi {
+    pointer_size: 16,
+    has_bounded_args: true,
+    has_thread_table: true,
+};
 
 impl Abi for RiscvAbi {
     fn pointer_size(&self) -> usize {
         self.pointer_size
+    }
+    fn has_bounded_args(&self) -> bool {
+        self.has_bounded_args
+    }
+    fn has_thread_table(&self) -> bool {
+        self.has_thread_table
     }
     fn pointer_alignment(&self) -> usize {
         self.pointer_size

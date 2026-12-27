@@ -118,6 +118,7 @@ pub enum ParsingError {
     InvalidTypeSpecifier,
     InvalidStorageClass,
     InvalidInline,
+    InvalidNoReturn,
     ExcessElementsInInitialiser,
     EmptyInitialiserList,
     NeedsC23(&'static str),
@@ -194,6 +195,7 @@ pub enum TypeCheckingError {
     SizeOfBitField,
     InvalidVaArgType,
     InvalidAtomic,
+    ExpectedCapability,
     NotVariadic,
     FunctionArray,
     IncompatibleElementInArrayInitialiser,
@@ -480,6 +482,9 @@ impl ParsingError {
             ParsingError::InvalidStorageClass => {
                 "invalid storage class".to_string()
             }
+            ParsingError::InvalidNoReturn => {
+                "only functions can be _Noreturn".to_string()
+            }
             ParsingError::InvalidInline => {
                 "only functions other than main can be inline".to_string()
             }
@@ -721,6 +726,9 @@ impl TypeCheckingError {
             }
             TypeCheckingError::InvalidVaArgType => {
                 "arguments can't have this type".to_string()
+            }
+            TypeCheckingError::ExpectedCapability => {
+                "expected a pointer or a __uintcap_t".to_string()
             }
             TypeCheckingError::InvalidAtomic => {
                 "expected a pointer to an integer or to another pointer"

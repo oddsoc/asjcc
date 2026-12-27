@@ -249,6 +249,8 @@ struct DeclSpecs {
     type_spec: AstId,
     storage_class: Option<StorageClass>,
     is_inline: bool,
+    // Where it was declared not to return, which only functions can be.
+    noreturn: Option<Token>,
     // Whether the type was given by the name of a typedef.
     is_typedef: bool,
     alignment: Option<Alignment>,
@@ -971,6 +973,15 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             }
         }
 
+        if let Some(token) = specs.noreturn
+            && !matches!(self.arena[decl].kind, AstKind::Function { .. })
+        {
+            return Err(error_at(
+                token.loc,
+                Parsing(ParsingError::InvalidNoReturn),
+            ));
+        }
+
         let is_typedef_function =
             matches!(self.arena[type_spec].kind, AstKind::Function { .. });
         if !is_typedef_function {
@@ -1210,7 +1221,10 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         let specs = self.declaration_specifiers()?;
 
         // Without a name this only declares something if it's a struct or enum.
-        if !specs.is_inline && accept!(self, Tag::Semicolon) {
+        if !specs.is_inline
+            && specs.noreturn.is_none()
+            && accept!(self, Tag::Semicolon)
+        {
             return Ok(if self.is_struct(specs.type_spec) {
                 vec![specs.type_spec]
             } else {
@@ -1266,6 +1280,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             || self.is_type_qualifier()
             || self.is_storage_class()
             || peek!(self, Tag::Inline)
+            || peek!(self, Tag::NoReturn)
             || peek!(self, Tag::AlignAs)
             || peek!(self, Tag::ThreadLocal)
             || peek!(self, Tag::Attribute)
@@ -1358,6 +1373,9 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 Some((AstKind::Int, short_type(is_signed)))
             }
             _ if nr_ints > 0 => None,
+            (Some(Tag::IntCap), 0, _) if abi().has_capabilities() => {
+                Some((AstKind::Int, intcap_type(is_signed)))
+            }
             // Plain char is a distinct type from both signed and unsigned char.
             (Some(Tag::Char), 0, None) => Some((AstKind::Char, char_type())),
             (Some(Tag::Char), 0, Some(true)) => {
@@ -1384,6 +1402,12 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         if specs.is_inline {
             return Err(self.error_at_next(ParsingError::InvalidInline));
         }
+        if let Some(token) = specs.noreturn {
+            return Err(error_at(
+                token.loc,
+                Parsing(ParsingError::InvalidNoReturn),
+            ));
+        }
         if let Some(token) = specs.thread_local {
             return Err(error_at(
                 token.loc,
@@ -1403,6 +1427,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         let mut is_typedef = false;
         let mut qualifiers = 0;
         let mut is_inline = false;
+        let mut noreturn = None;
         let mut attributes = Attributes::default();
         let mut attributes_at = None;
         let mut alignment = None;
@@ -1447,6 +1472,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 thread_local = self.state.tokens[0];
             } else if accept!(self, Tag::Inline) {
                 is_inline = true;
+            } else if accept!(self, Tag::NoReturn) {
+                noreturn = self.state.tokens[0];
             } else if peek!(self, Tag::AlignAs) {
                 let asked = self.align_as()?;
                 alignment = Some(asked.stricter(alignment));
@@ -1495,6 +1522,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             type_spec,
             storage_class: storage_classes.first().copied(),
             is_inline,
+            noreturn,
             is_typedef,
             alignment,
             thread_local,
@@ -2959,6 +2987,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 | Tag::Float
                 | Tag::Double
                 | Tag::VaList
+                | Tag::IntCap
                 | Tag::Void
                 | Tag::_Bool
                 | Tag::Struct
@@ -3919,6 +3948,20 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             BuiltinFn::OffsetOf => self.offset_of()?,
             BuiltinFn::AtomicLoad => self.atomic_load(&token)?,
             BuiltinFn::AtomicStore => self.atomic_store(&token)?,
+            BuiltinFn::Capability(function) => {
+                let value = self.assignment_expr()?;
+                let argument = if function.has_second_argument() {
+                    expect!(self, Tag::Comma);
+                    Some(self.assignment_expr()?)
+                } else {
+                    None
+                };
+                AstKind::Capability {
+                    function,
+                    value,
+                    argument,
+                }
+            }
         };
         expect!(self, Tag::RightParen);
 

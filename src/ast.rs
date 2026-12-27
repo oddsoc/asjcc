@@ -28,7 +28,7 @@ use std::fmt;
 use crate::errors::{Error, ErrorClass, SourceLoc, error, error_at};
 use crate::long_double::LongDouble;
 use crate::symtab::*;
-use crate::tokenising::{Encoding, Token};
+use crate::tokenising::{CapabilityFn, Encoding, Token};
 use crate::types::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -403,6 +403,12 @@ pub enum AstKind {
         pointer: AstId,
         value: AstId,
     },
+    // One of the builtin functions which use capabilities.
+    Capability {
+        function: CapabilityFn,
+        value: AstId,
+        argument: Option<AstId>,
+    },
     AddrOf {
         expr: AstId,
     },
@@ -560,6 +566,7 @@ impl<'src> AstArena<'src> {
             AstKind::AlignOf { type_spec, .. } => self.key_token(*type_spec),
             AstKind::AtomicLoad { pointer }
             | AstKind::AtomicStore { pointer, .. } => self.key_token(*pointer),
+            AstKind::Capability { value, .. } => self.key_token(*value),
             AstKind::VaOp { list, .. } => self.key_token(*list),
             AstKind::VaArg { list, .. } => self.key_token(*list),
             AstKind::AddrOf { expr } => self.key_token(*expr),

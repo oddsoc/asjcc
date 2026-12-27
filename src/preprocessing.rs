@@ -116,6 +116,8 @@ pub enum PreprocessorOption {
     Undefine(String),
     // Where to look for headers.
     Directory(PathBuf),
+    // What to use instead of / for the C library's.
+    Sysroot(PathBuf),
 }
 
 #[derive(Debug, Default)]
@@ -172,6 +174,9 @@ impl Preprocessor {
                 }
                 PreprocessorOption::Directory(path) => {
                     self.directories.add(path);
+                }
+                PreprocessorOption::Sysroot(path) => {
+                    self.directories.set_sysroot(path);
                 }
             }
         }

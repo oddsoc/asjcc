@@ -26,6 +26,7 @@
 use super::lower::{MirGenerator, Place, is_in_memory};
 use super::mir::*;
 use crate::air::tac::{self, Tac, TacId};
+use crate::mir::abi::abi;
 use crate::types::{
     BitField, TypeKind, TypeRef, alignment_of, as_base_type, is_fp_type,
     is_function_type, is_scalar_type, is_signed, is_struct_type, size_of,
@@ -58,6 +59,7 @@ enum Passing {
 #[derive(Default)]
 struct Assigner {
     is_purecap: bool,
+    has_bounded_args: bool,
     nr_int: usize,
     nr_fp: usize,
     stack: usize,
@@ -109,7 +111,7 @@ fn flatten(ty: &TypeRef, off: usize, fields: &mut Vec<Field>) -> bool {
             })
         }
         // Pointers don't count as integers here.
-        TypeKind::LongDouble | TypeKind::Pointer => false,
+        TypeKind::LongDouble | TypeKind::Pointer | TypeKind::IntCap => false,
         _ => {
             fields.push(Field {
                 off,
@@ -191,6 +193,11 @@ impl Assigner {
             return Passing::Pieces(pieces);
         }
 
+        // Each of these has a whole number of capability-sized slots.
+        if !is_named && self.has_bounded_args {
+            self.stack = self.stack.next_multiple_of(16);
+        }
+
         let size = size_of(ty);
         if size > 16 {
             return Passing::Reference(self.next_pointer(is_named));
@@ -230,7 +237,7 @@ impl Assigner {
 // Whether something the size of a capability has one in it.
 pub fn has_pointer(ty: &TypeRef) -> bool {
     match &ty.kind {
-        TypeKind::Pointer => true,
+        TypeKind::Pointer | TypeKind::IntCap => true,
         TypeKind::Array(_) => has_pointer(&as_base_type(ty)),
         TypeKind::Struct(def) => {
             def.members().iter().any(|member| has_pointer(&member.ty))
@@ -247,6 +254,7 @@ impl MirGenerator {
     fn assigner(&self) -> Assigner {
         Assigner {
             is_purecap: self.is_purecap,
+            has_bounded_args: abi().has_bounded_args(),
             ..Assigner::default()
         }
     }
@@ -303,6 +311,9 @@ impl MirGenerator {
     // Points at an argument on the stack, from inside the function which it was
     // passed to.
     fn incoming(&mut self, off: usize) -> Address {
+        if let Some(ptr) = self.function.args_ptr {
+            return Address::new(ptr, off as i64);
+        }
         let base = self.incoming_base();
         Address::new(base, (self.function.reserved + off) as i64)
     }
@@ -324,6 +335,8 @@ impl MirGenerator {
         is_variadic: bool,
     ) {
         let mut assigner = self.assigner();
+        let start = self.function.code.len();
+
         if is_returned_in_memory(return_ty) {
             assigner.next_word();
             let ptr = self.int_pseudo();
@@ -340,6 +353,15 @@ impl MirGenerator {
             })
             .collect();
 
+        // This register could be used for something else after the first
+        // instruction.
+        if assigner.has_bounded_args && (is_variadic || assigner.stack != 0) {
+            let ptr = self.int_pseudo();
+            let op = Inst::Op(Op::Move(ptr, ARGS_PTR));
+            self.function.code.insert(start, op);
+            self.function.args_ptr = Some(ptr);
+        }
+
         if is_variadic {
             // The registers are saved just below the stack arguments, so that
             // they're all in order.
@@ -350,7 +372,8 @@ impl MirGenerator {
             };
             self.function.reserved = (nr_saved * 8).next_multiple_of(16);
             self.function.extra_args = if nr_saved == 0 {
-                assigner.stack as i64
+                let slot = if assigner.has_bounded_args { 16 } else { 8 };
+                assigner.stack.next_multiple_of(slot) as i64
             } else {
                 -(nr_saved as i64 * 8)
             };
@@ -551,7 +574,12 @@ impl MirGenerator {
             used.push(A0);
         }
 
-        self.emit(Op::Call(callee, used));
+        // Without a prototype it might turn out to be variadic, which needs this
+        // even if there's nothing on the stack.
+        let stack_args = (assigner.has_bounded_args
+            && (assigner.stack != 0 || nr_named.is_some()))
+        .then(|| assigner.stack.next_multiple_of(16));
+        self.emit(Op::Call(callee, used, stack_args));
 
         if result.is_none()
             && let Some(dst) = dst
@@ -603,10 +631,10 @@ impl MirGenerator {
 
     pub fn va_start(&mut self, list: TacId) {
         let list = self.value(list);
-        let base = self.incoming_base();
-        let off = self.function.reserved as i64 + self.function.extra_args;
+        let mut address = self.incoming(0);
+        address.off += self.function.extra_args;
         let first = self.int_pseudo();
-        self.address_in(first, Address::new(base, off));
+        self.address_in(first, address);
         self.store_ptr(first, Address::new(list, 0));
     }
 
@@ -618,10 +646,11 @@ impl MirGenerator {
 
         let size = size_of(ty);
         let is_reference = size > 16;
+        let slot = if abi().has_bounded_args() { 16 } else { 8 };
         let taken = if is_reference {
             self.word
         } else {
-            size.next_multiple_of(8)
+            size.next_multiple_of(slot)
         };
         // What points at a large argument is only aligned as a pointer.
         let alignment = if is_reference {
@@ -629,7 +658,7 @@ impl MirGenerator {
         } else {
             alignment_of(ty)
         };
-        if alignment >= 16 {
+        if alignment > slot {
             let [biased, aligned] = [(); 2].map(|_| self.int_pseudo());
             self.ptr_add_imm(biased, next, 15);
             self.alu_imm(AluOp::And, aligned, biased, -16);

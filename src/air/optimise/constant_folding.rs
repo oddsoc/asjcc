@@ -354,6 +354,7 @@ fn fold(tac: &TacArena, op: &Op) -> Folded {
         | Op::GetAddr { .. }
         | Op::Load { .. }
         | Op::Store { .. }
+        | Op::Capability { .. }
         | Op::VaStart { .. }
         | Op::VaArg { .. }
         | Op::Phi { .. } => None,

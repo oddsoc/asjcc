@@ -1784,6 +1784,9 @@ impl MirGenerator {
 
     fn op(&mut self, op: &tac::Op) {
         match op {
+            tac::Op::Capability { .. } => {
+                unreachable!("the target doesn't have capabilities")
+            }
             tac::Op::Inv { src, dst } => self.unary(*src, *dst, Op::Not),
             tac::Op::Neg { src, dst, .. } if self.is_long_double(*dst) => {
                 self.fpu_negate(*src, *dst)

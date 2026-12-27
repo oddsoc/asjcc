@@ -36,6 +36,8 @@ pub enum Target {
     Riscv64Linux,
     // Bare metal, where every pointer is a CHERI capability.
     Riscv64Purecap,
+    // The same with CheriBSD.
+    Riscv64Cheribsd,
 }
 
 // A program which has been compiled, but hasn't been written as assembly yet.
@@ -92,14 +94,46 @@ const RISCV64_LINUX_MACROS: &str = riscv64_macros!(
 "#
 );
 
-const RISCV64_PURECAP_MACROS: &str = riscv64_macros!(
-    r#"
+macro_rules! riscv64_purecap_macros {
+    ($others:literal) => {
+        concat!(
+            riscv64_macros!(
+                r#"
+#define __riscv_y 910000
 #define __riscv_clen 128
 #define __CHERI__ 1
 #define __CHERI_PURE_CAPABILITY__ 2
 #define __CHERI_CAPABILITY_WIDTH__ 128
 #define __CHERI_ADDRESS_BITS__ 64
 #define __SIZEOF_CHERI_CAPABILITY__ 16
+#define __SIZEOF_INTCAP__ 16
+#define __SIZEOF_UINTCAP__ 16
+#define __intcap_t __intcap
+#define __uintcap_t unsigned __intcap
+#define __capability
+#define __has_feature(name) __orc_feature_##name
+#define __has_extension(name) __orc_feature_##name
+#define __orc_feature_capabilities 1
+#define __orc_feature_c_alignas 1
+#define __orc_feature_c_generic_selections 1
+#define __orc_feature_c_static_assert 1
+#define __orc_feature_c_thread_local 1
+"#
+            ),
+            $others
+        )
+    };
+}
+
+const RISCV64_PURECAP_MACROS: &str = riscv64_purecap_macros!("");
+
+const RISCV64_CHERIBSD_MACROS: &str = riscv64_purecap_macros!(
+    r#"
+#define __FreeBSD__ 15
+#define __CHERI_TGOT_TLS__ 1
+#define __unix__ 1
+#define __unix 1
+#define _USE_CTYPE_INLINE_ 1
 "#
 );
 
@@ -109,6 +143,7 @@ impl Target {
             "x86_64-linux-gnu" => Some(Self::X86_64Linux),
             "riscv64-linux-gnu" => Some(Self::Riscv64Linux),
             "riscv64y-none-elf" => Some(Self::Riscv64Purecap),
+            "riscv64y-unknown-freebsd" => Some(Self::Riscv64Cheribsd),
             _ => None,
         }
     }
@@ -118,6 +153,7 @@ impl Target {
             Self::X86_64Linux => &sysv::SysvAbi,
             Self::Riscv64Linux => &riscv64::LP64D,
             Self::Riscv64Purecap => &riscv64::L64PC128D,
+            Self::Riscv64Cheribsd => &riscv64::CHERIBSD,
         }
     }
 
@@ -133,6 +169,7 @@ impl Target {
             Self::X86_64Linux => X86_64_LINUX_MACROS,
             Self::Riscv64Linux => RISCV64_LINUX_MACROS,
             Self::Riscv64Purecap => RISCV64_PURECAP_MACROS,
+            Self::Riscv64Cheribsd => RISCV64_CHERIBSD_MACROS,
         }
     }
 
@@ -146,6 +183,7 @@ impl Target {
             ],
             Self::Riscv64Linux => &["/usr/riscv64-linux-gnu/include"],
             Self::Riscv64Purecap => &[],
+            Self::Riscv64Cheribsd => &["/usr/include"],
         }
     }
 
@@ -166,6 +204,18 @@ impl Target {
                     "-Wno-unused-command-line-argument",
                 ],
             ),
+            Self::Riscv64Cheribsd => (
+                "clang",
+                &[
+                    "--target=riscv64-unknown-freebsd15",
+                    "-march=rv64y0p910mafdc",
+                    "-menable-experimental-extensions",
+                    "-mabi=l64pc128d",
+                    "-cheri-tgot-tls",
+                    "-fuse-ld=lld",
+                    "-Wno-unused-command-line-argument",
+                ],
+            ),
         }
     }
 
@@ -174,7 +224,9 @@ impl Target {
             Self::X86_64Linux => {
                 Box::new(sysv::mir::MirGenerator::new().lower(stage))
             }
-            Self::Riscv64Linux | Self::Riscv64Purecap => {
+            Self::Riscv64Linux
+            | Self::Riscv64Purecap
+            | Self::Riscv64Cheribsd => {
                 Box::new(riscv64::lower::MirGenerator::new().lower(stage))
             }
         }

@@ -28,6 +28,19 @@ use std::sync::OnceLock;
 pub trait Abi: Send + Sync {
     fn pointer_size(&self) -> usize;
     fn pointer_alignment(&self) -> usize;
+    // Whether functions are given a capability for the arguments on the stack,
+    // instead of finding them from the stack pointer.
+    fn has_bounded_args(&self) -> bool {
+        false
+    }
+    // Whether each thread has a table of pointers to its own variables.
+    fn has_thread_table(&self) -> bool {
+        false
+    }
+    // Whether pointers are more than an address.
+    fn has_capabilities(&self) -> bool {
+        self.pointer_size() > self.long_size()
+    }
     fn char_size(&self) -> usize;
     fn char_alignment(&self) -> usize;
     fn is_char_signed(&self) -> bool;

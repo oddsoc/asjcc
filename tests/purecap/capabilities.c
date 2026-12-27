@@ -94,6 +94,15 @@ static int spill(int *p, int n) {
         + *q + *r;
 }
 
+/* The bounds of something large are only exact if it's aligned, whatever the
+   stack is like when a function is called. */
+static int is_exact(int depth) {
+    char large[70001];
+    volatile char small[16] = {0};
+    if (base_of(large) != (unsigned long)large) return 0;
+    return depth == small[0] || is_exact(depth - 1);
+}
+
 int main(void) {
     int one = 1, array[3] = {1, 2, 3};
     char bytes[300], many_bytes[70001];
@@ -102,6 +111,7 @@ int main(void) {
     if (length_of(many_bytes) < sizeof many_bytes || !has_tag(many_bytes)
         || length_of(many_bytes) > sizeof many_bytes + 128)
         return 2;
+    if (!is_exact(5)) return 2;
     many_bytes[70000] = 5;
     if (many_bytes[70000] != 5) return 2;
 

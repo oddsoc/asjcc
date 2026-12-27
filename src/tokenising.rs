@@ -26,6 +26,7 @@ use std::simd::prelude::*;
 
 use std::str;
 
+use crate::abi::abi;
 use crate::errors::{
     Error, ErrorClass::Tokenising, TokenisingError, error, error_at,
 };
@@ -45,7 +46,7 @@ pub struct TokeniserIter<'a, 'buf> {
     tokeniser: &'a mut Tokeniser<'buf>,
 }
 
-pub use crate::token::{BuiltinFn, Encoding, Token, TokenTag};
+pub use crate::token::{BuiltinFn, CapabilityFn, Encoding, Token, TokenTag};
 
 type Tag = TokenTag;
 
@@ -80,6 +81,7 @@ fn keyword_map(ident: &str, standard: Standard) -> Tag {
         "goto" => GoTo,
         "if" => If,
         "inline" | "__inline" | "__inline__" => Inline,
+        "_Noreturn" => NoReturn,
         "int" => Int,
         "long" => Long,
         "register" => Register,
@@ -104,6 +106,7 @@ fn keyword_map(ident: &str, standard: Standard) -> Tag {
         "_Complex" => _Complex,
         "_Imaginary" => _Imaginary,
         "__builtin_va_list" => VaList,
+        "__intcap" => IntCap,
         "__extension__" => Extension,
         "__attribute" | "__attribute__" => Attribute,
         "_Alignas" => AlignAs,
@@ -121,8 +124,16 @@ fn keyword_map(ident: &str, standard: Standard) -> Tag {
         "__atomic_load_n" => Builtin(BuiltinFn::AtomicLoad),
         "__atomic_store_n" => Builtin(BuiltinFn::AtomicStore),
         "__func__" | "__FUNCTION__" => FunctionName,
-        _ => Identifier,
+        _ => capability_fn(ident).unwrap_or(Identifier),
     }
+}
+
+fn capability_fn(ident: &str) -> Option<Tag> {
+    if !ident.starts_with("__builtin_cheri_") || !abi().has_capabilities() {
+        return None;
+    }
+    let function = CapabilityFn::from_name(ident)?;
+    Some(Tag::Builtin(BuiltinFn::Capability(function)))
 }
 
 fn hex_digit(b: u8) -> u32 {
@@ -232,6 +243,7 @@ fn keyword_map_ucn(source: &str, standard: Standard) -> Tag {
         b"goto" => GoTo,
         b"if" => If,
         b"inline" | b"__inline" | b"__inline__" => Inline,
+        b"_Noreturn" => NoReturn,
         b"int" => Int,
         b"long" => Long,
         b"register" => Register,
@@ -256,6 +268,7 @@ fn keyword_map_ucn(source: &str, standard: Standard) -> Tag {
         b"_Complex" => _Complex,
         b"_Imaginary" => _Imaginary,
         b"__builtin_va_list" => VaList,
+        b"__intcap" => IntCap,
         b"__extension__" => Extension,
         b"__attribute" | b"__attribute__" => Attribute,
         b"_Alignas" => AlignAs,
