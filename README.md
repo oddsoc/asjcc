@@ -137,6 +137,8 @@ orc --target=riscv64y-unknown-freebsd --sysroot=<dir> -o prog prog.c
 
 `scripts/test_cheribsd.sh` starts CheriBSD with QEMU and runs orc's tests there. It explains what it needs. The `cheri-rv64y-0910` branch of [CheriBSD](https://github.com/CTSRD-CHERI/cheribsd) has been tested.
 
+`scripts/test_cheribsd_sqlite.sh` compiles SQLite and runs some queries with it there, checking the results against gcc's.
+
 Debug a program with GDB:
 
 ```bash
