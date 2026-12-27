@@ -163,6 +163,10 @@ impl<'a> Display for AsmMir<'a> {
                 };
 
                 writeln!(f, "\t{}", directive)?;
+                if !name.starts_with(".L") {
+                    writeln!(f, "\t.type {}, @object", name)?;
+                    writeln!(f, "\t.size {}, {}", name, total_size)?;
+                }
                 writeln!(f, "\t.balign {}", alignment)?;
                 writeln!(f, "{}:", name)?;
 
@@ -672,6 +676,7 @@ fn emit(filepath: &str, stage: &MirStage) {
                     }
                 }
 
+                writeln!(file, "\t.size {name}, .-{name}").unwrap();
                 writeln!(file).unwrap();
             }
             _ => {
