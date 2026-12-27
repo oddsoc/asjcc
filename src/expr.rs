@@ -634,14 +634,21 @@ pub fn is_const_expr(arena: &AstArena, symtab: &SymTab, id: AstId) -> bool {
     }
 }
 
-pub fn is_null_pointer_const_expr(arena: &AstArena, id: AstId) -> bool {
+// This depends on the value of the expression, so it's folded first.
+pub fn is_null_pointer_const_expr(
+    arena: &mut AstArena,
+    symtab: &SymTab,
+    id: AstId,
+) -> bool {
     let ty = &arena[id].ty;
-
     let is_void_pointer =
         is_void_pointer_type(ty) && qualifiers_of(&as_base_type(ty)) == 0;
 
-    (is_int_type(ty) || is_void_pointer)
-        && const_int_value(arena, id) == Some(0)
+    if !is_int_type(ty) && !is_void_pointer {
+        return false;
+    }
+    fold_tree(arena, symtab, id);
+    const_int_value(arena, id) == Some(0)
 }
 
 // The constant which has the same value as another one but a different type.

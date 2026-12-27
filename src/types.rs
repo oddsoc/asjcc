@@ -1016,6 +1016,7 @@ fn is_convertible_pointer(ty0: &TypeRef, ty1: &TypeRef) -> bool {
 
 fn convert_by_assignment(
     arena: &mut AstArena,
+    symtab: &SymTab,
     id: AstId,
     ty: &TypeRef,
 ) -> Result<AstId, Error> {
@@ -1025,7 +1026,8 @@ fn convert_by_assignment(
     if from_ty == ty {
         Ok(id)
     } else if (is_arithmetic_type(from_ty) && is_arithmetic_type(ty))
-        || (is_null_pointer_const_expr(arena, id) && is_pointer_type(ty))
+        || (is_pointer_type(ty)
+            && is_null_pointer_const_expr(arena, symtab, id))
         || (is_pointer_type(from_ty) && is_bool_type(ty))
     {
         Ok(cast_to(arena, id, ty))
@@ -1052,7 +1054,8 @@ fn convert_by_assignment(
 }
 
 fn get_common_pointer_type(
-    arena: &AstArena,
+    arena: &mut AstArena,
+    symtab: &SymTab,
     e0: AstId,
     e1: AstId,
 ) -> Result<TypeRef, Error> {
@@ -1061,9 +1064,13 @@ fn get_common_pointer_type(
 
     if *ty0 == *ty1 {
         Ok(ty0.clone())
-    } else if is_pointer_type(&ty1) && is_null_pointer_const_expr(arena, e0) {
+    } else if is_pointer_type(&ty1)
+        && is_null_pointer_const_expr(arena, symtab, e0)
+    {
         Ok(ty1.clone())
-    } else if is_pointer_type(&ty0) && is_null_pointer_const_expr(arena, e1) {
+    } else if is_pointer_type(&ty0)
+        && is_null_pointer_const_expr(arena, symtab, e1)
+    {
         Ok(ty0.clone())
     } else if is_convertible_pointer(&ty0, &ty1) {
         // This points to something with the qualifiers of both.
@@ -1316,11 +1323,12 @@ fn put_pointer_first(
 // The same, for when it's assigned to something of that type.
 fn assign_to(
     arena: &mut AstArena,
+    symtab: &SymTab,
     id: AstId,
     expr: AstId,
     ty: &TypeRef,
 ) -> Result<(), Error> {
-    let converted = convert_by_assignment(arena, expr, ty)?;
+    let converted = convert_by_assignment(arena, symtab, expr, ty)?;
     arena.replace(id, converted);
     Ok(())
 }
@@ -1706,7 +1714,7 @@ impl TypeAnnotator {
                     Some(expr) => {
                         let (e, _) =
                             self.annotate_and_convert(arena, symtab, *expr)?;
-                        assign_to(arena, *expr, e, &ty)?;
+                        assign_to(arena, symtab, *expr, e, &ty)?;
                     }
                     None if !is_void_type(&ty) => {
                         return Err(type_error(
@@ -1968,7 +1976,7 @@ impl TypeAnnotator {
                     ));
                 }
 
-                assign_to(arena, *right, rhs, &lhs_ty)?;
+                assign_to(arena, symtab, *right, rhs, &lhs_ty)?;
 
                 node_ty = lhs_ty;
             }
@@ -2182,8 +2190,9 @@ impl TypeAnnotator {
                     AstKind::Equal { .. } | AstKind::NotEq { .. }
                 );
 
-                let is_null = |expr| {
-                    is_equality && is_null_pointer_const_expr(arena, expr)
+                let mut is_null = |expr| {
+                    is_equality
+                        && is_null_pointer_const_expr(arena, symtab, expr)
                 };
 
                 let common_ty = match (
@@ -2195,7 +2204,7 @@ impl TypeAnnotator {
                         if is_equality
                             || is_pointee_match(&lhs_ty, &rhs_ty) =>
                     {
-                        get_common_pointer_type(arena, lhs, rhs)?
+                        get_common_pointer_type(arena, symtab, lhs, rhs)?
                     }
                     (true, true) => {
                         return Err(type_error(
@@ -2264,7 +2273,7 @@ impl TypeAnnotator {
                 let common_ty = if is_unconverted {
                     mhs_ty.clone()
                 } else if is_pointer_type(&mhs_ty) || is_pointer_type(&rhs_ty) {
-                    get_common_pointer_type(arena, mhs, rhs)?
+                    get_common_pointer_type(arena, symtab, mhs, rhs)?
                 } else {
                     get_common_type(arena, mhs, rhs)
                 };
@@ -2478,7 +2487,7 @@ impl TypeAnnotator {
                 expect_modifiable(arena, id, &ty)?;
 
                 self.annotate_and_convert(arena, symtab, *value)?;
-                assign_to(arena, *value, *value, &ty)?;
+                assign_to(arena, symtab, *value, *value, &ty)?;
 
                 node_ty = void_type();
             }
@@ -2602,7 +2611,7 @@ impl TypeAnnotator {
                         {
                             self.annotate_and_convert(arena, symtab, *arg)?;
 
-                            assign_to(arena, *arg, *arg, param_ty)?;
+                            assign_to(arena, symtab, *arg, *arg, param_ty)?;
                         }
                         for arg in args.iter().skip(param_tys.len()) {
                             self.annotate_and_convert(arena, symtab, *arg)?;
@@ -2682,7 +2691,7 @@ impl TypeAnnotator {
                 } else if let Some(expr) = value {
                     let (e, _) =
                         self.annotate_and_convert(arena, symtab, *expr)?;
-                    assign_to(arena, *expr, e, &type_spec_ty)?;
+                    assign_to(arena, symtab, *expr, e, &type_spec_ty)?;
                 }
                 node_ty = type_spec_ty;
             }
