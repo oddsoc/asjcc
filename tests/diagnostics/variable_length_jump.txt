@@ -1,0 +1,5 @@
+tests/diagnostics/variable_length_jump.c:15:25: error: this jumps past the declaration of something with a variable length
+ 13 │          case 0: return 0;
+ 14 │              int list[n];
+ 15 │          default: return list[0] = n;
+    │                          ~~~^

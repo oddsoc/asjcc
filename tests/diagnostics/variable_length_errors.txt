@@ -1,0 +1,30 @@
+tests/diagnostics/variable_length_errors.c:3:21: error: array dimension must be a constant integer expression
+  1 │  /* Where the length of an array has to be constant, or isn't allowed to be anything. */
+  2 │  int count;
+  3 │  int file_scope[count];
+    │                      ^
+tests/diagnostics/variable_length_errors.c:6:17: error: an array with a variable length can't be initialised
+  4 │  
+  5 │  int initialised(int n) {
+  6 │      int list[n] = {1, 2};
+    │                  ^
+tests/diagnostics/variable_length_errors.c:9:38: error: an array with a variable length can't be initialised
+  7 │      return list[0];
+  8 │  }
+  9 │  int literal(int n) { return ((int[n]){0})[0]; }
+    │                                       ^
+tests/diagnostics/variable_length_errors.c:11:30: error: array dimension must be a constant integer expression
+  9 │  int literal(int n) { return ((int[n]){0})[0]; }
+ 10 │  int member(int n) {
+ 11 │      struct { int size, list[n]; } it;
+    │                               ^
+tests/diagnostics/variable_length_errors.c:14:41: error: cannot have an association for a function, or for a type which is incomplete or has a variable length
+ 12 │      return it.size;
+ 13 │  }
+ 14 │  int chosen(int n) { return _Generic(&n, int (*)[n]: 1, default: 2); }
+    │                                          ~~^
+tests/diagnostics/variable_length_errors.c:15:31: error: malformed expression
+ 13 │  }
+ 14 │  int chosen(int n) { return _Generic(&n, int (*)[n]: 1, default: 2); }
+ 15 │  int no_length(int list[static *]);
+    │                                ^

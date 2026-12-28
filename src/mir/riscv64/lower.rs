@@ -85,6 +85,9 @@ pub struct FunctionState {
     pub stack: usize,
     pub alignment: usize,
     pub code: Vec<Inst>,
+    // The instructions which copy sp, and need to add what outgoing turns out to
+    // be, or subtract it.
+    stack_copies: Vec<(usize, i64)>,
     pseudos: Vec<Pseudo>,
 }
 
@@ -115,6 +118,14 @@ fn extend(value: u64, ty: &TypeRef) -> i64 {
 impl<'a> MirGenerator<'a> {
     pub fn emit(&mut self, op: Op) {
         self.function.code.push(Inst::Op(op));
+    }
+
+    // What's below this on the stack is for the arguments of calls.
+    fn copy_stack(&mut self, dst: Reg, src: Reg, sign: i64) {
+        self.function
+            .stack_copies
+            .push((self.function.code.len(), sign));
+        self.emit(Op::PtrAddImm(dst, src, 0));
     }
 
     fn emit_label(&mut self, label: usize) {
@@ -1267,6 +1278,15 @@ impl<'a> MirGenerator<'a> {
                 self.copy_to(ty, address, *src);
             }
             tac::Op::GetAddr { src, dst, .. } => self.get_addr(*src, *dst),
+            tac::Op::GetStack { dst } => {
+                let result = self.pseudo(self.word, false);
+                self.copy_stack(result, SP, 1);
+                self.set(*dst, result);
+            }
+            tac::Op::SetStack { src } => {
+                let src = self.value(*src);
+                self.copy_stack(SP, src, -1);
+            }
             tac::Op::Atomic {
                 op: AtomicOp::Load,
                 ptr,
@@ -1389,7 +1409,15 @@ impl<'a> MirGenerator<'a> {
             }
         }
 
-        let state = std::mem::take(&mut self.function);
+        let mut state = std::mem::take(&mut self.function);
+        if !state.stack_copies.is_empty() {
+            state.outgoing = state.outgoing.next_multiple_of(state.alignment);
+        }
+        for (idx, sign) in state.stack_copies {
+            if let Inst::Op(Op::PtrAddImm(_, _, off)) = &mut state.code[idx] {
+                *off = sign * state.outgoing as i64;
+            }
+        }
         let mut func = Function {
             name,
             is_global,

@@ -40,8 +40,9 @@ use crate::mir::data::{Data, Init, Object, Tables};
 use crate::mir::switches::{Step, Switch, new_label};
 use crate::types::{
     TypeKind, TypeRef, alignment_of, as_base_type, fits_in_register,
-    is_fp_type, is_function_type, is_long_double_type, is_scalar_type,
-    is_signed, is_struct_type, size_of,
+    has_variable_size, is_fp_type, is_function_type, is_long_double_type,
+    is_scalar_type, is_signed, is_struct_type, long_type, pointer_type,
+    size_of,
 };
 
 // What the flags have to be for a comparison to be true.
@@ -128,6 +129,7 @@ struct FunctionState {
     fpu_slot: Option<OperandId>,
     eightbyte_slot: Option<OperandId>,
     stack_top: i32,
+    moves_stack: bool,
     frame_alignment: usize,
     pseudos: Vec<Pseudo>,
     code: Vec<Inst>,
@@ -1343,6 +1345,17 @@ impl MirGenerator<'_> {
                 let v1 = self.pointee(*dst, size_of(ty));
                 self.copy(ty, v0, v1);
             }
+            tac::Op::GetStack { dst } => {
+                let rsp = self.operands.reg(Register::Rsp, 8);
+                let v0 = self.operand(*dst);
+                self.mov(rsp, v0);
+            }
+            tac::Op::SetStack { src } => {
+                let rsp = self.operands.reg(Register::Rsp, 8);
+                let v0 = self.operand(*src);
+                self.mov(v0, rsp);
+                self.function.moves_stack = true;
+            }
             tac::Op::GetAddr { src, dst, .. } => {
                 let v0 = self.operand(*src);
                 self.set_pointee(*dst, v0);
@@ -1578,7 +1591,15 @@ impl MirGenerator<'_> {
             return;
         };
 
-        let function = debug.functions.iter_mut().find(|f| f.name == name);
+        let mut function = debug.functions.iter_mut().find(|f| f.name == name);
+        for (length, offset) in function.iter_mut().flat_map(|f| &mut f.lengths)
+        {
+            self.function.variables.aliased.insert(length.clone());
+            let place = self.variable(&long_type(false), length, 8);
+            if let Operand::Mem(_, off) = self.operands[place] {
+                *offset = Some(off);
+            }
+        }
         for variable in function.into_iter().flat_map(|f| &mut f.variables) {
             let Storage::Stack(offset) = &mut variable.storage else {
                 continue;
@@ -1587,11 +1608,14 @@ impl MirGenerator<'_> {
                 .variables
                 .aliased
                 .insert(variable.symbol.clone());
-            let place = self.variable(
-                &variable.ty,
-                &variable.symbol,
-                variable.alignment,
-            );
+            // What's kept for one of these is a pointer to it.
+            let ty = if has_variable_size(&variable.ty) {
+                pointer_type(&variable.ty)
+            } else {
+                variable.ty.clone()
+            };
+            let place =
+                self.variable(&ty, &variable.symbol, variable.alignment);
             let Operand::Mem(_, off) = self.operands[place] else {
                 unreachable!()
             };
@@ -1676,6 +1700,7 @@ impl MirGenerator<'_> {
             is_global,
             stack: -state.stack_top as usize,
             alignment: state.frame_alignment,
+            moves_stack: state.moves_stack,
             saved: Vec::new(),
             pseudos: state.pseudos,
             operands: std::mem::take(&mut self.operands),

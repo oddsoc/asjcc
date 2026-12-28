@@ -45,6 +45,8 @@ Struct members don't get their own bounds. A pointer to one can reach the rest o
 
 Bounds are compressed to fit, so for a large object they can only be multiples of some power of two. If an array's size isn't one, its capability would cover a little of whatever is next to it. `bounds_alignment` gives the multiple for a size, and big objects are padded and aligned to it, both in data and on the stack. Objects under 4096 bytes don't need any of this.
 
+A variable-length array has to do the same when the program runs. `yamask` gives the alignment for its size.
+
 ## Copying
 
 Copying a capability in two halves with integer loads would lose the tag. Anything which could have a pointer in it is copied with 16-byte loads and stores if it's aligned for them. That includes structs with arrays of `char` in them, as a program can keep whatever it likes in one. `can_hold_pointer` decides. Larger copies call `memcpy`, which has to keep tags too.

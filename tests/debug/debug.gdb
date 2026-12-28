@@ -52,4 +52,10 @@ backtrace
 next
 next
 print n
+
+echo \n-- Lengths which aren't constant\n
+tbreak debug.c:69
+continue
+info locals
+print sizeof grid
 continue

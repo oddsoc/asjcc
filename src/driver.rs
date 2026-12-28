@@ -32,6 +32,7 @@ use crate::abi::set_abi;
 use crate::air::{optimise::Optimisations, optimise::optimise, ssa, tac};
 use crate::errors::Error;
 use crate::expr::Folder;
+use crate::jumps::check_jumps;
 use crate::preprocessing::{Preprocessor, PreprocessorOption, pad};
 use crate::standard::Standard;
 use crate::target::Target;
@@ -318,7 +319,10 @@ fn verify(stage: &mut AstStage, source: &Source) {
     }
 
     let ((annotator, _), _) = passes;
-    if let Err(e) = annotator.verify_decls(stage) {
+    let result = annotator
+        .verify_decls(stage)
+        .and_then(|()| check_jumps(stage));
+    if let Err(e) = result {
         source.fail(&[e]);
     }
 }

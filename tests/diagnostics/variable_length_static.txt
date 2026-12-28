@@ -1,0 +1,5 @@
+tests/diagnostics/variable_length_static.c:4:16: error: something static or extern can't have a variable length
+ 2 │  int f(int n) {
+ 3 │      static int (*pointer)[n];
+ 4 │      static int list[n];
+   │                 ~~~^

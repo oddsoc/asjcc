@@ -1,0 +1,5 @@
+tests/diagnostics/variable_length_star.c:3:20: error: the length can only be * where a function isn't being defined
+ 1 │  /* A length can be left out with a * when declaring a function, but not defining it. */
+ 2 │  int sum(int n, int list[*][*]);
+ 3 │  int sum(int n, int list[n][*]) { return list[0][0]; }
+   │                     ~~~^

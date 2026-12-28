@@ -79,6 +79,9 @@ pub struct Function {
     pub place: Option<Place>,
     pub is_global: bool,
     pub variables: Vec<Variable>,
+    // Where the lengths of arrays are on the stack, for those which aren't
+    // constant. These have the same names as in the code which is generated.
+    pub lengths: Vec<(String, Option<i32>)>,
 }
 
 #[derive(Debug, Clone)]

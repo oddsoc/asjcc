@@ -329,6 +329,8 @@ pub struct Function {
     pub stack: usize,
     // Anything over the ABI's needs setting up at the start.
     pub alignment: usize,
+    // Whether rsp is moved by more than calls.
+    pub moves_stack: bool,
     pub saved: Vec<Register>,
     pub pseudos: Vec<Pseudo>,
     pub operands: Operands,

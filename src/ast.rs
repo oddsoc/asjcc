@@ -33,7 +33,7 @@ use crate::symtab::*;
 use crate::tokenising::{AtomicFn, CapabilityFn, Encoding, Token};
 use crate::types::*;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AstId(pub usize);
 
 // Changes to the layout of a struct or one of its members.
@@ -227,6 +227,9 @@ pub enum AstKind {
         type_spec: AstId,
         dimension: Option<AstId>,
         len: Cell<usize>,
+        // Whether the length isn't known until the program runs. If there's no
+        // expression for it either, it was given as *.
+        is_variable: bool,
     },
     Identifier {
         name: Token,
@@ -358,7 +361,9 @@ pub enum AstKind {
     },
     SizeOf {
         operand: AstId,
-        size: usize,
+        // There isn't one before the type is known, or if it depends on
+        // something which isn't known until the program runs.
+        size: Option<usize>,
     },
     AlignOf {
         type_spec: AstId,
@@ -395,6 +400,11 @@ pub struct AstArena<'src> {
     // a part which turns out to be unused are removed.
     overflows: HashMap<usize, Vec<Option<SourceLoc>>>,
     pub warnings: Vec<Error>,
+    // Whether there are any arrays with a length that isn't constant.
+    pub has_variable_lengths: bool,
+    // The variable-length array which a statement goes back to before, if
+    // running it or jumping from it leaves the scope of one.
+    pub left_arrays: HashMap<AstId, AstId>,
 }
 
 #[derive(Debug, Clone)]
@@ -413,6 +423,8 @@ impl<'src> AstArena<'src> {
             number_locs: HashMap::new(),
             overflows: HashMap::new(),
             warnings: Vec::new(),
+            has_variable_lengths: false,
+            left_arrays: HashMap::new(),
         }
     }
 
@@ -462,6 +474,43 @@ impl<'src> AstArena<'src> {
             // An anonymous struct or union.
             AstKind::Struct { .. } => member,
             _ => unreachable!(),
+        }
+    }
+
+    // The same type, if its length or that of what it points to is worked out
+    // when the program runs.
+    pub fn variable_type(&self, type_spec: AstId) -> Option<AstId> {
+        if !self.has_variable_lengths {
+            return None;
+        }
+
+        let inner = match &self[type_spec].kind {
+            AstKind::Array {
+                is_variable: true, ..
+            } => return Some(type_spec),
+            AstKind::Array { type_spec, .. }
+            | AstKind::Function { type_spec, .. }
+            | AstKind::Pointer {
+                base_type_spec: type_spec,
+            } => *type_spec,
+            _ => return None,
+        };
+        self.variable_type(inner).map(|_| type_spec)
+    }
+
+    // Whether a length was given as * somewhere in a type.
+    pub fn has_unspecified_length(&self, type_spec: AstId) -> bool {
+        match &self[type_spec].kind {
+            AstKind::Array {
+                dimension: None,
+                is_variable: true,
+                ..
+            } => true,
+            AstKind::Array { type_spec, .. }
+            | AstKind::Pointer {
+                base_type_spec: type_spec,
+            } => self.has_unspecified_length(*type_spec),
+            _ => false,
         }
     }
 

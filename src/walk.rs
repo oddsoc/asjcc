@@ -93,23 +93,56 @@ impl AstArena<'_> {
             AstKind::CompoundInitialiser(ci) => {
                 return ci.initialisers.get(index).map(|elem| elem.value);
             }
-            AstKind::Function { params, block, .. } => {
-                return params.iter().chain(block).nth(index).copied();
+            AstKind::Function {
+                params,
+                block,
+                type_spec,
+                ..
+            } => {
+                let variable = self.variable_type(*type_spec);
+                return params
+                    .iter()
+                    .chain(block)
+                    .copied()
+                    .chain(variable)
+                    .nth(index);
             }
+            AstKind::Array {
+                type_spec,
+                dimension,
+                is_variable,
+                ..
+            } => [
+                self.variable_type(*type_spec),
+                dimension.filter(|_| *is_variable),
+                None,
+                None,
+            ],
+            AstKind::Pointer {
+                base_type_spec: type_spec,
+            }
+            | AstKind::Typedef { type_spec, .. }
+            | AstKind::Parameter { type_spec, .. } => {
+                [self.variable_type(*type_spec), None, None, None]
+            }
+            AstKind::Variable {
+                type_spec, init, ..
+            } => [self.variable_type(*type_spec), *init, None, None],
+            AstKind::CompoundLiteral {
+                type_spec, init, ..
+            } => [self.variable_type(*type_spec), Some(*init), None, None],
             AstKind::Block { body } => return body.get(index).copied(),
             AstKind::Atomic { args, .. } => return args.get(index).copied(),
             AstKind::Call { expr, args } => {
                 return std::iter::once(expr).chain(args).nth(index).copied();
             }
             AstKind::Initialiser { value: expr, .. }
-            | AstKind::Variable { init: expr, .. }
             | AstKind::Return { expr } => [*expr, None, None, None],
             AstKind::ExprStmt { expr }
             | AstKind::SizeOf { operand: expr, .. }
             | AstKind::AlignOf {
                 type_spec: expr, ..
             }
-            | AstKind::CompoundLiteral { init: expr, .. }
             | AstKind::Label { stmt: expr, .. }
             | AstKind::Default { stmt: expr }
             | AstKind::Complement { expr }

@@ -138,6 +138,7 @@ fn capability_op_name(op: CapabilityOp) -> &'static str {
         CapabilityOp::ClearPermissions => "ypermc",
         CapabilityOp::SetMetadata => "yhiw",
         CapabilityOp::IsSame => "yeq",
+        CapabilityOp::AlignmentMask => "yamask",
     }
 }
 

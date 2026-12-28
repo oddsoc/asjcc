@@ -297,7 +297,9 @@ fn fold_value(arena: &AstArena, id: AstId) -> Option<Value> {
         AstKind::Plus { expr } | AstKind::Cast { expr, .. } => {
             Value::of(arena, *expr)
         }
-        AstKind::SizeOf { size, .. } => Some(Value::Unsigned(*size as u64)),
+        AstKind::SizeOf { size, .. } => {
+            size.map(|size| Value::Unsigned(size as u64))
+        }
         AstKind::AlignOf { alignment, .. } => {
             Some(Value::Unsigned(*alignment as u64))
         }
@@ -395,6 +397,16 @@ fn note_overflows(arena: &mut AstArena, id: AstId) {
 }
 
 fn fold_node(arena: &mut AstArena, symtab: &SymTab, id: AstId) {
+    // The type still has to be reached, for its length to be worked out.
+    if let AstKind::Cast {
+        type_spec: Some(type_spec),
+        ..
+    } = arena[id].kind
+        && arena.variable_type(type_spec).is_some()
+    {
+        return;
+    }
+
     if let AstKind::Ternary {
         left,
         middle,
@@ -426,6 +438,11 @@ fn fold_node(arena: &mut AstArena, symtab: &SymTab, id: AstId) {
 fn fold_tree(arena: &mut AstArena, symtab: &SymTab, id: AstId) {
     let mut index = 0;
     while let Some(child) = arena.child(id, index) {
+        // A length which isn't constant doesn't have a type while parsing.
+        if !has_type(arena, child) {
+            index += 1;
+            continue;
+        }
         fold_tree(arena, symtab, child);
         index += 1;
     }
@@ -717,7 +734,8 @@ fn is_int_const_expr(arena: &AstArena, id: AstId) -> bool {
 
     let is_const = |id: &AstId| is_int_const_expr(arena, *id);
     match &arena[id].kind {
-        AstKind::SizeOf { .. } | AstKind::AlignOf { .. } => true,
+        AstKind::SizeOf { size, .. } => size.is_some(),
+        AstKind::AlignOf { .. } => true,
         AstKind::Plus { expr }
         | AstKind::Negate { expr }
         | AstKind::Complement { expr }

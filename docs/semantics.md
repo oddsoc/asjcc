@@ -30,9 +30,13 @@ The declarations of each function and variable with linkage are compared at the 
 
 `_Atomic` is kept with the qualifiers, and is dropped along with them when a value is read. Unlike the others it makes a different type, so `_Atomic int *` can't be converted to `int *`, and it can need more alignment. `<stdatomic.h>` is made of builtin functions, which are checked here too.
 
+The type of a variable-length array has the node of the expression for its length, instead of a number. Two of them with different expressions are different types, so there's a cast between pointers to them, but they're compatible. `size_of` can't be used for one, so `sizeof` is left without a value if `has_variable_size` is true, and is worked out by the program.
+
 ## The analyser
 
 `src/semantics.rs` checks what's left: names that don't exist, assigning to something that isn't an lvalue, a `break` outside a loop, a `goto` without a label, two cases with the same value, a static initialiser that isn't constant, an `inline` function that uses something `static` when another file has to define it too.
+
+`src/jumps.rs` only runs if a file has variable-length arrays. A jump can leave the scope of one but not enter it, whether it's a `goto` or a `switch`. This checks that, and records where the stack has to go back to what it was before an array was declared.
 
 ## The folder
 

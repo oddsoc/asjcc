@@ -100,6 +100,9 @@ pub enum TypeKind {
     Double,
     LongDouble,
     Array(usize),
+    // One whose length is worked out by an expression, when the program reaches
+    // where the type is written.
+    VariableArray(AstId),
     Function {
         param_tys: Vec<TypeRef>,
         // Whether it can be called with more arguments than these.
@@ -475,7 +478,9 @@ pub fn is_signed(ty: &TypeRef) -> bool {
     ty.flags & IS_SIGNED != 0
 }
 
+// This can't be used for a type whose size isn't constant.
 pub fn size_of(ty: &TypeRef) -> usize {
+    debug_assert!(!has_variable_size(ty));
     match &ty.kind {
         TypeKind::Struct(def) => def.layout.get().map_or(0, |l| l.size),
         _ => ty.size,
@@ -492,8 +497,8 @@ pub fn alignment_of(ty: &TypeRef) -> usize {
     };
 
     // An instruction can only use something in one go if it's aligned.
-    let size = size_of(ty);
-    if is_atomic(ty) && size <= 16 && size.is_power_of_two() {
+    let size = if is_atomic(ty) { size_of(ty) } else { 0 };
+    if size <= 16 && size.is_power_of_two() {
         alignment.max(size)
     } else {
         alignment
@@ -544,13 +549,47 @@ pub fn struct_type_with(tag: &str, members: Vec<(String, TypeRef)>) -> TypeRef {
 }
 
 pub fn array_type(basetype: &TypeRef, len: usize) -> TypeRef {
+    let size = if has_variable_size(basetype) {
+        0
+    } else {
+        size_of(basetype) * len
+    };
     new_type(
         TypeKind::Array(len),
         Some(basetype.clone()),
-        size_of(basetype) * len,
+        size,
         alignment_of(basetype),
         0,
     )
+}
+
+pub fn variable_array_type(basetype: &TypeRef, dimension: AstId) -> TypeRef {
+    let kind = TypeKind::VariableArray(dimension);
+    let alignment = alignment_of(basetype);
+    new_type(kind, Some(basetype.clone()), 0, alignment, 0)
+}
+
+// Whether the size isn't known until the program runs.
+pub fn has_variable_size(ty: &TypeRef) -> bool {
+    match &ty.kind {
+        TypeKind::VariableArray(_) => true,
+        TypeKind::Array(_) => {
+            ty.basetype.as_ref().is_some_and(has_variable_size)
+        }
+        _ => false,
+    }
+}
+
+// Whether that's so for the type, or for what it's made from.
+pub fn is_variable_type(ty: &TypeRef) -> bool {
+    match &ty.kind {
+        TypeKind::VariableArray(_) => true,
+        TypeKind::Array(_) | TypeKind::Pointer => {
+            ty.basetype.as_ref().is_some_and(is_variable_type)
+        }
+        TypeKind::Function { return_ty, .. } => is_variable_type(return_ty),
+        _ => false,
+    }
 }
 
 // What a pointer points to, or the type of an array's elements.
@@ -574,7 +613,7 @@ pub fn qualified_type(ty: &TypeRef, qualifiers: u8) -> TypeRef {
 
     let mut ty = Type::clone(ty);
 
-    if let TypeKind::Array(_) = ty.kind {
+    if let TypeKind::Array(_) | TypeKind::VariableArray(_) = ty.kind {
         ty.basetype = ty.basetype.map(|elem| qualified_type(&elem, qualifiers));
     } else {
         ty.flags |= qualifiers;
@@ -605,7 +644,9 @@ pub fn is_volatile(ty: &TypeRef) -> bool {
 pub fn has_qualifier(ty: &TypeRef, qualifier: u8) -> bool {
     ty.flags & qualifier != 0
         || match &ty.kind {
-            TypeKind::Array(_) => has_qualifier(&as_base_type(ty), qualifier),
+            TypeKind::Array(_) | TypeKind::VariableArray(_) => {
+                has_qualifier(&as_base_type(ty), qualifier)
+            }
             TypeKind::Struct(def) => def
                 .members()
                 .iter()
@@ -625,6 +666,10 @@ pub fn is_unqualified_match(ty0: &TypeRef, ty1: &TypeRef) -> bool {
     match (&ty0.kind, &ty1.kind) {
         (TypeKind::Pointer, TypeKind::Pointer) => {
             is_unqualified_match(&as_base_type(ty0), &as_base_type(ty1))
+        }
+        (TypeKind::VariableArray(len0), TypeKind::VariableArray(len1)) => {
+            len0 == len1
+                && is_unqualified_match(&as_base_type(ty0), &as_base_type(ty1))
         }
         (TypeKind::Array(len0), TypeKind::Array(len1)) => {
             len0 == len1
@@ -668,6 +713,26 @@ fn composite_type(ty0: &TypeRef, ty1: &TypeRef) -> Option<TypeRef> {
         {
             let elem = composite_type(&as_base_type(ty0), &as_base_type(ty1))?;
             array_type(&elem, *len0.max(len1))
+        }
+        // A length which isn't known could be the same as any other.
+        (
+            TypeKind::Array(_) | TypeKind::VariableArray(_),
+            TypeKind::VariableArray(_),
+        )
+        | (TypeKind::VariableArray(_), TypeKind::Array(_)) => {
+            let elem = composite_type(&as_base_type(ty0), &as_base_type(ty1))?;
+            match (&ty0.kind, &ty1.kind) {
+                (TypeKind::Array(len), _) | (_, TypeKind::Array(len))
+                    if *len > 0 =>
+                {
+                    array_type(&elem, *len)
+                }
+                (TypeKind::VariableArray(dimension), _)
+                | (_, TypeKind::VariableArray(dimension)) => {
+                    variable_array_type(&elem, *dimension)
+                }
+                _ => return None,
+            }
         }
         (TypeKind::Pointer, TypeKind::Pointer)
             if qualifiers_of(ty0) == qualifiers_of(ty1) =>
@@ -824,7 +889,9 @@ pub fn is_complete_type(ty: &TypeRef) -> bool {
 pub fn has_pointer(ty: &TypeRef) -> bool {
     match &ty.kind {
         TypeKind::Pointer | TypeKind::IntCap => true,
-        TypeKind::Array(_) => has_pointer(&as_base_type(ty)),
+        TypeKind::Array(_) | TypeKind::VariableArray(_) => {
+            has_pointer(&as_base_type(ty))
+        }
         TypeKind::Struct(def) => {
             def.members().iter().any(|member| has_pointer(&member.ty))
         }
@@ -841,7 +908,7 @@ pub fn is_incomplete_struct_type(ty: &TypeRef) -> bool {
 }
 
 pub fn is_array_type(ty: &TypeRef) -> bool {
-    matches!(ty.kind, TypeKind::Array(_))
+    matches!(ty.kind, TypeKind::Array(_) | TypeKind::VariableArray(_))
 }
 
 pub fn is_function_type(ty: &TypeRef) -> bool {
@@ -1416,6 +1483,15 @@ impl TypeAnnotator {
                     expect_complete_struct(arena, id, &ty)?;
                 }
 
+                // A static pointer to one is fine.
+                let is_shared = sym.is_some_and(|s| {
+                    has_linkage(symtab, s)
+                        || (has_static_storage_duration(symtab, s)
+                            && has_variable_size(&ty))
+                });
+                let is_valid = !is_shared || !is_variable_type(&ty);
+                check(arena, id, is_valid, VariableLengthLinkage)?;
+
                 arena[id].ty = ty.clone();
                 self.decls.insert(arena.token_str(name).to_string());
 
@@ -1447,6 +1523,8 @@ impl TypeAnnotator {
                     let previous_ty =
                         self.annotate(arena, symtab, *previous)?;
                     check(arena, id, ty == previous_ty, TypeMismatch)?;
+                    let is_fixed = !is_variable_type(&ty);
+                    check(arena, id, is_fixed, VariableLengthTypedef)?;
                 }
                 ty
             }
@@ -1837,7 +1915,7 @@ impl TypeAnnotator {
                 check(arena, id, is_complete_type(&ty), IncompleteType)?;
                 arena[id].kind = AstKind::SizeOf {
                     operand: *operand,
-                    size: size_of(&ty),
+                    size: (!has_variable_size(&ty)).then(|| size_of(&ty)),
                 };
                 long_type(false)
             }
@@ -1856,13 +1934,31 @@ impl TypeAnnotator {
                 return self.call(arena, symtab, id, *expr, args);
             }
 
-            AstKind::Array { type_spec, len, .. } => {
+            AstKind::Array {
+                type_spec,
+                len,
+                dimension,
+                is_variable,
+            } => {
                 let ty = self.annotate(arena, symtab, *type_spec)?;
                 check(arena, id, !is_function_type(&ty), FunctionArray)?;
                 let is_complete = is_complete_type(&ty);
                 check(arena, id, is_complete, IncompleteArrayElement)?;
                 warn_if_flexible(arena, id, &ty);
-                array_type(&ty, len.get())
+
+                if *is_variable {
+                    // Parsing only has to know that it isn't constant.
+                    if let Some(dimension) = dimension
+                        && self.to_undo.is_none()
+                    {
+                        let len_ty = self.value(arena, symtab, *dimension)?;
+                        expect_integer(arena, id, &len_ty)?;
+                        cast_to(arena, *dimension, &long_type(false));
+                    }
+                    variable_array_type(&ty, dimension.unwrap_or(id))
+                } else {
+                    array_type(&ty, len.get())
+                }
             }
 
             AstKind::ConstChar(_) => char_type(),
@@ -1970,11 +2066,19 @@ impl TypeAnnotator {
         check(arena, id, !is_array_type(&return_ty), CannotReturnArray)?;
         let is_function = is_function_type(&return_ty);
         check(arena, id, !is_function, CannotReturnFunction)?;
+        let is_variable = name.is_some() && is_variable_type(&return_ty);
+        check(arena, id, !is_variable, VariableLengthReturned)?;
 
         if block.is_some() {
             expect_complete_struct(arena, id, &return_ty)?;
             for (param, ty) in params.iter().zip(&param_tys) {
                 expect_complete_struct(arena, *param, ty)?;
+                let type_spec = match arena[*param].kind {
+                    AstKind::Parameter { type_spec, .. } => type_spec,
+                    _ => *param,
+                };
+                let is_known = !arena.has_unspecified_length(type_spec);
+                check(arena, *param, is_known, UnspecifiedLength)?;
             }
         }
 
@@ -2097,11 +2201,15 @@ impl TypeAnnotator {
 
             let max_width = if is_bool_type(&ty) {
                 1
+            } else if has_variable_size(&ty) {
+                0
             } else {
                 size_of(&ty) * 8
             };
 
-            let error = if width.is_some() && is_atomic(&ty) {
+            let error = if is_variable_type(&ty) {
+                VariableLengthMember
+            } else if width.is_some() && is_atomic(&ty) {
                 AtomicBitField
             } else if width.is_some() && !is_int_type(&ty) {
                 InvalidBitFieldType

@@ -60,7 +60,7 @@ The convention is the same for a result as for a first argument, so one function
 
 Variadic arguments are all treated as integers. A variadic function saves the leftover argument registers directly below the arguments that came on the stack, which puts them all in order in memory. `va_list` is then only a pointer.
 
-Space for outgoing arguments is part of the frame, and is as big as the largest call needs. `sp` doesn't move in the middle of a function.
+Space for outgoing arguments is part of the frame, and is as big as the largest call needs. `sp` only moves in the middle of a function to make space for variable-length arrays. They go above the space for arguments, so `GetStack` and `SetStack` add and subtract the size of that.
 
 ## Registers
 

@@ -28,6 +28,7 @@ use std::collections::HashMap;
 use std::fmt::Write;
 use std::rc::Rc;
 
+use crate::air::tac::length_name;
 use crate::asm::syntax::escape_ascii;
 use crate::asm::syntax::symbol_name;
 use crate::debug::{
@@ -37,7 +38,8 @@ use crate::mir::x86_64::sysv::mir::{Cfi, Register};
 use crate::symtab::ScopeId;
 use crate::types::{
     CONST, EnumType, RESTRICT, StructType, TypeKind, TypeRef, VOLATILE,
-    as_base_type, is_signed, qualifiers_of, size_of, unqualified_type,
+    as_base_type, has_variable_size, is_signed, qualifiers_of, size_of,
+    unqualified_type,
 };
 
 const PRODUCER: &str = "asjcc 0.1.0";
@@ -302,6 +304,7 @@ enum TypeKey {
     Qualified(Tag, Option<TypeId>),
     Pointer(Option<TypeId>),
     Array(Option<TypeId>, usize),
+    VariableArray(Option<TypeId>, usize),
     Function(Vec<Option<TypeId>>, bool, bool, Option<TypeId>),
     Struct(*const StructType),
     Enum(*const EnumType),
@@ -315,6 +318,8 @@ struct Types {
     entries: Vec<Option<Entry>>,
     // The structs and enums which are only known by a typedef.
     struct_names: HashMap<*const StructType, Typedef>,
+    // Where the lengths which aren't constant are on the stack.
+    lengths: HashMap<String, i32>,
     enum_names: HashMap<*const EnumType, Typedef>,
 }
 
@@ -437,6 +442,22 @@ impl Types {
                 Some(self.add(TypeKey::Array(elem, *len), |_| {
                     // One without a length is at the end of a struct.
                     let count = (*len > 0).then_some(Value::Number(*len as _));
+                    let mut entry = Entry::new(Tag::ArrayType).with_type(elem);
+                    entry.children.push(
+                        Entry::new(Tag::SubrangeType)
+                            .with_some(At::Count, count),
+                    );
+                    entry
+                }))
+            }
+            TypeKind::VariableArray(dimension) => {
+                let elem = self.get(&as_base_type(ty));
+                let key = TypeKey::VariableArray(elem, dimension.0);
+                Some(self.add(key, |types| {
+                    let count = types
+                        .lengths
+                        .get(&length_name(*dimension))
+                        .map(|off| stack_value(*off, true));
                     let mut entry = Entry::new(Tag::ArrayType).with_type(elem);
                     entry.children.push(
                         Entry::new(Tag::SubrangeType)
@@ -711,6 +732,16 @@ impl FunctionCode<'_> {
     }
 }
 
+// Where something is on the stack, or where that says something is.
+fn stack_value(offset: i32, is_indirect: bool) -> Value {
+    let mut expr = vec![OP_FBREG];
+    expr.extend(sleb128(offset));
+    if is_indirect {
+        expr.push(OP_DEREF);
+    }
+    Value::bytes(&expr)
+}
+
 fn variable_entry(variable: &Variable, types: &mut Types) -> Entry {
     let tag = if variable.is_param {
         Tag::FormalParameter
@@ -719,11 +750,9 @@ fn variable_entry(variable: &Variable, types: &mut Types) -> Entry {
     };
     let symbol = symbol_name(&variable.symbol);
     let location = match variable.storage {
-        Storage::Stack(offset) => offset.map(|offset| {
-            let mut expr = vec![OP_FBREG];
-            expr.extend(sleb128(offset));
-            Value::bytes(&expr)
-        }),
+        // What's there for one of these is a pointer to it.
+        Storage::Stack(offset) => offset
+            .map(|offset| stack_value(offset, has_variable_size(&variable.ty))),
         Storage::Static => Some(Value::Expr(
             format!("\t.byte {OP_ADDR:#04x}\n\t.quad {symbol}\n"),
             9,
@@ -785,6 +814,12 @@ impl<'a> Dwarf<'a> {
     pub fn finish(self) -> String {
         let info = self.info;
         let mut types = Types::new(&info.typedefs);
+        types.lengths = self
+            .functions
+            .iter()
+            .flat_map(|code| &code.function.lengths)
+            .filter_map(|(name, off)| Some((name.clone(), (*off)?)))
+            .collect();
         let text = ".Ldebug_text0".to_string();
         let mut unit = Entry::new(Tag::CompileUnit)
             .with(At::Producer, Value::Text(PRODUCER.to_string()))

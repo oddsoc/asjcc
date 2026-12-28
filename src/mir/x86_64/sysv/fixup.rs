@@ -34,6 +34,7 @@ struct Fixup<'a> {
     // What the frame has to be aligned to, if that's more than the caller makes
     // sure of.
     alignment: Option<usize>,
+    moves_stack: bool,
     has_cfi: bool,
 }
 
@@ -44,6 +45,7 @@ pub fn fixup(func: &mut Function, has_cfi: bool) {
         saved: &func.saved,
         stack: func.stack,
         alignment: Some(func.alignment).filter(|a| *a > STACK_ALIGNMENT),
+        moves_stack: func.moves_stack,
         has_cfi,
     };
 
@@ -281,6 +283,11 @@ impl Fixup<'_> {
         let rsp = self.operands.reg(Register::Rsp, 8);
 
         self.cfi(Cfi::Remember);
+        if self.moves_stack && !self.saved.is_empty() {
+            let off = self.stack + self.saved.len() * 8;
+            let saved = self.operands.mem(rbp, -(off as i32), 8);
+            self.binary(Binary::Lea, saved, rsp);
+        }
         for saved in self.saved.iter().rev() {
             let reg = self.operands.reg(*saved, 8);
             self.unary(Unary::Pop, reg);
@@ -288,7 +295,7 @@ impl Fixup<'_> {
         }
 
         // What's left is the space made at the start, if there was any.
-        if self.stack > 0 {
+        if self.stack > 0 || self.moves_stack {
             self.binary(Binary::Mov, rbp, rsp);
         }
         self.unary(Unary::Pop, rbp);

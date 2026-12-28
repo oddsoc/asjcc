@@ -63,6 +63,12 @@ int many(int a, int b, int c, int d, int e, int f, int g, struct node big) {
     return a + b + c + d + e + f + g + big.high; // many
 }
 
+int varying(int n) {
+    int grid[2][n], list[n];
+    for (int i = 0; i < n; i++) grid[0][i] = grid[1][i] = list[i] = i * n;
+    return grid[1][1] + list[n - 1]; // varying
+}
+
 int main(void) {
     enum colour colour = GREEN;
     struct node node = {0, {3, -4}, 5, -6, "first"};
@@ -78,6 +84,7 @@ int main(void) {
     total += aligned(20);
     total += many(1, 2, 3, 4, 5, 6, 7, node);
     total += loop(3);
+    total += varying(3);
     printf("%d %d %g %g %d\n", total, colour, half, (double)wide, byte);
     return per_thread + ratio + number.whole == 0;
 }

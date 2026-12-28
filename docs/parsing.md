@@ -20,6 +20,8 @@ When there's a parenthesis, the parser saves its state and skips to the matching
 
 Only the parser's position is saved and restored. Nodes and symbols made in between aren't removed, so anything speculative has to avoid declaring things.
 
+The length of an array needs this too. It's evaluated to see whether it's constant, which changes the expression if it isn't, so then it's parsed again.
+
 ## Symbols
 
 `SymTab` in `src/symtab.rs` has an arena of symbols and a tree of scopes. Every declaration gets a symbol, including repeated ones for the same name. `entries` groups those with linkage by name, so all of the declarations of a function can be compared later.

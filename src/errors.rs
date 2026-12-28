@@ -186,6 +186,8 @@ errors! {
             "type names cannot have a storage class",
         ArrayDimensionCannotBeNegative(val: i64) =>
             "array dimension cannot be negative: {val}",
+        VariableLengthInitialiser =>
+            "an array with a variable length can't be initialised",
         ArrayDimensionMustBeConstantIntegerExpression =>
             "array dimension must be a constant integer expression",
         InvalidTypeSpecifier => "invalid type specifier",
@@ -200,7 +202,8 @@ errors! {
         DuplicateAssociation => "more than one association for this type",
         DuplicateDefaultAssociation => "more than one default association",
         InvalidAssociation =>
-            "cannot have an association for a function or an incomplete type",
+            "cannot have an association for a function, or for a type which is \
+             incomplete or has a variable length",
         ExpectedMessage => "expected a message in quotes",
         MixedStringPrefixes =>
             "strings with different prefixes can't be joined together",
@@ -258,6 +261,16 @@ errors! {
         CannotReturnArray => "a function cannot return an array",
         SurplusVoidParam => "void must be the only parameter",
         MissingParameterTypes => "the parameters need types here",
+        VariableLengthReturned =>
+            "the type a function returns can't have a variable length in it",
+        VariableLengthLinkage =>
+            "something static or extern can't have a variable length",
+        VariableLengthMember =>
+            "a member of a struct or union can't have a variable length",
+        VariableLengthTypedef =>
+            "a type with a variable length can't be declared twice",
+        UnspecifiedLength =>
+            "the length can only be * where a function isn't being defined",
         CannotReturnFunction => "a function cannot return a function",
         ExpectedScalarType => "expected a scalar type",
         ExpectedArithmeticType => "expected an arithmetic type",
@@ -333,6 +346,9 @@ errors! {
         StaticUsedInInline(name: String) =>
             "'{name}' is static, so can't be used in an inline function which \
              isn't",
+        JumpPastVariableLength =>
+            "this jumps past the declaration of something with a variable \
+             length",
         StaticInInline(name: String) =>
             "'{name}' can't be static in an inline function which isn't, \
              unless it's const",

@@ -34,6 +34,7 @@ pub mod errors;
 mod expr;
 mod flow;
 mod identifiers;
+mod jumps;
 pub mod long_double;
 pub mod mir;
 pub mod parsing;

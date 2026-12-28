@@ -10,11 +10,11 @@ Breakpoint 1, leaf (n=7, text="first") at tests/debug/debug.c:33
 n = 7
 text = "first"
 #0  leaf (n=7, text="first") at tests/debug/debug.c:33
-#1  main () at tests/debug/debug.c:76
+#1  main () at tests/debug/debug.c:82
 34	    return doubled + text[0];
 doubled = 14
-#1  main () at tests/debug/debug.c:76
-76	    total += callback(total, node.name); // locals
+#1  main () at tests/debug/debug.c:82
+82	    total += callback(total, node.name); // locals
 colour = GREEN
 node = {next = , at = {x = 3, y = -4}, low = 5, high = -6, name = "first"}
 number = {whole = 4612811918334230528, real = 2.5}
@@ -49,8 +49,8 @@ calls = 3
 unused = 0
 result = 0
 $8 = 0
-main () at tests/debug/debug.c:77
-77	    total += sum(4);
+main () at tests/debug/debug.c:83
+83	    total += sum(4);
 Value returned is $9 = 14
 
 -- An aligned frame
@@ -59,7 +59,7 @@ Breakpoint 1, leaf (n=21, text="aligned") at tests/debug/debug.c:33
 33	    int doubled = n * 2; // leaf
 #0  leaf (n=21, text="aligned") at tests/debug/debug.c:33
 #1  aligned (n=20) at tests/debug/debug.c:59
-#2  main () at tests/debug/debug.c:78
+#2  main () at tests/debug/debug.c:84
 #1  aligned (n=20) at tests/debug/debug.c:59
 59	    return leaf(extra, buffer);
 buffer = "aligned", '\000' <repeats 56 times>
@@ -89,8 +89,17 @@ big = {next = , at = {x = 3, y = -4}, low = 5, high = -6, name = "first"}
 Breakpoint 3, loop (n=3) at tests/debug/debug.c:50
 50	    while (n > 0) {
 #0  loop (n=3) at tests/debug/debug.c:50
-#1  main () at tests/debug/debug.c:80
+#1  main () at tests/debug/debug.c:86
 51	        n--;
 50	    while (n > 0) {
 $12 = 2
-298 5 0.5 1.25 65
+
+-- Lengths which aren't constant
+Temporary breakpoint 5: file tests/debug/debug.c, line 69.
+
+Temporary breakpoint 5, varying (n=3) at tests/debug/debug.c:69
+69	    return grid[1][1] + list[n - 1]; // varying
+grid = {{0, 3, 6}, {0, 3, 6}}
+list = {0, 3, 6}
+$13 = 24
+307 5 0.5 1.25 65

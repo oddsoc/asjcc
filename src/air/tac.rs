@@ -23,7 +23,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::abi::abi;
+use crate::abi::{STACK_ALIGNMENT, abi};
 use crate::ast::*;
 use crate::debug::{self, DebugBuilder, DebugInfo, Line, Storage};
 use crate::expr::{
@@ -37,6 +37,10 @@ use crate::tokenising::{CapabilityFn, Encoding, Token};
 use crate::types::*;
 
 mod atomics;
+mod variable_arrays;
+
+use variable_arrays::is_type_spec;
+pub use variable_arrays::length_name;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TacId(pub usize);
@@ -58,6 +62,9 @@ pub enum CapabilityOp {
     // The result doesn't have a tag.
     SetMetadata,
     IsSame,
+    // This is for a length, and gives a mask for what an address has to be
+    // aligned to if the bounds are going to be exact.
+    AlignmentMask,
 }
 
 // These have the values of the __ATOMIC macros.
@@ -111,6 +118,13 @@ pub enum Op {
     },
     // Keeps what's before it and what's after it in order.
     Fence(MemoryOrder),
+    // Gets or sets where the part of the stack which this function is using ends.
+    GetStack {
+        dst: TacId,
+    },
+    SetStack {
+        src: TacId,
+    },
     Capability {
         op: CapabilityOp,
         src: TacId,
@@ -220,7 +234,8 @@ macro_rules! sources {
             | Self::Copy { src, .. }
             | Self::CopyToOffset { src, .. }
             | Self::CopyFromOffset { src, .. }
-            | Self::Load { src, .. } => vec![src],
+            | Self::Load { src, .. }
+            | Self::SetStack { src } => vec![src],
             Self::Store { src, dst, .. } => vec![src, dst],
             Self::VaStart { list } | Self::VaArg { list, .. } => vec![list],
             Self::Binary { lhs, rhs, .. } | Self::AddPtr { lhs, rhs, .. } => {
@@ -240,7 +255,10 @@ macro_rules! sources {
                 expected,
                 ..
             } => [ptr].into_iter().chain(value).chain(expected).collect(),
-            Self::Jump(_) | Self::GetAddr { .. } | Self::Fence(_) => Vec::new(),
+            Self::Jump(_)
+            | Self::GetAddr { .. }
+            | Self::GetStack { .. }
+            | Self::Fence(_) => Vec::new(),
         }
     };
 }
@@ -256,6 +274,7 @@ macro_rules! target {
             | Self::CopyToOffset { dst, .. }
             | Self::CopyFromOffset { dst, .. }
             | Self::GetAddr { dst, .. }
+            | Self::GetStack { dst }
             | Self::Capability { dst, .. }
             | Self::Load { dst, .. }
             | Self::VaArg { dst, .. }
@@ -263,6 +282,7 @@ macro_rules! target {
             | Self::AddPtr { dst, .. }
             | Self::Phi { dst, .. } => Some(dst),
             Self::Store { .. }
+            | Self::SetStack { .. }
             | Self::Fence(_)
             | Self::VaStart { .. }
             | Self::Jump(_)
@@ -563,6 +583,8 @@ struct TacGenerator<'a> {
     tac: TacArena,
     tmp_idx: usize,
     label_map: HashMap<String, usize>,
+    // The lengths which were worked out where a typedef was declared.
+    typedef_lengths: HashSet<AstId>,
     // The name of a function is separate from a string which is the same.
     str_consts: HashMap<(Encoding, Vec<u8>, bool), usize>,
     // The compound literals with static storage which have been used.
@@ -587,6 +609,7 @@ pub fn generate(
         },
         tmp_idx: 0,
         label_map: HashMap::new(),
+        typedef_lengths: HashSet::new(),
         str_consts: HashMap::new(),
         literals: Vec::new(),
         debug: preprocessor.map(DebugBuilder::new),
@@ -720,7 +743,17 @@ impl<'a> TacGenerator<'a> {
                 place,
                 is_global,
                 variables: Vec::new(),
+                lengths: Vec::new(),
             });
+        }
+    }
+
+    // Records where the length of an array is going to be.
+    fn debug_length(&mut self, dimension: AstId) {
+        if let Some(debug) = &mut self.debug
+            && let Some(function) = debug.info.functions.last_mut()
+        {
+            function.lengths.push((length_name(dimension), None));
         }
     }
 
@@ -775,7 +808,7 @@ impl<'a> TacGenerator<'a> {
 
         let dst = self.tmp_var(ty.clone());
         if is_pointer_type(ty) {
-            self.pointer_op(op, size_of(&as_base_type(ty)), lhs, rhs, dst);
+            self.pointer_op(op, ty, lhs, rhs, dst);
         } else if is_intcap_type(ty) {
             self.intcap_op(op, ty, lhs, rhs, dst);
         } else {
@@ -1160,10 +1193,10 @@ impl<'a> TacGenerator<'a> {
         if is_pointer_type(ty) || is_intcap_type(ty) {
             let step: i64 = if op == BinaryOp::Add { 1 } else { -1 };
             let rhs = self.integer(&long_type(true), step as u64);
-            let scale = if is_pointer_type(ty) {
-                size_of(&as_base_type(ty))
+            let (rhs, scale) = if is_pointer_type(ty) {
+                self.scaled(rhs, ty)
             } else {
-                1
+                (rhs, 1)
             };
             let dst = self.tmp_var(ty.clone());
             self.add_ptr(val, rhs, scale, dst);
@@ -1478,11 +1511,12 @@ impl<'a> TacGenerator<'a> {
     fn pointer_op(
         &mut self,
         op: BinaryOp,
-        scale: usize,
+        ty: &TypeRef,
         lhs: TacId,
-        mut rhs: TacId,
+        rhs: TacId,
         dst: TacId,
     ) {
+        let (mut rhs, scale) = self.scaled(rhs, ty);
         if op == BinaryOp::Add {
             return self.add_ptr(lhs, rhs, scale, dst);
         }
@@ -1525,8 +1559,7 @@ impl<'a> TacGenerator<'a> {
             self.binary(op, &lhs_ty, lhs_val, rhs_val)
         } else if is_pointer_type(&self.type_of(rhs)) {
             // How many elements apart two pointers are.
-            let size = size_of(&as_base_type(&lhs_ty));
-            let size = self.integer(ty, size as u64);
+            let size = self.size_value(ty, &as_base_type(&lhs_ty));
             let distance = self.binary(op, ty, lhs_val, rhs_val);
             self.binary(BinaryOp::Divide, ty, distance, size)
         } else {
@@ -1830,9 +1863,9 @@ impl<'a> TacGenerator<'a> {
 
     fn subscript(&mut self, lhs: AstId, rhs: AstId) -> TacId {
         let ptr_ty = self.type_of(lhs);
-        let size = size_of(&as_base_type(&ptr_ty));
         let ptr = self.expr_and_convert(lhs);
         let index = self.expr_and_convert(rhs);
+        let (index, size) = self.scaled(index, &ptr_ty);
 
         let addr = self.tmp_var(ptr_ty);
         self.add_ptr(ptr, index, size, addr);
@@ -1889,6 +1922,10 @@ impl<'a> TacGenerator<'a> {
                 middle,
                 right,
             } => self.ternary(&ty, *left, *middle, *right),
+            AstKind::Identifier { .. } if has_variable_size(&ty) => {
+                let sym = resolve(self.symtab, self.ast, &id).unwrap();
+                return Base::Pointer(self.array_pointer(sym, &ty)).into();
+            }
             AstKind::Identifier { .. } => self.identifier(id),
             AstKind::CompoundLiteral { .. } => self.compound_literal(id),
             AstKind::Comma { left, right } => {
@@ -1896,7 +1933,10 @@ impl<'a> TacGenerator<'a> {
                 self.expr_and_convert(*right)
             }
             AstKind::Call { expr, args } => self.call(ty, *expr, args),
-            AstKind::Cast { expr, .. } => {
+            AstKind::Cast { expr, type_spec } => {
+                if let Some(type_spec) = type_spec {
+                    self.lengths(*type_spec);
+                }
                 let val = self.expr_and_convert(*expr);
                 if is_void_type(&ty) {
                     self.tmp_var(ty)
@@ -1913,7 +1953,8 @@ impl<'a> TacGenerator<'a> {
                 }
                 self.tmp_var(ty)
             }
-            AstKind::VaArg { list, .. } => {
+            AstKind::VaArg { list, type_spec } => {
+                self.lengths(*type_spec);
                 let list = self.va_list(*list);
                 let dst = self.tmp_var(ty.clone());
                 self.emit_op(Op::VaArg { ty, list, dst });
@@ -1931,7 +1972,20 @@ impl<'a> TacGenerator<'a> {
                 let argument = argument.map(|arg| self.expr_and_convert(arg));
                 self.capability_fn(&ty, *function, value, argument)
             }
-            AstKind::SizeOf { size: value, .. }
+            AstKind::SizeOf {
+                operand,
+                size: None,
+            } => {
+                // Only an operand like this one is evaluated.
+                self.lengths(*operand);
+                if !is_type_spec(&self.ast[*operand].kind) {
+                    self.expr(*operand);
+                }
+                self.size_value(&ty, &self.type_of(*operand))
+            }
+            AstKind::SizeOf {
+                size: Some(value), ..
+            }
             | AstKind::AlignOf {
                 alignment: value, ..
             } => self.integer(&ty, *value as u64),
@@ -2026,6 +2080,12 @@ impl<'a> TacGenerator<'a> {
             tac_params.push(passed);
             let src = self.cast(&passed_ty, &ty, passed);
             self.emit_copy(src, param);
+        }
+
+        for &param in params {
+            if let AstKind::Parameter { type_spec, .. } = self.ast[param].kind {
+                self.lengths(type_spec);
+            }
         }
 
         self.emit_body_start(body, node.scope);
@@ -2152,6 +2212,7 @@ impl<'a> TacGenerator<'a> {
         }
         self.emit_op(Op::Jump(start_label));
         self.emit(break_label);
+        self.leave_arrays(stmt);
     }
 
     fn array_string_init(&self, init: AstId) -> Option<&'a [u8]> {
@@ -2275,10 +2336,18 @@ impl<'a> TacGenerator<'a> {
     fn variable(
         &mut self,
         node: &Ast,
+        id: AstId,
         name: &Token,
         sym: SymId,
         init: Option<AstId>,
     ) {
+        if let AstKind::Variable { type_spec, .. } = node.kind {
+            self.lengths(type_spec);
+        }
+        if has_variable_size(&node.ty) {
+            self.variable_array(id, sym, &node.ty);
+        }
+
         if !has_linkage(self.symtab, sym) {
             self.debug_variable(sym, name, &node.ty, false);
         }
@@ -2305,7 +2374,9 @@ impl<'a> TacGenerator<'a> {
 
     fn compound_literal(&mut self, id: AstId) -> TacId {
         let AstKind::CompoundLiteral {
-            init, alignment, ..
+            init,
+            alignment,
+            type_spec,
         } = self.ast[id].kind
         else {
             unreachable!()
@@ -2323,6 +2394,7 @@ impl<'a> TacGenerator<'a> {
             alignment: alignment_of(&ty).max(alignment),
             ty: ty.clone(),
         };
+        self.lengths(type_spec);
         let object = self.operand(object);
         self.initialise_object(init, object);
         object
@@ -2348,6 +2420,10 @@ impl<'a> TacGenerator<'a> {
                 init: Some(_),
                 ..
             } => !has_static_storage_duration(self.symtab, *sym),
+            AstKind::Variable { type_spec, .. }
+            | AstKind::Typedef { type_spec, .. } => {
+                self.ast.variable_type(*type_spec).is_some()
+            }
             _ => false,
         }
     }
@@ -2393,6 +2469,7 @@ impl<'a> TacGenerator<'a> {
                 for stmt in body {
                     self.stmt_or_decl(*stmt);
                 }
+                self.leave_arrays(ast);
             }
             AstKind::If {
                 cond,
@@ -2418,6 +2495,7 @@ impl<'a> TacGenerator<'a> {
             }
             AstKind::GoTo { label } => {
                 let label = self.named_label(self.ast.token_str(label));
+                self.leave_arrays(ast);
                 self.emit_op(Op::Jump(label));
             }
             AstKind::Label { name, stmt } => {
@@ -2432,10 +2510,12 @@ impl<'a> TacGenerator<'a> {
             }
             AstKind::Break => {
                 let label = self.break_label(node.scope);
+                self.leave_arrays(ast);
                 self.emit_op(Op::Jump(label));
             }
             AstKind::Continue => {
                 let label = self.continue_label(node.scope);
+                self.leave_arrays(ast);
                 self.emit_op(Op::Jump(label));
             }
             AstKind::ExprStmt { expr } => {
@@ -2446,7 +2526,7 @@ impl<'a> TacGenerator<'a> {
                 sym: Some(sym),
                 init,
                 ..
-            } => self.variable(node, name, *sym, *init),
+            } => self.variable(node, ast, name, *sym, *init),
             AstKind::Typedef {
                 name,
                 previous: None,
@@ -2454,6 +2534,7 @@ impl<'a> TacGenerator<'a> {
             } if !self.symtab.has_parent(node.scope) => {
                 self.debug_typedef(name, node);
             }
+            AstKind::Typedef { type_spec, .. } => self.typedef(*type_spec),
             _ => {}
         }
     }
