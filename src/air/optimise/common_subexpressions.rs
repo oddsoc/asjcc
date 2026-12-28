@@ -24,7 +24,7 @@
 use std::collections::HashMap;
 
 use super::copy_propagation::{Value, value_of};
-use super::{VarId, Vars, is_volatile_access};
+use super::{VarId, Vars, is_interchangeable, is_volatile_access};
 use crate::air::cfg;
 use crate::air::tac::*;
 use crate::ast::BinaryOp;
@@ -37,6 +37,9 @@ enum Kind {
     // Adds a multiple of this.
     AddPtr(usize),
     AddressOf(VarId),
+    // These read memory, which has been changed this many times.
+    Load(usize),
+    Member(VarId, usize, usize),
 }
 
 // The size of a type, whether it's signed, and whether it's floating point.
@@ -56,7 +59,12 @@ struct Expression {
 }
 
 impl Expression {
-    fn new(tac: &TacArena, vars: &Vars, op: &Op) -> Option<Self> {
+    fn new(
+        tac: &TacArena,
+        vars: &Vars,
+        op: &Op,
+        nr_changes: usize,
+    ) -> Option<Self> {
         if is_volatile_access(tac, op) {
             return None;
         }
@@ -71,28 +79,87 @@ impl Expression {
             Op::Binary { op, ty, .. } => (Kind::Binary(*op), Some(ty.clone())),
             Op::AddPtr { scale, .. } => (Kind::AddPtr(*scale), None),
             Op::GetAddr { src, .. } => (Kind::AddressOf(vars.get(*src)?), None),
+            Op::Load { ty, .. } => (Kind::Load(nr_changes), Some(ty.clone())),
+            Op::CopyFromOffset { ty, src, off, .. } => (
+                Kind::Member(vars.get(*src)?, *off, nr_changes),
+                Some(ty.clone()),
+            ),
             _ => return None,
         };
 
-        // What's in memory could be different the next time.
-        let operands: Option<Vec<Value>> = op
-            .sources()
-            .into_iter()
-            .map(|src| {
-                value_of(tac, vars, src).filter(|value| match value {
-                    Value::Var(var) => vars.values.contains(*var),
-                    Value::Const(_) => true,
-                })
-            })
-            .collect();
+        let operands = match op {
+            Op::CopyFromOffset { .. } => Vec::new(),
+            _ => op
+                .sources()
+                .into_iter()
+                .map(|src| fixed_value(tac, vars, src))
+                .collect::<Option<_>>()?,
+        };
 
         Some(Self {
             kind,
-            operands: operands?,
+            operands,
             from: from.as_ref().map(shape_of),
             to: shape_of(&tac.operand_type(op.target()?)),
         })
     }
+
+    // What would read back something which was just stored, and what it would get.
+    fn stored(
+        tac: &TacArena,
+        vars: &Vars,
+        op: &Op,
+        nr_changes: usize,
+    ) -> Option<(Self, TacId)> {
+        let (kind, operands, ty, src) = match op {
+            Op::Store { ty, src, dst } => {
+                let ptr = fixed_value(tac, vars, *dst)?;
+                (Kind::Load(nr_changes), vec![ptr], ty, *src)
+            }
+            Op::CopyToOffset { ty, src, dst, off } => {
+                let var = vars.get(*dst)?;
+                (Kind::Member(var, *off, nr_changes), Vec::new(), ty, *src)
+            }
+            _ => return None,
+        };
+        fixed_value(tac, vars, src)?;
+
+        if is_volatile_access(tac, op)
+            || !is_interchangeable(&tac.operand_type(src), ty)
+        {
+            return None;
+        }
+
+        let shape = shape_of(ty);
+        let expression = Self {
+            kind,
+            operands,
+            from: Some(shape),
+            to: shape,
+        };
+        Some((expression, src))
+    }
+}
+
+// The value of an operand, unless it's in memory, which could be different the
+// next time.
+fn fixed_value(tac: &TacArena, vars: &Vars, id: TacId) -> Option<Value> {
+    value_of(tac, vars, id).filter(|value| match value {
+        Value::Var(var) => vars.values.contains(*var),
+        Value::Const(_) => true,
+    })
+}
+
+fn changes_memory(vars: &Vars, op: &Op) -> bool {
+    matches!(
+        op,
+        Op::Call { .. }
+            | Op::Store { .. }
+            | Op::SetStack { .. }
+            | Op::VaStart { .. }
+            | Op::VaArg { .. }
+    ) || op.synchronises()
+        || op.target().is_some_and(|dst| vars.value(dst).is_none())
 }
 
 // Uses the result of an instruction again if a later one in the same block does the
@@ -100,6 +167,7 @@ impl Expression {
 // things.
 pub fn run(tac: &mut TacArena, body: &[TacId], vars: &Vars) -> bool {
     let mut changed = false;
+    let mut nr_changes = 0;
 
     for block in cfg::build(tac, body) {
         let mut results: HashMap<Expression, TacId> = HashMap::new();
@@ -108,11 +176,21 @@ pub fn run(tac: &mut TacArena, body: &[TacId], vars: &Vars) -> bool {
             let Some(op) = tac.op(*id) else {
                 continue;
             };
+            if changes_memory(vars, op) {
+                nr_changes += 1;
+            }
+            if let Some((expression, src)) =
+                Expression::stored(tac, vars, op, nr_changes)
+            {
+                results.insert(expression, src);
+            }
+
             let Some(dst) = op.target().filter(|id| vars.value(*id).is_some())
             else {
                 continue;
             };
-            let Some(expression) = Expression::new(tac, vars, op) else {
+            let Some(expression) = Expression::new(tac, vars, op, nr_changes)
+            else {
                 continue;
             };
 

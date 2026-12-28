@@ -69,6 +69,8 @@ If an instruction does the same thing to the same values as an earlier one in it
 
 Values never change once they're set, so there's no need to check whether anything in between did. Variables in memory do change, so expressions which use them are left alone.
 
+Loads are different: a load through the same pointer, or of the same member of a struct, gives the same result until something changes memory. Any store or call counts as changing all of it, since nothing here knows which pointers could be equal. What was just stored is known too, so loading it straight back uses the value which was stored. Volatile objects are always read again, and so is everything after an atomic operation or a fence.
+
 It doesn't look beyond one block. Doing that finds slightly more, but the results have to be kept in registers for longer, and code came out slower. Comparisons are left alone too, because they're usually part of a jump, which is quicker than keeping the answer.
 
 ## Copy propagation
