@@ -21,9 +21,8 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
-use super::abi::SysvAbi;
 use super::mir::*;
-use crate::mir::abi::Abi;
+use crate::abi::STACK_ALIGNMENT;
 
 // Rewrites instructions which can't be encoded, once it's known which operands
 // are in memory. The registers used to do so are never allocated.
@@ -545,8 +544,8 @@ impl Fixup {
         let body = std::mem::take(mir);
         self.saved = saved.clone();
         self.stack = *stack;
-        self.alignment = Some(*alignment)
-            .filter(|alignment| *alignment > SysvAbi.stack_alignment());
+        self.alignment =
+            Some(*alignment).filter(|alignment| *alignment > STACK_ALIGNMENT);
 
         self.prologue(stage);
         for id in body {

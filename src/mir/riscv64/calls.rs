@@ -25,8 +25,8 @@
 
 use super::lower::{MirGenerator, Place, is_in_memory};
 use super::mir::*;
+use crate::abi::abi;
 use crate::air::tac::{self, Tac, TacId};
-use crate::mir::abi::abi;
 use crate::types::{
     BitField, TypeKind, TypeRef, alignment_of, as_base_type, is_fp_type,
     is_function_type, is_scalar_type, is_signed, is_struct_type, size_of,
@@ -254,7 +254,7 @@ impl MirGenerator {
     fn assigner(&self) -> Assigner {
         Assigner {
             is_purecap: self.is_purecap,
-            has_bounded_args: abi().has_bounded_args(),
+            has_bounded_args: abi().has_bounded_args,
             ..Assigner::default()
         }
     }
@@ -646,7 +646,7 @@ impl MirGenerator {
 
         let size = size_of(ty);
         let is_reference = size > 16;
-        let slot = if abi().has_bounded_args() { 16 } else { 8 };
+        let slot = if abi().has_bounded_args { 16 } else { 8 };
         let taken = if is_reference {
             self.word
         } else {

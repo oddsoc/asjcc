@@ -349,28 +349,40 @@ fn fold_tree(arena: &mut AstArena, symtab: &SymTab, id: AstId) {
     fold_node(arena, symtab, id);
 }
 
-// Finds the type of an expression's value while its file is still being parsed.
+// Uses the type annotator while the file is still being parsed.
+fn annotate_while_parsing(
+    arena: &mut AstArena,
+    annotate: impl FnOnce(
+        &mut TypeAnnotator,
+        &mut AstArena,
+    ) -> Result<TypeRef, Error>,
+) -> Result<TypeRef, Error> {
+    let mut annotator = TypeAnnotator::while_parsing();
+    let ty = annotate(&mut annotator, arena);
+    annotator.undo(arena);
+    ty
+}
+
+// Finds the type of an expression's value.
 pub fn value_type_while_parsing(
     arena: &mut AstArena,
     symtab: &SymTab,
     id: AstId,
 ) -> Result<TypeRef, Error> {
-    let mut annotator = TypeAnnotator::while_parsing();
-    let ty = annotator.value_type(arena, symtab, id);
-    annotator.undo(arena);
-    ty
+    annotate_while_parsing(arena, |annotator, arena| {
+        annotator.value(arena, symtab, id)
+    })
 }
 
-// Finds the type which a type name stands for in the same way.
+// Finds the type which a type name stands for.
 pub fn type_while_parsing(
     arena: &mut AstArena,
     symtab: &SymTab,
     type_spec: AstId,
 ) -> Result<TypeRef, Error> {
-    let mut annotator = TypeAnnotator::while_parsing();
-    let result = annotator.annotate(arena, symtab, type_spec);
-    annotator.undo(arena);
-    result.map(|(_, ty)| ty)
+    annotate_while_parsing(arena, |annotator, arena| {
+        annotator.annotate(arena, symtab, type_spec)
+    })
 }
 
 // Replaces an expression with its value while its file is still being parsed.

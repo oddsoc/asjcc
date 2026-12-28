@@ -21,8 +21,8 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
+use crate::abi::Abi;
 use crate::long_double::Format;
-use crate::mir::abi::Abi;
 use crate::types::{
     TypeRef, array_type, int_type, pointer_type, struct_type_with, void_type,
 };
@@ -46,86 +46,11 @@ thread_local! {
     static VA_LIST: TypeRef = new_va_list_type();
 }
 
-pub struct SysvAbi;
-
-impl Abi for SysvAbi {
-    fn pointer_size(&self) -> usize {
-        8
-    }
-    fn pointer_alignment(&self) -> usize {
-        8
-    }
-    fn char_size(&self) -> usize {
-        1
-    }
-    fn char_alignment(&self) -> usize {
-        1
-    }
-    fn is_char_signed(&self) -> bool {
-        true
-    }
-    fn short_size(&self) -> usize {
-        2
-    }
-    fn short_alignment(&self) -> usize {
-        2
-    }
-    fn int_size(&self) -> usize {
-        4
-    }
-    fn int_alignment(&self) -> usize {
-        4
-    }
-    fn long_size(&self) -> usize {
-        8
-    }
-    fn long_alignment(&self) -> usize {
-        8
-    }
-    fn long_long_size(&self) -> usize {
-        8
-    }
-    fn long_long_alignment(&self) -> usize {
-        8
-    }
-    fn float_size(&self) -> usize {
-        4
-    }
-    fn float_alignment(&self) -> usize {
-        4
-    }
-    fn double_size(&self) -> usize {
-        8
-    }
-    fn double_alignment(&self) -> usize {
-        8
-    }
-    fn long_double_size(&self) -> usize {
-        16
-    }
-    fn long_double_alignment(&self) -> usize {
-        16
-    }
-    fn long_double_format(&self) -> Format {
-        Format::Extended
-    }
-    fn void_size(&self) -> usize {
-        1
-    }
-    fn void_alignment(&self) -> usize {
-        1
-    }
-    fn function_size(&self) -> usize {
-        1
-    }
-    fn function_alignment(&self) -> usize {
-        8
-    }
-    fn stack_alignment(&self) -> usize {
-        16
-    }
-
-    fn va_list_type(&self) -> TypeRef {
-        VA_LIST.with(|ty| ty.clone())
-    }
-}
+pub static SYSV: Abi = Abi {
+    pointer_size: 8,
+    is_char_signed: true,
+    long_double_format: Format::Extended,
+    va_list_type: || VA_LIST.with(|ty| ty.clone()),
+    has_bounded_args: false,
+    has_thread_table: false,
+};

@@ -214,7 +214,7 @@ impl LongDouble {
         exponent: i32,
         is_inexact: bool,
     ) -> Self {
-        let format = abi().long_double_format();
+        let format = abi().long_double_format;
         let (mantissa, exponent) = round(
             mantissa,
             exponent,

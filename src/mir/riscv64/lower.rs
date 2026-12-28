@@ -24,13 +24,13 @@
 use std::collections::{HashMap, HashSet};
 
 use super::calls::has_pointer;
+use super::frame;
 use super::mir::*;
-use super::{STACK_ALIGNMENT, frame};
+use crate::abi::{STACK_ALIGNMENT, abi};
 use crate::air::ssa;
 use crate::air::tac::{self, AirStage, Section, Tac, TacArena, TacId, UnaryOp};
 use crate::ast::BinaryOp;
 use crate::mir::MirGenerator as AbstractMirGenerator;
-use crate::mir::abi::abi;
 use crate::mir::addressing::{
     aliased_variables, as_compare_and_jump, count_uses, find_foldable,
     pseudo_name,
@@ -317,7 +317,7 @@ impl MirGenerator {
                 place
             }
             Tac::Operand(tac::Operand::ThreadLocal(_, name))
-                if abi().has_thread_table() =>
+                if abi().has_thread_table =>
             {
                 // This can already only be used for the variable.
                 let ptr = self.int_pseudo();
@@ -1730,7 +1730,7 @@ impl AbstractMirGenerator for MirGenerator {
     type Mir = Program;
 
     fn new() -> Self {
-        let word = abi().pointer_size();
+        let word = abi().pointer_size;
         Self {
             is_purecap: word == 16,
             word,

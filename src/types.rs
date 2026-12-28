@@ -26,8 +26,9 @@ use std::collections::HashSet;
 use std::fmt;
 use std::rc::Rc;
 
-use crate::abi::abi;
+use crate::abi::{INT_SIZE, LONG_SIZE, abi};
 use crate::ast::*;
+use crate::errors::TypeCheckingError::*;
 use crate::errors::{Error, ErrorClass::TypeChecking, TypeCheckingError};
 use crate::expr::{is_lvalue, is_null_pointer_const_expr};
 use crate::symtab::*;
@@ -344,41 +345,34 @@ impl fmt::Debug for StructType {
     }
 }
 
-pub fn undefined_type() -> TypeRef {
-    Rc::new(Type {
-        kind: TypeKind::Undefined,
-        basetype: None,
-        alignment: 0,
-        size: 0,
-        flags: 0,
-        enum_def: None,
-    })
-}
-
-fn arithmetic_type(
+fn new_type(
     kind: TypeKind,
-    is_signed: bool,
-    alignment: usize,
+    basetype: Option<TypeRef>,
     size: usize,
+    alignment: usize,
+    flags: u8,
 ) -> TypeRef {
-    let sign = if is_signed { IS_SIGNED } else { 0 };
-
     Rc::new(Type {
         kind,
-        basetype: None,
+        basetype,
         alignment,
         size,
-        flags: sign | IS_SCALAR | IS_ARITHMETIC,
+        flags,
         enum_def: None,
     })
 }
 
-fn base_char_type(kind: TypeKind, is_signed: bool) -> TypeRef {
-    arithmetic_type(kind, is_signed, abi().char_alignment(), abi().char_size())
+pub fn undefined_type() -> TypeRef {
+    new_type(TypeKind::Undefined, None, 0, 0, 0)
+}
+
+fn arithmetic_type(kind: TypeKind, is_signed: bool, size: usize) -> TypeRef {
+    let sign = if is_signed { IS_SIGNED } else { 0 };
+    new_type(kind, None, size, size, sign | IS_SCALAR | IS_ARITHMETIC)
 }
 
 pub fn char_type() -> TypeRef {
-    base_char_type(TypeKind::Char, abi().is_char_signed())
+    arithmetic_type(TypeKind::Char, abi().is_char_signed, 1)
 }
 
 // The type of a string's elements.
@@ -406,33 +400,23 @@ pub fn is_string_element(encoding: Encoding, ty: &TypeRef) -> bool {
 }
 
 pub fn signed_char_type() -> TypeRef {
-    base_char_type(TypeKind::SignedChar, true)
+    arithmetic_type(TypeKind::SignedChar, true, 1)
 }
 
 pub fn unsigned_char_type() -> TypeRef {
-    base_char_type(TypeKind::UnsignedChar, false)
+    arithmetic_type(TypeKind::UnsignedChar, false, 1)
 }
 
 pub fn bool_type() -> TypeRef {
-    base_char_type(TypeKind::Bool, false)
+    arithmetic_type(TypeKind::Bool, false, 1)
 }
 
 pub fn short_type(is_signed: bool) -> TypeRef {
-    arithmetic_type(
-        TypeKind::Short,
-        is_signed,
-        abi().short_alignment(),
-        abi().short_size(),
-    )
+    arithmetic_type(TypeKind::Short, is_signed, 2)
 }
 
 pub fn int_type(is_signed: bool) -> TypeRef {
-    arithmetic_type(
-        TypeKind::Int,
-        is_signed,
-        abi().int_alignment(),
-        abi().int_size(),
-    )
+    arithmetic_type(TypeKind::Int, is_signed, INT_SIZE)
 }
 
 // An enum is unsigned unless any of its values are negative.
@@ -446,57 +430,27 @@ pub fn enum_type(def: EnumType) -> TypeRef {
 }
 
 pub fn long_type(is_signed: bool) -> TypeRef {
-    arithmetic_type(
-        TypeKind::Long,
-        is_signed,
-        abi().long_alignment(),
-        abi().long_size(),
-    )
+    arithmetic_type(TypeKind::Long, is_signed, LONG_SIZE)
 }
 
 pub fn long_long_type(is_signed: bool) -> TypeRef {
-    arithmetic_type(
-        TypeKind::LongLong,
-        is_signed,
-        abi().long_long_alignment(),
-        abi().long_long_size(),
-    )
+    arithmetic_type(TypeKind::LongLong, is_signed, LONG_SIZE)
 }
 
 pub fn intcap_type(is_signed: bool) -> TypeRef {
-    arithmetic_type(
-        TypeKind::IntCap,
-        is_signed,
-        abi().pointer_alignment(),
-        abi().pointer_size(),
-    )
+    arithmetic_type(TypeKind::IntCap, is_signed, abi().pointer_size)
 }
 
 pub fn float_type() -> TypeRef {
-    arithmetic_type(
-        TypeKind::Float,
-        false,
-        abi().float_alignment(),
-        abi().float_size(),
-    )
+    arithmetic_type(TypeKind::Float, false, 4)
 }
 
 pub fn double_type() -> TypeRef {
-    arithmetic_type(
-        TypeKind::Double,
-        false,
-        abi().double_alignment(),
-        abi().double_size(),
-    )
+    arithmetic_type(TypeKind::Double, false, 8)
 }
 
 pub fn long_double_type() -> TypeRef {
-    arithmetic_type(
-        TypeKind::LongDouble,
-        false,
-        abi().long_double_alignment(),
-        abi().long_double_size(),
-    )
+    arithmetic_type(TypeKind::LongDouble, false, 16)
 }
 
 // The unsigned integer type which has a size.
@@ -536,36 +490,17 @@ pub fn alignment_of(ty: &TypeRef) -> usize {
 }
 
 pub fn void_type() -> TypeRef {
-    Rc::new(Type {
-        kind: TypeKind::Void,
-        basetype: None,
-        alignment: abi().void_alignment(),
-        size: abi().void_size(),
-        flags: 0,
-        enum_def: None,
-    })
+    new_type(TypeKind::Void, None, 1, 1, 0)
 }
 
 pub fn pointer_type(basetype: &TypeRef) -> TypeRef {
-    Rc::new(Type {
-        kind: TypeKind::Pointer,
-        basetype: Some(basetype.clone()),
-        alignment: abi().pointer_alignment(),
-        size: abi().pointer_size(),
-        flags: IS_SCALAR,
-        enum_def: None,
-    })
+    let size = abi().pointer_size;
+    let basetype = Some(basetype.clone());
+    new_type(TypeKind::Pointer, basetype, size, size, IS_SCALAR)
 }
 
 pub fn struct_type(def: &StructRef) -> TypeRef {
-    Rc::new(Type {
-        kind: TypeKind::Struct(def.clone()),
-        basetype: None,
-        alignment: 0,
-        size: 0,
-        flags: 0,
-        enum_def: None,
-    })
+    new_type(TypeKind::Struct(def.clone()), None, 0, 0, 0)
 }
 
 // A complete struct type, which wasn't declared by the program.
@@ -588,26 +523,18 @@ pub fn struct_type_with(tag: &str, members: Vec<(String, TypeRef)>) -> TypeRef {
 }
 
 pub fn array_type(basetype: &TypeRef, len: usize) -> TypeRef {
-    Rc::new(Type {
-        kind: TypeKind::Array(len),
-        basetype: Some(basetype.clone()),
-        alignment: alignment_of(basetype),
-        size: size_of(basetype) * len,
-        flags: 0,
-        enum_def: None,
-    })
+    new_type(
+        TypeKind::Array(len),
+        Some(basetype.clone()),
+        size_of(basetype) * len,
+        alignment_of(basetype),
+        0,
+    )
 }
 
-pub fn base_type(ty: &TypeRef) -> Option<TypeRef> {
-    ty.basetype.clone()
-}
-
+// What a pointer points to, or the type of an array's elements.
 pub fn as_base_type(ty: &TypeRef) -> TypeRef {
-    if let Some(base_ty) = ty.basetype.clone() {
-        base_ty
-    } else {
-        ty.clone()
-    }
+    ty.basetype.as_ref().unwrap_or(ty).clone()
 }
 
 pub fn qualifiers_of(ty: &TypeRef) -> u8 {
@@ -835,7 +762,7 @@ pub fn is_intcap_type(ty: &TypeRef) -> bool {
 
 // Whether this is converted to int before being used in an expression.
 pub fn is_smaller_than_int(ty: &TypeRef) -> bool {
-    is_int_type(ty) && size_of(ty) < abi().int_size()
+    is_int_type(ty) && size_of(ty) < INT_SIZE
 }
 
 pub fn is_fp_type(ty: &TypeRef) -> bool {
@@ -854,7 +781,6 @@ pub fn is_long_double_type(ty: &TypeRef) -> bool {
     matches!(ty.kind, TypeKind::LongDouble)
 }
 
-#[allow(unused)]
 pub fn is_pointer_type(ty: &TypeRef) -> bool {
     matches!(ty.kind, TypeKind::Pointer)
 }
@@ -964,22 +890,18 @@ pub fn promoted_param_type(ty: &TypeRef) -> TypeRef {
 }
 
 // Converts an argument which has no parameter to give it a type.
-fn promote_argument(arena: &mut AstArena, id: AstId) -> Result<AstId, Error> {
+fn promote_argument(arena: &mut AstArena, id: AstId) -> Result<(), Error> {
     let ty = type_of(arena, id);
     expect_complete_struct(arena, id, &ty)?;
+    check(arena, id, !is_void_type(&ty), CannotConvertTypeForAssign)?;
 
-    if is_void_type(&ty) {
-        Err(type_error(
-            arena,
-            id,
-            TypeCheckingError::CannotConvertTypeForAssign,
-        ))
-    } else if is_float_type(&ty) {
-        Ok(cast_to(arena, id, &double_type()))
+    let ty = if is_float_type(&ty) {
+        double_type()
     } else {
-        let ty = promoted_type(arena, id);
-        Ok(cast_to(arena, id, &ty))
-    }
+        promoted_type(arena, id)
+    };
+    cast_to(arena, id, &ty);
+    Ok(())
 }
 
 // Gives a string the type of the array which it initialises.
@@ -996,9 +918,9 @@ fn set_string_type(
                 arena[expr].ty = ty.clone();
                 return Ok(());
             }
-            TypeCheckingError::StringInitialiserTooLong
+            StringInitialiserTooLong
         }
-        _ => TypeCheckingError::InvalidArrayInitialiser,
+        _ => InvalidArrayInitialiser,
     };
 
     Err(type_error(arena, expr, error))
@@ -1014,43 +936,37 @@ fn is_convertible_pointer(ty0: &TypeRef, ty1: &TypeRef) -> bool {
             || is_void_pointer_type(ty1))
 }
 
-fn convert_by_assignment(
+// Converts an expression to the type of what it's assigned to.
+fn assign_to(
     arena: &mut AstArena,
     symtab: &SymTab,
     id: AstId,
     ty: &TypeRef,
-) -> Result<AstId, Error> {
+) -> Result<(), Error> {
     let ty = &unqualified_type(ty);
     let from_ty = &unqualified_type(&type_of(arena, id));
 
     if from_ty == ty {
-        Ok(id)
-    } else if (is_arithmetic_type(from_ty) && is_arithmetic_type(ty))
+        return Ok(());
+    }
+
+    let is_convertible = (is_arithmetic_type(from_ty)
+        && is_arithmetic_type(ty))
         || (is_pointer_type(ty)
             && is_null_pointer_const_expr(arena, symtab, id))
-        || (is_pointer_type(from_ty) && is_bool_type(ty))
-    {
-        Ok(cast_to(arena, id, ty))
-    } else if is_convertible_pointer(from_ty, ty) {
-        let from_qualifiers = qualifiers_of(&as_base_type(from_ty));
-        let qualifiers = qualifiers_of(&as_base_type(ty));
+        || (is_pointer_type(from_ty) && is_bool_type(ty));
 
-        if from_qualifiers & !qualifiers != 0 {
-            return Err(type_error(
-                arena,
-                id,
-                TypeCheckingError::DiscardedQualifier,
-            ));
-        }
+    if !is_convertible {
+        let is_pointer = is_convertible_pointer(from_ty, ty);
+        check(arena, id, is_pointer, CannotConvertTypeForAssign)?;
 
-        Ok(cast_to(arena, id, ty))
-    } else {
-        Err(type_error(
-            arena,
-            id,
-            TypeCheckingError::CannotConvertTypeForAssign,
-        ))
+        let discarded = qualifiers_of(&as_base_type(from_ty))
+            & !qualifiers_of(&as_base_type(ty));
+        check(arena, id, discarded == 0, DiscardedQualifier)?;
     }
+
+    cast_to(arena, id, ty);
+    Ok(())
 }
 
 fn get_common_pointer_type(
@@ -1085,11 +1001,7 @@ fn get_common_pointer_type(
 
         Ok(pointer_type(&qualified_type(&base_ty, qualifiers)))
     } else {
-        Err(type_error(
-            arena,
-            e0,
-            TypeCheckingError::IncompatibleExprTypes,
-        ))
+        Err(type_error(arena, e0, IncompatibleExprTypes))
     }
 }
 
@@ -1097,16 +1009,25 @@ fn type_error(arena: &AstArena, id: AstId, error: TypeCheckingError) -> Error {
     arena.node_error(id, TypeChecking(error))
 }
 
+fn check(
+    arena: &AstArena,
+    id: AstId,
+    is_valid: bool,
+    error: TypeCheckingError,
+) -> Result<(), Error> {
+    if is_valid {
+        Ok(())
+    } else {
+        Err(type_error(arena, id, error))
+    }
+}
+
 fn expect_scalar(
     arena: &AstArena,
     id: AstId,
     ty: &TypeRef,
 ) -> Result<(), Error> {
-    if is_scalar_type(ty) {
-        Ok(())
-    } else {
-        Err(type_error(arena, id, TypeCheckingError::ExpectedScalarType))
-    }
+    check(arena, id, is_scalar_type(ty), ExpectedScalarType)
 }
 
 fn expect_integer(
@@ -1114,15 +1035,7 @@ fn expect_integer(
     id: AstId,
     ty: &TypeRef,
 ) -> Result<(), Error> {
-    if is_int_type(ty) {
-        Ok(())
-    } else {
-        Err(type_error(
-            arena,
-            id,
-            TypeCheckingError::ExpectedIntegerType,
-        ))
-    }
+    check(arena, id, is_int_type(ty), ExpectedIntegerType)
 }
 
 fn expect_arithmetic(
@@ -1130,36 +1043,17 @@ fn expect_arithmetic(
     id: AstId,
     ty: &TypeRef,
 ) -> Result<(), Error> {
-    if is_arithmetic_type(ty) {
-        Ok(())
-    } else {
-        Err(type_error(
-            arena,
-            id,
-            TypeCheckingError::ExpectedArithmeticType,
-        ))
-    }
+    check(arena, id, is_arithmetic_type(ty), ExpectedArithmeticType)
 }
 
+// Only a pointer to something with a size can be added to.
 fn expect_arithmetic_pointer(
     arena: &AstArena,
     id: AstId,
     ty: &TypeRef,
 ) -> Result<(), Error> {
-    if is_pointer_type(ty) && !is_complete_type(&as_base_type(ty)) {
-        Err(type_error(
-            arena,
-            id,
-            TypeCheckingError::PointerToIncompleteType,
-        ))
-    } else {
-        Ok(())
-    }
-}
-
-fn is_tentative(symtab: &SymTab, sym: SymId) -> bool {
-    symtab[sym].linkage == Some(Linkage::External)
-        && symtab[sym].definition == Some(Definition::Tentative)
+    let is_valid = !is_pointer_type(ty) || is_complete_type(&as_base_type(ty));
+    check(arena, id, is_valid, PointerToIncompleteType)
 }
 
 fn expect_complete_struct(
@@ -1167,11 +1061,7 @@ fn expect_complete_struct(
     id: AstId,
     ty: &TypeRef,
 ) -> Result<(), Error> {
-    if is_incomplete_struct_type(ty) {
-        Err(type_error(arena, id, TypeCheckingError::IncompleteStruct))
-    } else {
-        Ok(())
-    }
+    check(arena, id, !is_incomplete_struct_type(ty), IncompleteStruct)
 }
 
 fn expect_modifiable(
@@ -1179,11 +1069,12 @@ fn expect_modifiable(
     id: AstId,
     ty: &TypeRef,
 ) -> Result<(), Error> {
-    if has_qualifier(ty, CONST) {
-        Err(type_error(arena, id, TypeCheckingError::CannotModifyConst))
-    } else {
-        Ok(())
-    }
+    check(arena, id, !has_qualifier(ty, CONST), CannotModifyConst)
+}
+
+fn is_tentative(symtab: &SymTab, sym: SymId) -> bool {
+    symtab[sym].linkage == Some(Linkage::External)
+        && symtab[sym].definition == Some(Definition::Tentative)
 }
 
 // The width of an expression which has the value of a bit-field.
@@ -1213,7 +1104,7 @@ fn is_bit_field(arena: &AstArena, id: AstId) -> bool {
 // The type an expression is converted to before being used in arithmetic.
 fn promoted_type(arena: &AstArena, id: AstId) -> TypeRef {
     let ty = unqualified_type(&type_of(arena, id));
-    let int_bits = abi().int_size() * 8;
+    let int_bits = INT_SIZE * 8;
 
     match bit_field_width(arena, id) {
         Some(width) if width < int_bits => int_type(true),
@@ -1255,7 +1146,7 @@ fn get_common_type(arena: &AstArena, id0: AstId, id1: AstId) -> TypeRef {
         high.clone()
     } else if rank0 == rank1 {
         low.clone()
-    } else if is_intcap_type(high) && size_of(low) == abi().long_size() {
+    } else if is_intcap_type(high) && size_of(low) == LONG_SIZE {
         intcap_type(false)
     } else if size_of(high) > size_of(low) {
         high.clone()
@@ -1273,62 +1164,29 @@ pub fn has_type(arena: &AstArena, id: AstId) -> bool {
     !is_undefined_type(&arena[id].ty)
 }
 
-fn cast_to(arena: &mut AstArena, expr: AstId, ty: &TypeRef) -> AstId {
+// Converts an expression to a type.
+fn cast_to(arena: &mut AstArena, id: AstId, ty: &TypeRef) {
     // The value is the same whatever its qualifiers.
-    if is_unqualified_match(&type_of(arena, expr), ty) {
-        return expr;
+    if is_unqualified_match(&type_of(arena, id), ty) {
+        return;
     }
 
-    let ty = unqualified_type(ty);
-
-    let scope = scope_of(arena, expr);
-
-    let subexpr_id = arena.alloc_clone(expr);
-    arena.alloc(
-        AstKind::Cast {
-            type_spec: None,
-            expr: subexpr_id,
-        },
-        Some(ty),
-        scope,
-    )
-}
-
-// Replaces a node with an expression which is converted to a type.
-fn replace_with_cast(
-    arena: &mut AstArena,
-    id: AstId,
-    expr: AstId,
-    ty: &TypeRef,
-) {
-    let cast = cast_to(arena, expr, ty);
+    let expr = arena.alloc_clone(id);
+    let cast = AstKind::Cast {
+        type_spec: None,
+        expr,
+    };
+    let scope = arena[id].scope;
+    let cast = arena.alloc(cast, Some(unqualified_type(ty)), scope);
     arena.replace(id, cast);
 }
 
-// Swaps an integer with the pointer which it's being added to. Each operand is
-// given with what it's been converted to.
-fn put_pointer_first(
-    arena: &mut AstArena,
-    (left, integer): (AstId, AstId),
-    (right, pointer): (AstId, AstId),
-) {
-    // This could be the left operand itself, which is about to be replaced.
-    let integer = arena.alloc_clone(integer);
-    arena.replace(left, pointer);
-    replace_with_cast(arena, right, integer, &long_type(true));
-}
-
-// The same, for when it's assigned to something of that type.
-fn assign_to(
-    arena: &mut AstArena,
-    symtab: &SymTab,
-    id: AstId,
-    expr: AstId,
-    ty: &TypeRef,
-) -> Result<(), Error> {
-    let converted = convert_by_assignment(arena, symtab, expr, ty)?;
-    arena.replace(id, converted);
-    Ok(())
+// Swaps an integer with the pointer which it's being added to.
+fn put_pointer_first(arena: &mut AstArena, integer: AstId, pointer: AstId) {
+    let index = arena.alloc_clone(integer);
+    arena.replace(integer, pointer);
+    arena.replace(pointer, index);
+    cast_to(arena, pointer, &long_type(true));
 }
 
 // The type which an expression has once its value is used.
@@ -1342,6 +1200,7 @@ fn converted_type(ty: &TypeRef) -> TypeRef {
     }
 }
 
+#[derive(Default)]
 pub struct TypeAnnotator {
     decls: HashSet<String>,
     current_fn: Option<SymId>,
@@ -1352,31 +1211,11 @@ pub struct TypeAnnotator {
 }
 
 impl TypeAnnotator {
-    pub fn new() -> TypeAnnotator {
-        TypeAnnotator {
-            decls: HashSet::new(),
-            current_fn: None,
-            is_parsing: false,
-            annotated: Vec::new(),
-        }
-    }
-
     pub fn while_parsing() -> TypeAnnotator {
         TypeAnnotator {
             is_parsing: true,
-            ..Self::new()
+            ..Self::default()
         }
-    }
-
-    // The type which an expression has once its value is used.
-    pub fn value_type(
-        &mut self,
-        arena: &mut AstArena,
-        symtab: &SymTab,
-        id: AstId,
-    ) -> Result<TypeRef, Error> {
-        let (_, ty) = self.annotate_and_convert(arena, symtab, id)?;
-        Ok(unqualified_type(&ty))
     }
 
     pub fn undo(self, arena: &mut AstArena) {
@@ -1406,13 +1245,7 @@ impl TypeAnnotator {
                     None => Some(decl_ty),
                 };
 
-                if prev_ty.is_none() {
-                    return Err(type_error(
-                        arena,
-                        node,
-                        TypeCheckingError::TypeMismatch,
-                    ));
-                }
+                check(arena, node, prev_ty.is_some(), TypeMismatch)?;
             }
         }
 
@@ -1454,137 +1287,53 @@ impl TypeAnnotator {
                         )
                     });
 
-                if !is_same {
-                    return Err(type_error(
-                        arena,
-                        node,
-                        TypeCheckingError::TypeMismatch,
-                    ));
-                }
+                check(arena, node, is_same, TypeMismatch)?;
             }
         }
 
         Ok(())
     }
 
+    // Finds the type of a node, and converts its operands to those they need.
     pub fn annotate(
         &mut self,
         arena: &mut AstArena,
         symtab: &SymTab,
         id: AstId,
-    ) -> Result<(AstId, TypeRef), Error> {
+    ) -> Result<TypeRef, Error> {
         if has_type(arena, id) {
-            return Ok((id, type_of(arena, id)));
+            return Ok(type_of(arena, id));
         }
 
-        let mut node_ty = type_of(arena, id);
         let kind = arena[id].kind.clone();
+        let ty = self.type_of_node(arena, symtab, id, &kind)?;
+        let ty = qualified_type(&ty, arena[id].qualifiers);
+        arena[id].ty = ty.clone();
 
-        match &kind {
-            AstKind::Function {
-                name,
-                sym,
-                params,
-                is_variadic,
-                has_prototype,
-                block,
-                type_spec: rty_spec,
-                ..
-            } => {
-                let mut param_tys: Vec<TypeRef> = vec![];
+        if self.is_parsing {
+            self.annotated.push(id);
+        }
 
-                // Only a definition can have names without types.
-                if !has_prototype && !params.is_empty() && block.is_none() {
-                    return Err(type_error(
-                        arena,
-                        id,
-                        TypeCheckingError::MissingParameterTypes,
-                    ));
-                }
+        Ok(ty)
+    }
 
-                for &param in params {
-                    let (_, par_ty) = self.annotate(arena, symtab, param)?;
-                    param_tys.push(converted_type(&par_ty));
-                }
-
-                let has_void =
-                    param_tys.iter().any(|p| matches!(p.kind, TypeKind::Void));
-
-                if has_void && (param_tys.len() > 1 || *is_variadic) {
-                    return Err(type_error(
-                        arena,
-                        id,
-                        TypeCheckingError::SurplusVoidParam,
-                    ));
-                } else if has_void {
-                    param_tys.clear()
-                }
-
-                let (_, return_ty) = self.annotate(arena, symtab, *rty_spec)?;
-                let return_ty = unqualified_type(&return_ty);
-
-                if is_array_type(&return_ty) {
-                    return Err(type_error(
-                        arena,
-                        id,
-                        TypeCheckingError::CannotReturnArray,
-                    ));
-                }
-
-                if let TypeKind::Function { .. } = &return_ty.kind {
-                    return Err(type_error(
-                        arena,
-                        id,
-                        TypeCheckingError::CannotReturnFunction,
-                    ));
-                }
-
-                if block.is_some() {
-                    expect_complete_struct(arena, id, &return_ty)?;
-                    for (param, ty) in params.iter().zip(&param_tys) {
-                        expect_complete_struct(arena, *param, ty)?;
-                    }
-                }
-
-                if !has_prototype {
-                    param_tys.clear();
-                }
-
-                let ty = Rc::new(Type {
-                    kind: TypeKind::Function {
-                        param_tys,
-                        is_variadic: *is_variadic,
-                        has_prototype: *has_prototype,
-                        return_ty: return_ty.clone(),
-                    },
-                    basetype: None,
-                    alignment: abi().function_alignment(),
-                    size: abi().function_size(),
-                    flags: 0,
-                    enum_def: None,
-                });
-
-                arena[id].ty = ty.clone();
-                node_ty = ty;
-
-                if let Some(name) = name {
-                    self.decls.insert(arena.token_str(name).to_string());
-                }
-
-                if let Some(body) = block
-                    && !self.is_parsing
-                {
-                    self.current_fn = *sym;
-                    self.annotate(arena, symtab, *body)?;
-
-                    self.current_fn = None;
-                }
+    fn type_of_node(
+        &mut self,
+        arena: &mut AstArena,
+        symtab: &SymTab,
+        id: AstId,
+        kind: &AstKind,
+    ) -> Result<TypeRef, Error> {
+        Ok(match kind {
+            AstKind::Function { .. } => {
+                return self.function(arena, symtab, id, kind);
             }
 
             AstKind::Block { body } => {
                 for &stmt in body {
                     self.annotate(arena, symtab, stmt)?;
                 }
+                undefined_type()
             }
 
             AstKind::Variable {
@@ -1593,15 +1342,8 @@ impl TypeAnnotator {
                 name,
                 sym,
             } => {
-                let (_, ty) = self.annotate(arena, symtab, *type_spec)?;
-
-                if is_void_type(&ty) {
-                    return Err(type_error(
-                        arena,
-                        id,
-                        TypeCheckingError::VoidVariable,
-                    ));
-                }
+                let ty = self.annotate(arena, symtab, *type_spec)?;
+                check(arena, id, !is_void_type(&ty), VoidVariable)?;
 
                 // A declaration which refers to a variable defined elsewhere
                 // can have an incomplete type. A tentative definition can too,
@@ -1616,8 +1358,6 @@ impl TypeAnnotator {
                 }
 
                 arena[id].ty = ty.clone();
-                node_ty = ty;
-
                 self.decls.insert(arena.token_str(name).to_string());
 
                 if let Some(init) = init
@@ -1625,24 +1365,17 @@ impl TypeAnnotator {
                 {
                     self.annotate(arena, symtab, *init)?;
                 }
+                ty
             }
 
             AstKind::CompoundLiteral {
                 type_spec, init, ..
             } => {
-                let (_, ty) = self.annotate(arena, symtab, *type_spec)?;
-
-                if is_void_type(&ty) {
-                    return Err(type_error(
-                        arena,
-                        id,
-                        TypeCheckingError::VoidVariable,
-                    ));
-                }
+                let ty = self.annotate(arena, symtab, *type_spec)?;
+                check(arena, id, !is_void_type(&ty), VoidVariable)?;
                 expect_complete_struct(arena, id, &ty)?;
-
                 self.annotate(arena, symtab, *init)?;
-                node_ty = ty;
+                ty
             }
 
             AstKind::Typedef {
@@ -1650,81 +1383,47 @@ impl TypeAnnotator {
                 previous,
                 ..
             } => {
-                let (_, ty) = self.annotate(arena, symtab, *type_spec)?;
-
+                let ty = self.annotate(arena, symtab, *type_spec)?;
                 if let Some(previous) = previous {
-                    let (_, previous_ty) =
+                    let previous_ty =
                         self.annotate(arena, symtab, *previous)?;
-
-                    if !is_match(&ty, &previous_ty) {
-                        return Err(type_error(
-                            arena,
-                            id,
-                            TypeCheckingError::TypeMismatch,
-                        ));
-                    }
+                    check(arena, id, ty == previous_ty, TypeMismatch)?;
                 }
-
-                node_ty = ty;
+                ty
             }
 
             AstKind::Parameter {
                 type_spec, name, ..
             } => {
-                let (_, mut ty) = self.annotate(arena, symtab, *type_spec)?;
-
+                let mut ty = self.annotate(arena, symtab, *type_spec)?;
                 if is_array_type(&ty) {
                     ty = converted_type(&ty);
                 }
-
-                if is_void_type(&ty) {
-                    return Err(type_error(
-                        arena,
-                        id,
-                        TypeCheckingError::VoidVariable,
-                    ));
-                }
+                check(arena, id, !is_void_type(&ty), VoidVariable)?;
 
                 self.decls.insert(arena.token_str(name).to_string());
-
-                node_ty = ty;
+                ty
             }
 
             AstKind::Return { expr } => {
                 let mut ty = undefined_type();
-
                 if let Some(sym) = self.current_fn
                     && let Some(f) = sym_as_node(symtab, sym)
                     && let TypeKind::Function { return_ty, .. } =
-                        &type_of(arena, f).kind
+                        &arena[f].ty.kind
                 {
                     ty = return_ty.clone();
                 }
 
-                match expr {
-                    Some(_) if is_void_type(&ty) => {
-                        return Err(type_error(
-                            arena,
-                            id,
-                            TypeCheckingError::ReturnValueFromVoidFunction,
-                        ));
-                    }
-                    Some(expr) => {
-                        let (e, _) =
-                            self.annotate_and_convert(arena, symtab, *expr)?;
-                        assign_to(arena, symtab, *expr, e, &ty)?;
-                    }
-                    None if !is_void_type(&ty) => {
-                        return Err(type_error(
-                            arena,
-                            id,
-                            TypeCheckingError::MissingReturnValue,
-                        ));
-                    }
-                    None => {}
+                let is_void = is_void_type(&ty);
+                if let Some(expr) = expr {
+                    check(arena, id, !is_void, ReturnValueFromVoidFunction)?;
+                    self.value(arena, symtab, *expr)?;
+                    assign_to(arena, symtab, *expr, &ty)?;
+                } else {
+                    check(arena, id, is_void, MissingReturnValue)?;
                 }
-
-                node_ty = ty;
+                ty
             }
 
             AstKind::If {
@@ -1732,43 +1431,18 @@ impl TypeAnnotator {
                 then,
                 otherwise,
             } => {
-                let (new_cond, cond_ty) =
-                    self.annotate_and_convert(arena, symtab, *cond)?;
-
-                expect_scalar(arena, id, &cond_ty)?;
-
-                arena.replace(*cond, new_cond);
-
-                let (new_then, _) = self.annotate(arena, symtab, *then)?;
-                arena.replace(*then, new_then);
-
+                self.scalar(arena, symtab, id, *cond)?;
+                self.annotate(arena, symtab, *then)?;
                 if let Some(otherwise) = otherwise {
-                    let (new_otherwise, _) =
-                        self.annotate(arena, symtab, *otherwise)?;
-                    arena.replace(*otherwise, new_otherwise);
+                    self.annotate(arena, symtab, *otherwise)?;
                 }
+                undefined_type()
             }
 
-            AstKind::DoWhile { cond, body } => {
-                let (new_cond, cond_ty) =
-                    self.annotate_and_convert(arena, symtab, *cond)?;
-
-                expect_scalar(arena, id, &cond_ty)?;
-
-                arena.replace(*cond, new_cond);
-
+            AstKind::DoWhile { cond, body } | AstKind::While { cond, body } => {
+                self.scalar(arena, symtab, id, *cond)?;
                 self.annotate(arena, symtab, *body)?;
-            }
-
-            AstKind::While { cond, body } => {
-                let (new_cond, cond_ty) =
-                    self.annotate_and_convert(arena, symtab, *cond)?;
-
-                expect_scalar(arena, id, &cond_ty)?;
-
-                arena.replace(*cond, new_cond);
-
-                self.annotate(arena, symtab, *body)?;
+                undefined_type()
             }
 
             AstKind::For {
@@ -1778,103 +1452,58 @@ impl TypeAnnotator {
                 body,
             } => {
                 if let Some(init) = init {
-                    let (new_init, _) = self.annotate(arena, symtab, *init)?;
-                    arena.replace(*init, new_init);
+                    self.annotate(arena, symtab, *init)?;
                 }
-
-                if let Some(c) = cond {
-                    let (new_cond, cond_ty) =
-                        self.annotate_and_convert(arena, symtab, *c)?;
-
-                    expect_scalar(arena, id, &cond_ty)?;
-
-                    arena.replace(*c, new_cond);
+                if let Some(cond) = cond {
+                    self.scalar(arena, symtab, id, *cond)?;
                 }
-
                 if let Some(post) = post {
                     self.annotate(arena, symtab, *post)?;
                 }
-
                 self.annotate(arena, symtab, *body)?;
+                undefined_type()
             }
 
             AstKind::ExprStmt { expr } => {
-                self.annotate_and_convert(arena, symtab, *expr)?;
+                self.value(arena, symtab, *expr)?;
+                undefined_type()
             }
-            AstKind::GoTo { .. } => {}
 
-            AstKind::Label { stmt, .. } => {
+            AstKind::Label { stmt, .. } | AstKind::Default { stmt } => {
                 self.annotate(arena, symtab, *stmt)?;
+                undefined_type()
             }
 
             AstKind::Case { expr, stmt, .. } => {
-                let (new_expr, expr_ty) =
-                    self.annotate_and_convert(arena, symtab, *expr)?;
-
-                if !is_int_type(&expr_ty) {
-                    return Err(type_error(
-                        arena,
-                        id,
-                        TypeCheckingError::NonIntegerSwitchExprType,
-                    ));
-                }
-
-                arena.replace(*expr, new_expr);
-
+                let ty = self.value(arena, symtab, *expr)?;
+                check(arena, id, is_int_type(&ty), NonIntegerSwitchExprType)?;
                 self.annotate(arena, symtab, *stmt)?;
-            }
-
-            AstKind::Default { stmt } => {
-                self.annotate(arena, symtab, *stmt)?;
+                undefined_type()
             }
 
             AstKind::Switch { cond, body, cases } => {
-                let (new_cond, cond_ty) =
-                    self.annotate_and_convert(arena, symtab, *cond)?;
+                let ty = self.value(arena, symtab, *cond)?;
+                check(arena, id, is_int_type(&ty), NonIntegerSwitchExprType)?;
+                let cond_ty = promoted_type(arena, *cond);
+                cast_to(arena, *cond, &cond_ty);
 
-                if !is_int_type(&cond_ty) {
-                    return Err(type_error(
-                        arena,
-                        id,
-                        TypeCheckingError::NonIntegerSwitchExprType,
-                    ));
-                }
-
-                let cond_ty = promoted_type(arena, new_cond);
-                replace_with_cast(arena, *cond, new_cond, &cond_ty);
-
-                for &case_id in cases {
-                    let case_kind = arena[case_id].kind.clone();
-                    if let AstKind::Case { expr, .. } = &case_kind {
-                        let (e, expr_ty) =
-                            self.annotate_and_convert(arena, symtab, *expr)?;
-
-                        if !is_int_type(&expr_ty) {
-                            return Err(type_error(
-                                arena,
-                                case_id,
-                                TypeCheckingError::NonIntegerSwitchExprType,
-                            ));
-                        }
-
-                        replace_with_cast(arena, *expr, e, &cond_ty);
-                    }
+                for &case in cases {
+                    let AstKind::Case { expr, .. } = arena[case].kind else {
+                        continue;
+                    };
+                    let ty = self.value(arena, symtab, expr)?;
+                    let is_int = is_int_type(&ty);
+                    check(arena, case, is_int, NonIntegerSwitchExprType)?;
+                    cast_to(arena, expr, &cond_ty);
                 }
 
                 self.annotate(arena, symtab, *body)?;
+                undefined_type()
             }
 
-            AstKind::Void => {
-                node_ty = void_type();
-            }
-
-            AstKind::Char => {
-                node_ty = char_type();
-            }
-
-            AstKind::Int => {
-                node_ty = int_type(true);
-            }
+            AstKind::Void => void_type(),
+            AstKind::Char => char_type(),
+            AstKind::Int => int_type(true),
 
             AstKind::Struct {
                 def,
@@ -1882,13 +1511,7 @@ impl TypeAnnotator {
                 members,
                 ..
             } => {
-                if def.is_union != *is_union {
-                    return Err(type_error(
-                        arena,
-                        id,
-                        TypeCheckingError::TagKindMismatch,
-                    ));
-                }
+                check(arena, id, def.is_union == *is_union, TagKindMismatch)?;
 
                 if let Some(members) = members {
                     // These can define structs of their own.
@@ -1898,139 +1521,89 @@ impl TypeAnnotator {
                     }
                     def.set_complete(true);
                 }
-
-                node_ty = struct_type(def);
+                struct_type(def)
             }
 
             AstKind::Pointer { base_type_spec } => {
-                let (new_base_type_spec, base_ty) =
-                    self.annotate(arena, symtab, *base_type_spec)?;
-                arena.replace(*base_type_spec, new_base_type_spec);
-                node_ty = pointer_type(&base_ty);
+                pointer_type(&self.annotate(arena, symtab, *base_type_spec)?)
             }
 
             AstKind::Identifier { .. } => {
                 if let Some(sym) = resolve(symtab, arena, &id)
                     && let Some(sym_node) = sym_as_node(symtab, sym)
                 {
-                    let (_, ty) = self.annotate(arena, symtab, sym_node)?;
-                    node_ty = ty;
-
+                    let ty = self.annotate(arena, symtab, sym_node)?;
                     if has_linkage(symtab, sym) {
-                        node_ty = self.linked_type(arena, symtab, sym)?;
+                        self.linked_type(arena, symtab, sym)?
+                    } else {
+                        ty
                     }
+                } else {
+                    undefined_type()
                 }
             }
 
             AstKind::LogicAnd { left, right }
             | AstKind::LogicOr { left, right } => {
-                let (lhs, lhs_ty) =
-                    self.annotate_and_convert(arena, symtab, *left)?;
-                let (rhs, rhs_ty) =
-                    self.annotate_and_convert(arena, symtab, *right)?;
-
+                let lhs_ty = self.value(arena, symtab, *left)?;
+                let rhs_ty = self.value(arena, symtab, *right)?;
                 expect_scalar(arena, id, &lhs_ty)?;
-
                 expect_scalar(arena, id, &rhs_ty)?;
-
-                arena.replace(*left, lhs);
-                arena.replace(*right, rhs);
-
-                node_ty = int_type(true);
+                int_type(true)
             }
 
             AstKind::CompoundAssign { left, right }
             | AstKind::Assign { left, right } => {
-                let (new_left, lhs_ty) =
-                    self.annotate_and_convert(arena, symtab, *left)?;
-                let (rhs, rhs_ty) =
-                    self.annotate_and_convert(arena, symtab, *right)?;
+                let ty = self.value(arena, symtab, *left)?;
+                let rhs_ty = self.value(arena, symtab, *right)?;
 
-                if is_array_type(&lhs_ty) {
-                    return Err(type_error(
-                        arena,
-                        id,
-                        TypeCheckingError::CannotAssignToArrayType,
-                    ));
+                let is_lvalue = is_lvalue(arena, *left);
+                check(arena, id, is_lvalue, CannotAssignToNonLvalue)?;
+                expect_modifiable(arena, id, &type_of(arena, *left))?;
+                if !is_struct_type(&ty) {
+                    expect_scalar(arena, id, &ty)?;
+                    expect_scalar(arena, id, &rhs_ty)?;
                 }
 
-                if !is_lvalue(arena, new_left) {
-                    return Err(type_error(
-                        arena,
-                        id,
-                        TypeCheckingError::CannotAssignToNonLvalue,
-                    ));
-                }
-
-                expect_modifiable(arena, id, &type_of(arena, new_left))?;
-
-                if !is_struct_type(&lhs_ty)
-                    && (!is_scalar_type(&lhs_ty) || !is_scalar_type(&rhs_ty))
-                {
-                    return Err(type_error(
-                        arena,
-                        id,
-                        TypeCheckingError::ExpectedScalarType,
-                    ));
-                }
-
-                assign_to(arena, symtab, *right, rhs, &lhs_ty)?;
-
-                node_ty = lhs_ty;
+                assign_to(arena, symtab, *right, &ty)?;
+                ty
             }
 
-            AstKind::Member { expr: inner, name } => {
-                let (_, inner_ty) = self.annotate(arena, symtab, *inner)?;
-
-                let TypeKind::Struct(def) = &inner_ty.kind else {
-                    return Err(type_error(
-                        arena,
-                        id,
-                        TypeCheckingError::ExpectedStructType,
-                    ));
+            AstKind::Member { expr, name } => {
+                let ty = self.annotate(arena, symtab, *expr)?;
+                let TypeKind::Struct(def) = &ty.kind else {
+                    return Err(type_error(arena, id, ExpectedStructType));
                 };
-
-                expect_complete_struct(arena, id, &inner_ty)?;
+                expect_complete_struct(arena, id, &ty)?;
 
                 let name = arena.token_str(name);
                 let Some(member) = def.member(name) else {
-                    let name = name.to_string();
-                    return Err(type_error(
-                        arena,
-                        id,
-                        TypeCheckingError::NoSuchMember(name),
-                    ));
+                    let error = NoSuchMember(name.to_string());
+                    return Err(type_error(arena, id, error));
                 };
-
-                node_ty = qualified_type(&member.ty, qualifiers_of(&inner_ty));
+                qualified_type(&member.ty, qualifiers_of(&ty))
             }
 
             AstKind::Subscript { left, right } => {
-                let (lhs, lhs_ty) =
-                    self.annotate_and_convert(arena, symtab, *left)?;
-                let (rhs, rhs_ty) =
-                    self.annotate_and_convert(arena, symtab, *right)?;
-
+                let lhs_ty = self.value(arena, symtab, *left)?;
+                let rhs_ty = self.value(arena, symtab, *right)?;
                 expect_arithmetic_pointer(arena, id, &lhs_ty)?;
                 expect_arithmetic_pointer(arena, id, &rhs_ty)?;
 
                 if is_pointer_type(&lhs_ty) && is_int_type(&rhs_ty) {
-                    replace_with_cast(arena, *right, rhs, &long_type(true));
-                    node_ty = base_type(&lhs_ty).expect("expected a pointer");
-                } else if is_int_type(&lhs_ty) && is_pointer_type(&rhs_ty) {
-                    put_pointer_first(arena, (*left, lhs), (*right, rhs));
-                    node_ty = base_type(&rhs_ty).expect("expected a pointer");
+                    cast_to(arena, *right, &long_type(true));
+                    as_base_type(&lhs_ty)
                 } else {
-                    return Err(type_error(
-                        arena,
-                        id,
-                        TypeCheckingError::InvalidSubscriptOperands,
-                    ));
+                    let is_swapped =
+                        is_int_type(&lhs_ty) && is_pointer_type(&rhs_ty);
+                    check(arena, id, is_swapped, InvalidSubscriptOperands)?;
+                    put_pointer_first(arena, *left, *right);
+                    as_base_type(&rhs_ty)
                 }
             }
 
             AstKind::Binary { op, left, right } => {
-                node_ty = self.binary(arena, symtab, id, *op, *left, *right)?;
+                return self.binary(arena, symtab, id, *op, *left, *right);
             }
 
             AstKind::Ternary {
@@ -2038,259 +1611,134 @@ impl TypeAnnotator {
                 middle,
                 right,
             } => {
-                let (lhs, lhs_ty) =
-                    self.annotate_and_convert(arena, symtab, *left)?;
-
-                expect_scalar(arena, id, &lhs_ty)?;
-
-                arena.replace(*left, lhs);
-
-                let (mhs, mhs_ty) =
-                    self.annotate_and_convert(arena, symtab, *middle)?;
-
-                let (rhs, rhs_ty) =
-                    self.annotate_and_convert(arena, symtab, *right)?;
+                self.scalar(arena, symtab, id, *left)?;
+                let mhs_ty = self.value(arena, symtab, *middle)?;
+                let rhs_ty = self.value(arena, symtab, *right)?;
 
                 // Neither void nor a struct can be converted to anything else.
-                let is_unconverted = is_match(&mhs_ty, &rhs_ty)
-                    && (is_void_type(&mhs_ty) || is_struct_type(&mhs_ty));
-
-                if !is_unconverted
-                    && (!is_scalar_type(&mhs_ty) || !is_scalar_type(&rhs_ty))
+                if mhs_ty == rhs_ty
+                    && (is_void_type(&mhs_ty) || is_struct_type(&mhs_ty))
                 {
-                    return Err(type_error(
-                        arena,
-                        id,
-                        TypeCheckingError::ExpectedScalarType,
-                    ));
+                    return Ok(mhs_ty);
                 }
+                expect_scalar(arena, id, &mhs_ty)?;
+                expect_scalar(arena, id, &rhs_ty)?;
 
-                if !is_compatible(&mhs_ty, &rhs_ty) {
-                    return Err(type_error(
-                        arena,
-                        id,
-                        TypeCheckingError::IncompatibleTypes,
-                    ));
-                }
-
-                let common_ty = if is_unconverted {
-                    mhs_ty.clone()
-                } else if is_pointer_type(&mhs_ty) || is_pointer_type(&rhs_ty) {
-                    get_common_pointer_type(arena, symtab, mhs, rhs)?
+                let ty = if is_pointer_type(&mhs_ty) || is_pointer_type(&rhs_ty)
+                {
+                    get_common_pointer_type(arena, symtab, *middle, *right)?
                 } else {
-                    get_common_type(arena, mhs, rhs)
+                    get_common_type(arena, *middle, *right)
                 };
-
-                replace_with_cast(arena, *middle, mhs, &common_ty);
-                replace_with_cast(arena, *right, rhs, &common_ty);
-
-                node_ty = common_ty;
+                cast_to(arena, *middle, &ty);
+                cast_to(arena, *right, &ty);
+                ty
             }
 
             AstKind::Comma { left, right } => {
-                self.annotate_and_convert(arena, symtab, *left)?;
-                let (_, rhs_ty) =
-                    self.annotate_and_convert(arena, symtab, *right)?;
-
-                node_ty = rhs_ty;
+                self.value(arena, symtab, *left)?;
+                self.value(arena, symtab, *right)?
             }
 
-            AstKind::Not { expr: inner } => {
-                let (new_inner, inner_ty) =
-                    self.annotate_and_convert(arena, symtab, *inner)?;
-
-                expect_scalar(arena, id, &inner_ty)?;
-
-                arena.replace(*inner, new_inner);
-
-                node_ty = int_type(true);
+            AstKind::Not { expr } => {
+                self.scalar(arena, symtab, id, *expr)?;
+                int_type(true)
             }
 
-            AstKind::Complement { expr: inner } => {
-                let (new_inner, inner_ty) =
-                    self.annotate_and_convert(arena, symtab, *inner)?;
-
-                expect_integer(arena, id, &inner_ty)?;
-
-                let inner_ty = promoted_type(arena, new_inner);
-                replace_with_cast(arena, *inner, new_inner, &inner_ty);
-
-                node_ty = inner_ty;
-            }
-
-            AstKind::AddrOf { expr: inner } => {
-                let (new_inner, inner_ty) =
-                    self.annotate(arena, symtab, *inner)?;
-
-                arena.replace(*inner, new_inner);
-
-                if !is_lvalue(arena, *inner) {
-                    return Err(type_error(
-                        arena,
-                        id,
-                        TypeCheckingError::DereferencingRvalue,
-                    ));
+            AstKind::Complement { expr }
+            | AstKind::Negate { expr }
+            | AstKind::Plus { expr } => {
+                let ty = self.value(arena, symtab, *expr)?;
+                if let AstKind::Complement { .. } = kind {
+                    expect_integer(arena, id, &ty)?;
+                } else {
+                    let is_valid = is_arithmetic_type(&ty);
+                    check(arena, id, is_valid, ExpectedScalarType)?;
                 }
 
-                if is_bit_field(arena, *inner) {
-                    return Err(type_error(
-                        arena,
-                        id,
-                        TypeCheckingError::AddressOfBitField,
-                    ));
-                }
-
-                node_ty = pointer_type(&inner_ty);
+                let ty = promoted_type(arena, *expr);
+                cast_to(arena, *expr, &ty);
+                ty
             }
 
-            AstKind::Deref { expr: inner } => {
-                let (new_inner, inner_ty) =
-                    self.annotate_and_convert(arena, symtab, *inner)?;
-
-                arena.replace(*inner, new_inner);
-
-                if !is_pointer_type(&inner_ty) {
-                    return Err(type_error(
-                        arena,
-                        id,
-                        TypeCheckingError::ExpectedPointerType,
-                    ));
-                }
-
-                node_ty = as_base_type(&inner_ty);
+            AstKind::AddrOf { expr } => {
+                let ty = self.annotate(arena, symtab, *expr)?;
+                let is_lvalue = is_lvalue(arena, *expr);
+                check(arena, id, is_lvalue, DereferencingRvalue)?;
+                let is_bit_field = is_bit_field(arena, *expr);
+                check(arena, id, !is_bit_field, AddressOfBitField)?;
+                pointer_type(&ty)
             }
 
-            AstKind::Negate { expr: inner } | AstKind::Plus { expr: inner } => {
-                let (new_inner, inner_ty) =
-                    self.annotate_and_convert(arena, symtab, *inner)?;
-
-                if !is_arithmetic_type(&inner_ty) {
-                    return Err(type_error(
-                        arena,
-                        id,
-                        TypeCheckingError::ExpectedScalarType,
-                    ));
-                }
-
-                let inner_ty = promoted_type(arena, new_inner);
-                replace_with_cast(arena, *inner, new_inner, &inner_ty);
-
-                node_ty = inner_ty;
+            AstKind::Deref { expr } => {
+                let ty = self.value(arena, symtab, *expr)?;
+                check(arena, id, is_pointer_type(&ty), ExpectedPointerType)?;
+                as_base_type(&ty)
             }
 
-            AstKind::PreStep { expr: inner, .. }
-            | AstKind::PostStep { expr: inner, .. } => {
-                let (new_inner, inner_ty) =
-                    self.annotate_and_convert(arena, symtab, *inner)?;
-
-                if !is_arithmetic_type(&inner_ty) && !is_pointer_type(&inner_ty)
-                {
-                    return Err(type_error(
-                        arena,
-                        id,
-                        TypeCheckingError::ExpectedArithmeticType,
-                    ));
-                }
-
-                expect_arithmetic_pointer(arena, id, &inner_ty)?;
-                expect_modifiable(arena, id, &type_of(arena, new_inner))?;
-
-                arena.replace(*inner, new_inner);
-
-                node_ty = inner_ty;
+            AstKind::PreStep { expr, .. } | AstKind::PostStep { expr, .. } => {
+                let ty = self.value(arena, symtab, *expr)?;
+                let is_valid = is_arithmetic_type(&ty) || is_pointer_type(&ty);
+                check(arena, id, is_valid, ExpectedArithmeticType)?;
+                expect_arithmetic_pointer(arena, id, &ty)?;
+                expect_modifiable(arena, id, &type_of(arena, *expr))?;
+                ty
             }
 
-            AstKind::Cast {
-                type_spec,
-                expr: inner,
-            } => {
-                let (new_inner, inner_ty) =
-                    self.annotate_and_convert(arena, symtab, *inner)?;
+            AstKind::Cast { type_spec, expr } => {
+                let from_ty = self.value(arena, symtab, *expr)?;
+                let Some(type_spec) = type_spec else {
+                    return Ok(undefined_type());
+                };
+                let ty = self.annotate(arena, symtab, *type_spec)?;
 
-                if let Some(ty_spec) = type_spec {
-                    let (_, ty) = self.annotate(arena, symtab, *ty_spec)?;
+                let is_from_pointer =
+                    is_pointer_type(&from_ty) && is_fp_type(&ty);
+                check(arena, id, !is_from_pointer, CannotCastFpToPointer)?;
+                let is_from_fp = is_pointer_type(&ty) && is_fp_type(&from_ty);
+                check(arena, id, !is_from_fp, CannotCastPointerToFp)?;
 
-                    if is_pointer_type(&inner_ty) && is_fp_type(&ty) {
-                        return Err(type_error(
-                            arena,
-                            id,
-                            TypeCheckingError::CannotCastFpToPointer,
-                        ));
-                    }
-
-                    if is_pointer_type(&ty) && is_fp_type(&inner_ty) {
-                        return Err(type_error(
-                            arena,
-                            id,
-                            TypeCheckingError::CannotCastPointerToFp,
-                        ));
-                    }
-
-                    if !is_void_type(&ty) {
-                        if !is_scalar_type(&ty) || !is_scalar_type(&inner_ty) {
-                            return Err(type_error(
-                                arena,
-                                id,
-                                TypeCheckingError::ExpectedScalarType,
-                            ));
-                        }
-
-                        replace_with_cast(arena, *inner, new_inner, &ty);
-                    }
-
-                    node_ty = unqualified_type(&ty);
+                if !is_void_type(&ty) {
+                    expect_scalar(arena, id, &ty)?;
+                    expect_scalar(arena, id, &from_ty)?;
+                    cast_to(arena, *expr, &ty);
                 }
+                unqualified_type(&ty)
             }
 
             AstKind::VaOp { op, list, src } => {
-                self.annotate_va_list(arena, symtab, *list, true)?;
+                self.va_list(arena, symtab, *list, true)?;
                 if let Some(src) = src {
-                    self.annotate_va_list(arena, symtab, *src, false)?;
+                    self.va_list(arena, symtab, *src, false)?;
                 }
 
                 let is_variadic = self
                     .current_fn
                     .and_then(|sym| sym_as_node(symtab, sym))
-                    .is_some_and(|f| is_variadic_type(&type_of(arena, f)));
-
-                if *op == VaOp::Start && !is_variadic {
-                    return Err(type_error(
-                        arena,
-                        id,
-                        TypeCheckingError::NotVariadic,
-                    ));
-                }
-
-                node_ty = void_type();
+                    .is_some_and(|f| is_variadic_type(&arena[f].ty));
+                let is_valid = *op != VaOp::Start || is_variadic;
+                check(arena, id, is_valid, NotVariadic)?;
+                void_type()
             }
 
             AstKind::VaArg { list, type_spec } => {
-                self.annotate_va_list(arena, symtab, *list, true)?;
-                let (_, ty) = self.annotate(arena, symtab, *type_spec)?;
-
-                if !is_complete_type(&ty) || is_array_type(&ty) {
-                    return Err(type_error(
-                        arena,
-                        id,
-                        TypeCheckingError::InvalidVaArgType,
-                    ));
-                }
-
-                node_ty = unqualified_type(&ty);
+                self.va_list(arena, symtab, *list, true)?;
+                let ty = self.annotate(arena, symtab, *type_spec)?;
+                let is_valid = is_complete_type(&ty) && !is_array_type(&ty);
+                check(arena, id, is_valid, InvalidVaArgType)?;
+                unqualified_type(&ty)
             }
 
             AstKind::AtomicLoad { pointer } => {
-                node_ty = self.annotate_atomic(arena, symtab, *pointer)?;
+                return self.atomic(arena, symtab, *pointer);
             }
 
             AstKind::AtomicStore { pointer, value } => {
-                let ty = self.annotate_atomic(arena, symtab, *pointer)?;
+                let ty = self.atomic(arena, symtab, *pointer)?;
                 expect_modifiable(arena, id, &ty)?;
-
-                self.annotate_and_convert(arena, symtab, *value)?;
-                assign_to(arena, symtab, *value, *value, &ty)?;
-
-                node_ty = void_type();
+                self.value(arena, symtab, *value)?;
+                assign_to(arena, symtab, *value, &ty)?;
+                void_type()
             }
 
             AstKind::Capability {
@@ -2298,251 +1746,231 @@ impl TypeAnnotator {
                 value,
                 argument,
             } => {
-                let ty = self.annotate_capability(arena, symtab, *value)?;
+                let ty = self.capability(arena, symtab, *value)?;
 
                 if let Some(argument) = argument {
                     if *function == CapabilityFn::IsSame {
-                        self.annotate_capability(arena, symtab, *argument)?;
+                        self.capability(arena, symtab, *argument)?;
                     } else {
-                        let (argument_id, argument_ty) = self
-                            .annotate_and_convert(arena, symtab, *argument)?;
-                        expect_integer(arena, id, &argument_ty)?;
-                        let long_ty = long_type(false);
-                        replace_with_cast(
-                            arena,
-                            *argument,
-                            argument_id,
-                            &long_ty,
-                        );
+                        let ty = self.value(arena, symtab, *argument)?;
+                        expect_integer(arena, id, &ty)?;
+                        cast_to(arena, *argument, &long_type(false));
                     }
                 }
 
-                node_ty = match function {
+                match function {
                     CapabilityFn::GetTag
                     | CapabilityFn::IsSealed
                     | CapabilityFn::IsSame => bool_type(),
                     CapabilityFn::GetType => long_type(true),
                     _ if function.is_change() => unqualified_type(&ty),
                     _ => long_type(false),
-                };
+                }
             }
 
+            // Folding the operand can change its type, so the size has to be
+            // recorded now.
             AstKind::SizeOf { operand, .. } => {
-                let (_, ty) = self.annotate(arena, symtab, *operand)?;
-
-                if is_bit_field(arena, *operand) {
-                    return Err(type_error(
-                        arena,
-                        id,
-                        TypeCheckingError::SizeOfBitField,
-                    ));
-                }
-
-                if !is_complete_type(&ty) {
-                    return Err(type_error(
-                        arena,
-                        id,
-                        TypeCheckingError::IncompleteType,
-                    ));
-                }
-
-                // Folding the operand can change its type, so the size has to
-                // be recorded now.
+                let ty = self.annotate(arena, symtab, *operand)?;
+                let is_bit_field = is_bit_field(arena, *operand);
+                check(arena, id, !is_bit_field, SizeOfBitField)?;
+                check(arena, id, is_complete_type(&ty), IncompleteType)?;
                 arena[id].kind = AstKind::SizeOf {
                     operand: *operand,
                     size: size_of(&ty),
                 };
-                node_ty = long_type(false);
+                long_type(false)
             }
 
             AstKind::AlignOf { type_spec, .. } => {
-                let (_, ty) = self.annotate(arena, symtab, *type_spec)?;
-
-                if !is_complete_type(&ty) {
-                    return Err(type_error(
-                        arena,
-                        id,
-                        TypeCheckingError::IncompleteType,
-                    ));
-                }
-
+                let ty = self.annotate(arena, symtab, *type_spec)?;
+                check(arena, id, is_complete_type(&ty), IncompleteType)?;
                 arena[id].kind = AstKind::AlignOf {
                     type_spec: *type_spec,
                     alignment: alignment_of(&ty),
                 };
-                node_ty = long_type(false);
+                long_type(false)
             }
 
-            AstKind::Call { expr: callee, args } => {
-                let (_, mut call_ty) = self.annotate(arena, symtab, *callee)?;
-
-                // A function can be called by name, or through a pointer.
-                if !is_function_type(&call_ty) {
-                    (_, call_ty) =
-                        self.annotate_and_convert(arena, symtab, *callee)?;
-                    call_ty = as_base_type(&call_ty);
-                }
-
-                if let TypeKind::Function {
-                    param_tys,
-                    is_variadic,
-                    has_prototype,
-                    return_ty,
-                } = &call_ty.kind
-                {
-                    expect_complete_struct(arena, id, return_ty)?;
-
-                    if args.len() > param_tys.len()
-                        && !is_variadic
-                        && *has_prototype
-                    {
-                        return Err(type_error(
-                            arena,
-                            id,
-                            TypeCheckingError::TooManyArguments,
-                        ));
-                    } else if args.len() < param_tys.len() {
-                        return Err(type_error(
-                            arena,
-                            id,
-                            TypeCheckingError::TooFewArguments,
-                        ));
-                    } else {
-                        for (arg, param_ty) in args.iter().zip(param_tys.iter())
-                        {
-                            self.annotate_and_convert(arena, symtab, *arg)?;
-
-                            assign_to(arena, symtab, *arg, *arg, param_ty)?;
-                        }
-                        for arg in args.iter().skip(param_tys.len()) {
-                            self.annotate_and_convert(arena, symtab, *arg)?;
-
-                            let new_arg = promote_argument(arena, *arg)?;
-                            arena.replace(*arg, new_arg);
-                        }
-                        node_ty = return_ty.clone();
-                    }
-                }
+            AstKind::Call { expr, args } => {
+                return self.call(arena, symtab, id, *expr, args);
             }
 
-            AstKind::Array {
-                type_spec,
-                dimension: _,
-                len,
-            } => {
-                let (new_type_spec, base_ty) =
-                    self.annotate(arena, symtab, *type_spec)?;
-
-                if is_function_type(&base_ty) {
-                    return Err(type_error(
-                        arena,
-                        id,
-                        TypeCheckingError::FunctionArray,
-                    ));
-                }
-
-                if !is_complete_type(&base_ty) {
-                    return Err(type_error(
-                        arena,
-                        id,
-                        TypeCheckingError::IncompleteArrayElement,
-                    ));
-                }
-
-                arena.replace(*type_spec, new_type_spec);
-
-                node_ty = array_type(&base_ty, len.get());
+            AstKind::Array { type_spec, len, .. } => {
+                let ty = self.annotate(arena, symtab, *type_spec)?;
+                check(arena, id, !is_function_type(&ty), FunctionArray)?;
+                let is_complete = is_complete_type(&ty);
+                check(arena, id, is_complete, IncompleteArrayElement)?;
+                array_type(&ty, len.get())
             }
 
-            AstKind::ConstChar(_) => {
-                node_ty = char_type();
-            }
-
-            AstKind::ConstUnsignedChar(_) => {
-                node_ty = unsigned_char_type();
-            }
-
+            AstKind::ConstChar(_) => char_type(),
+            AstKind::ConstUnsignedChar(_) => unsigned_char_type(),
             AstKind::ConstString(encoding, bytes) => {
-                node_ty = string_type(*encoding, bytes);
+                string_type(*encoding, bytes)
             }
-
-            AstKind::ConstInt(_) => {
-                node_ty = int_type(true);
-            }
-
-            AstKind::ConstLong(_) => {
-                node_ty = long_type(true);
-            }
-
-            AstKind::ConstUnsignedInt(_) => {
-                node_ty = int_type(false);
-            }
-
-            AstKind::ConstUnsignedLong(_) => {
-                node_ty = long_type(false);
-            }
+            AstKind::ConstInt(_) => int_type(true),
+            AstKind::ConstLong(_) => long_type(true),
+            AstKind::ConstUnsignedInt(_) => int_type(false),
+            AstKind::ConstUnsignedLong(_) => long_type(false),
 
             AstKind::Initialiser { type_spec, value } => {
-                let (_, type_spec_ty) =
-                    self.annotate(arena, symtab, *type_spec)?;
-                if is_array_type(&type_spec_ty) {
-                    if let Some(expr) = value {
-                        set_string_type(arena, *expr, &type_spec_ty)?;
+                let ty = self.annotate(arena, symtab, *type_spec)?;
+                if let Some(expr) = value {
+                    if is_array_type(&ty) {
+                        set_string_type(arena, *expr, &ty)?;
+                    } else {
+                        self.value(arena, symtab, *expr)?;
+                        assign_to(arena, symtab, *expr, &ty)?;
                     }
-                } else if let Some(expr) = value {
-                    let (e, _) =
-                        self.annotate_and_convert(arena, symtab, *expr)?;
-                    assign_to(arena, symtab, *expr, e, &type_spec_ty)?;
                 }
-                node_ty = type_spec_ty;
+                ty
             }
 
             AstKind::CompoundInitialiser(initialiser) => {
-                let (_, type_spec_ty) =
-                    self.annotate(arena, symtab, initialiser.type_spec)?;
-                node_ty = type_spec_ty.clone();
-
-                if !is_array_type(&type_spec_ty)
-                    && !is_struct_type(&type_spec_ty)
-                {
-                    return Err(type_error(
-                        arena,
-                        id,
-                        TypeCheckingError::CompoundInitialiserForScalar,
-                    ));
-                }
-
-                let base_ty = as_base_type(&type_spec_ty);
+                let ty = self.annotate(arena, symtab, initialiser.type_spec)?;
+                let is_aggregate = is_array_type(&ty) || is_struct_type(&ty);
+                check(arena, id, is_aggregate, CompoundInitialiserForScalar)?;
 
                 for elem in &initialiser.initialisers {
-                    let (e, ty) = self.annotate(arena, symtab, elem.value)?;
+                    let elem_ty = self.annotate(arena, symtab, elem.value)?;
 
                     // Each member is initialised using its own type.
-                    if is_struct_type(&type_spec_ty) {
-                        continue;
+                    if is_array_type(&ty) {
+                        let base_ty = as_base_type(&ty);
+                        check(
+                            arena,
+                            id,
+                            is_compatible(&base_ty, &elem_ty),
+                            IncompatibleElementInArrayInitialiser,
+                        )?;
+                        cast_to(arena, elem.value, &base_ty);
                     }
-
-                    if !is_compatible(&base_ty, &ty) {
-                        return Err(type_error(arena, id, TypeCheckingError::IncompatibleElementInArrayInitialiser));
-                    }
-
-                    replace_with_cast(arena, elem.value, e, &base_ty);
                 }
+                ty
             }
 
-            _ => {
-                node_ty = undefined_type();
+            _ => undefined_type(),
+        })
+    }
+
+    fn function(
+        &mut self,
+        arena: &mut AstArena,
+        symtab: &SymTab,
+        id: AstId,
+        kind: &AstKind,
+    ) -> Result<TypeRef, Error> {
+        let AstKind::Function {
+            name,
+            sym,
+            params,
+            is_variadic,
+            has_prototype,
+            block,
+            type_spec,
+            ..
+        } = kind
+        else {
+            unreachable!()
+        };
+
+        // Only a definition can have names without types.
+        let has_types = *has_prototype || params.is_empty() || block.is_some();
+        check(arena, id, has_types, MissingParameterTypes)?;
+
+        let mut param_tys = Vec::new();
+        for &param in params {
+            let ty = self.annotate(arena, symtab, param)?;
+            param_tys.push(converted_type(&ty));
+        }
+
+        if param_tys.iter().any(is_void_type) {
+            let is_only = param_tys.len() == 1 && !is_variadic;
+            check(arena, id, is_only, SurplusVoidParam)?;
+            param_tys.clear();
+        }
+
+        let return_ty = self.annotate(arena, symtab, *type_spec)?;
+        let return_ty = unqualified_type(&return_ty);
+        check(arena, id, !is_array_type(&return_ty), CannotReturnArray)?;
+        let is_function = is_function_type(&return_ty);
+        check(arena, id, !is_function, CannotReturnFunction)?;
+
+        if block.is_some() {
+            expect_complete_struct(arena, id, &return_ty)?;
+            for (param, ty) in params.iter().zip(&param_tys) {
+                expect_complete_struct(arena, *param, ty)?;
             }
         }
 
-        node_ty = qualified_type(&node_ty, arena[id].qualifiers);
-        arena[id].ty = node_ty.clone();
-
-        if self.is_parsing {
-            self.annotated.push(id);
+        if !has_prototype {
+            param_tys.clear();
         }
 
-        Ok((id, node_ty))
+        let kind = TypeKind::Function {
+            param_tys,
+            is_variadic: *is_variadic,
+            has_prototype: *has_prototype,
+            return_ty,
+        };
+        let ty = new_type(kind, None, 1, 8, 0);
+        arena[id].ty = ty.clone();
+
+        if let Some(name) = name {
+            self.decls.insert(arena.token_str(name).to_string());
+        }
+
+        if let Some(body) = block
+            && !self.is_parsing
+        {
+            self.current_fn = *sym;
+            self.annotate(arena, symtab, *body)?;
+            self.current_fn = None;
+        }
+
+        Ok(ty)
+    }
+
+    fn call(
+        &mut self,
+        arena: &mut AstArena,
+        symtab: &SymTab,
+        id: AstId,
+        function: AstId,
+        args: &[AstId],
+    ) -> Result<TypeRef, Error> {
+        let mut ty = self.annotate(arena, symtab, function)?;
+
+        // A function can be called by name, or through a pointer.
+        if !is_function_type(&ty) {
+            ty = as_base_type(&self.value(arena, symtab, function)?);
+        }
+
+        let TypeKind::Function {
+            param_tys,
+            is_variadic,
+            has_prototype,
+            return_ty,
+        } = &ty.kind
+        else {
+            return Ok(undefined_type());
+        };
+        expect_complete_struct(arena, id, return_ty)?;
+
+        let can_have_more = *is_variadic || !has_prototype;
+        let is_too_many = args.len() > param_tys.len() && !can_have_more;
+        check(arena, id, !is_too_many, TooManyArguments)?;
+        check(arena, id, args.len() >= param_tys.len(), TooFewArguments)?;
+
+        for (idx, &arg) in args.iter().enumerate() {
+            self.value(arena, symtab, arg)?;
+            match param_tys.get(idx) {
+                Some(ty) => assign_to(arena, symtab, arg, ty)?,
+                None => promote_argument(arena, arg)?,
+            }
+        }
+        Ok(return_ty.clone())
     }
 
     // The type which something with linkage has so far. The declarations before
@@ -2584,7 +2012,7 @@ impl TypeAnnotator {
             };
 
             let name = name.map(|name| arena.token_str(&name).to_string());
-            let (_, ty) = self.annotate(arena, symtab, type_spec)?;
+            let ty = self.annotate(arena, symtab, type_spec)?;
 
             // The last member of a struct can be an array without a length, as
             // long as it isn't the only one.
@@ -2600,16 +2028,16 @@ impl TypeAnnotator {
             };
 
             let error = if width.is_some() && !is_int_type(&ty) {
-                TypeCheckingError::InvalidBitFieldType
+                InvalidBitFieldType
             } else if width.is_some_and(|width| width > max_width) {
-                TypeCheckingError::BitFieldTooWide
+                BitFieldTooWide
             } else if !is_complete_type(&ty) && !is_flexible_array {
-                TypeCheckingError::IncompleteMember(name.unwrap_or_default())
+                IncompleteMember(name.unwrap_or_default())
             } else if let Some(name) = usable_names(&name, &ty)
                 .into_iter()
                 .find(|name| names.contains(name))
             {
-                TypeCheckingError::DuplicateMember(name)
+                DuplicateMember(name)
             } else {
                 names.extend(usable_names(&name, &ty));
                 fields.push(Field {
@@ -2628,75 +2056,58 @@ impl TypeAnnotator {
     }
 
     // When a va_list is an array, what's used is a pointer to its element.
-    fn annotate_va_list(
+    fn va_list(
         &mut self,
         arena: &mut AstArena,
         symtab: &SymTab,
         id: AstId,
         is_modified: bool,
     ) -> Result<(), Error> {
-        let list_ty = abi().va_list_type();
+        let mut list_ty = (abi().va_list_type)();
+        let is_array = is_array_type(&list_ty);
 
-        let is_va_list = if is_array_type(&list_ty) {
-            let (_, ty) = self.annotate_and_convert(arena, symtab, id)?;
-            is_pointer_type(&ty) && {
-                let pointee = as_base_type(&ty);
-                is_unqualified_match(&pointee, &as_base_type(&list_ty))
-                    && !(is_modified && has_qualifier(&pointee, CONST))
-            }
-        } else if is_modified {
-            let (_, ty) = self.annotate(arena, symtab, id)?;
-            is_unqualified_match(&ty, &list_ty)
-                && is_lvalue(arena, id)
-                && !has_qualifier(&ty, CONST)
+        let mut ty = if is_array || !is_modified {
+            self.value(arena, symtab, id)?
         } else {
-            let (_, ty) = self.annotate_and_convert(arena, symtab, id)?;
-            is_unqualified_match(&ty, &list_ty)
+            self.annotate(arena, symtab, id)?
         };
-
-        if is_va_list {
-            Ok(())
-        } else {
-            Err(type_error(arena, id, TypeCheckingError::ExpectedVaList))
+        let mut is_valid = is_array || !is_modified || is_lvalue(arena, id);
+        if is_array {
+            is_valid = is_pointer_type(&ty);
+            ty = as_base_type(&ty);
+            list_ty = as_base_type(&list_ty);
         }
+
+        is_valid &= is_unqualified_match(&ty, &list_ty)
+            && !(is_modified && has_qualifier(&ty, CONST));
+        check(arena, id, is_valid, ExpectedVaList)
     }
 
-    // Returns the type of the object which is loaded or stored.
-    fn annotate_capability(
+    fn capability(
         &mut self,
         arena: &mut AstArena,
         symtab: &SymTab,
         id: AstId,
     ) -> Result<TypeRef, Error> {
-        let (value, ty) = self.annotate_and_convert(arena, symtab, id)?;
-
-        if !is_pointer_type(&ty) && !is_intcap_type(&ty) {
-            return Err(type_error(
-                arena,
-                id,
-                TypeCheckingError::ExpectedCapability,
-            ));
-        }
-        arena.replace(id, value);
+        let ty = self.value(arena, symtab, id)?;
+        let is_valid = is_pointer_type(&ty) || is_intcap_type(&ty);
+        check(arena, id, is_valid, ExpectedCapability)?;
         Ok(ty)
     }
 
-    fn annotate_atomic(
+    // Returns the type of the object which is loaded or stored.
+    fn atomic(
         &mut self,
         arena: &mut AstArena,
         symtab: &SymTab,
         pointer: AstId,
     ) -> Result<TypeRef, Error> {
-        let (_, ty) = self.annotate_and_convert(arena, symtab, pointer)?;
-
-        if is_pointer_type(&ty) {
-            let object_ty = as_base_type(&ty);
-            if is_int_type(&object_ty) || is_pointer_type(&object_ty) {
-                return Ok(object_ty);
-            }
-        }
-
-        Err(type_error(arena, pointer, TypeCheckingError::InvalidAtomic))
+        let ty = self.value(arena, symtab, pointer)?;
+        let object_ty = as_base_type(&ty);
+        let is_valid = is_pointer_type(&ty)
+            && (is_int_type(&object_ty) || is_pointer_type(&object_ty));
+        check(arena, pointer, is_valid, InvalidAtomic)?;
+        Ok(object_ty)
     }
 
     fn binary(
@@ -2708,8 +2119,8 @@ impl TypeAnnotator {
         left: AstId,
         right: AstId,
     ) -> Result<TypeRef, Error> {
-        let (lhs, lhs_ty) = self.annotate_and_convert(arena, symtab, left)?;
-        let (rhs, rhs_ty) = self.annotate_and_convert(arena, symtab, right)?;
+        let lhs_ty = self.value(arena, symtab, left)?;
+        let rhs_ty = self.value(arena, symtab, right)?;
         let are_pointers = (is_pointer_type(&lhs_ty), is_pointer_type(&rhs_ty));
 
         let expect = match op {
@@ -2725,105 +2136,103 @@ impl TypeAnnotator {
         expect(arena, id, &lhs_ty)?;
         expect(arena, id, &rhs_ty)?;
 
-        let common_ty = match op {
-            BinaryOp::Add | BinaryOp::Subtract => {
-                expect_arithmetic_pointer(arena, id, &lhs_ty)?;
-                expect_arithmetic_pointer(arena, id, &rhs_ty)?;
+        if matches!(op, BinaryOp::LeftShift | BinaryOp::RightShift) {
+            let ty = promoted_type(arena, left);
+            cast_to(arena, left, &ty);
+            let count_ty = promoted_type(arena, right);
+            cast_to(arena, right, &count_ty);
+            return Ok(ty);
+        }
 
-                let error = match (op, are_pointers) {
-                    (_, (true, false)) if is_int_type(&rhs_ty) => {
-                        replace_with_cast(arena, right, rhs, &long_type(true));
-                        return Ok(lhs_ty);
-                    }
-                    (BinaryOp::Add, (false, true)) if is_int_type(&lhs_ty) => {
-                        put_pointer_first(arena, (left, lhs), (right, rhs));
-                        return Ok(rhs_ty);
-                    }
-                    (BinaryOp::Subtract, (true, true)) => {
-                        if is_pointee_match(&lhs_ty, &rhs_ty) {
-                            return Ok(long_type(true));
-                        }
-                        TypeCheckingError::SubtractingDifferingPointers
-                    }
-                    (_, (false, false)) => {
-                        let common_ty = get_common_type(arena, lhs, rhs);
-                        replace_with_cast(arena, left, lhs, &common_ty);
-                        replace_with_cast(arena, right, rhs, &common_ty);
-                        return Ok(common_ty);
-                    }
-                    (BinaryOp::Add, _) => TypeCheckingError::InvalidAddOperands,
-                    _ => TypeCheckingError::InvalidSubtractOperands,
-                };
-                return Err(type_error(arena, id, error));
-            }
-            BinaryOp::LeftShift | BinaryOp::RightShift => {
-                let lhs_ty = promoted_type(arena, lhs);
-                replace_with_cast(arena, left, lhs, &lhs_ty);
-                let rhs_ty = promoted_type(arena, rhs);
-                replace_with_cast(arena, right, rhs, &rhs_ty);
+        if matches!(op, BinaryOp::Add | BinaryOp::Subtract) {
+            expect_arithmetic_pointer(arena, id, &lhs_ty)?;
+            expect_arithmetic_pointer(arena, id, &rhs_ty)?;
+        }
+
+        let mut is_null = |expr| {
+            op.is_equality() && is_null_pointer_const_expr(arena, symtab, expr)
+        };
+        let ty = match (op, are_pointers) {
+            (_, (false, false)) => get_common_type(arena, left, right),
+            (BinaryOp::Add | BinaryOp::Subtract, (true, false))
+                if is_int_type(&rhs_ty) =>
+            {
+                cast_to(arena, right, &long_type(true));
                 return Ok(lhs_ty);
             }
+            (BinaryOp::Add, (false, true)) if is_int_type(&lhs_ty) => {
+                put_pointer_first(arena, left, right);
+                return Ok(rhs_ty);
+            }
+            (BinaryOp::Add, _) => {
+                return Err(type_error(arena, id, InvalidAddOperands));
+            }
+            (BinaryOp::Subtract, (true, true)) => {
+                let is_same = is_pointee_match(&lhs_ty, &rhs_ty);
+                check(arena, id, is_same, SubtractingDifferingPointers)?;
+                return Ok(long_type(true));
+            }
+            (BinaryOp::Subtract, _) => {
+                return Err(type_error(arena, id, InvalidSubtractOperands));
+            }
+            (_, (true, true)) => {
+                let is_valid =
+                    op.is_equality() || is_pointee_match(&lhs_ty, &rhs_ty);
+                check(arena, id, is_valid, IncompatibleExprTypes)?;
+                get_common_pointer_type(arena, symtab, left, right)?
+            }
+            (_, (true, false)) if is_null(right) => lhs_ty,
+            (_, (false, true)) if is_null(left) => rhs_ty,
             _ => {
-                let mut is_null = |expr| {
-                    op.is_equality()
-                        && is_null_pointer_const_expr(arena, symtab, expr)
-                };
-                match are_pointers {
-                    (false, false) => get_common_type(arena, lhs, rhs),
-                    (true, true)
-                        if op.is_equality()
-                            || is_pointee_match(&lhs_ty, &rhs_ty) =>
-                    {
-                        get_common_pointer_type(arena, symtab, lhs, rhs)?
-                    }
-                    (true, false) if is_null(right) => lhs_ty,
-                    (false, true) if is_null(left) => rhs_ty,
-                    _ => {
-                        let error = if are_pointers == (true, true) {
-                            TypeCheckingError::IncompatibleExprTypes
-                        } else {
-                            TypeCheckingError::ComparePointerNonZeroInteger
-                        };
-                        return Err(type_error(arena, id, error));
-                    }
-                }
+                return Err(type_error(
+                    arena,
+                    id,
+                    ComparePointerNonZeroInteger,
+                ));
             }
         };
-
-        replace_with_cast(arena, left, lhs, &common_ty);
-        replace_with_cast(arena, right, rhs, &common_ty);
+        cast_to(arena, left, &ty);
+        cast_to(arena, right, &ty);
 
         Ok(if op.is_comparison() {
             int_type(true)
         } else {
-            common_ty
+            ty
         })
     }
 
-    fn annotate_and_convert(
+    // Finds the type which an expression has once its value is used, and
+    // converts it to that.
+    pub fn value(
         &mut self,
         arena: &mut AstArena,
         symtab: &SymTab,
         id: AstId,
-    ) -> Result<(AstId, TypeRef), Error> {
-        let (node, ty) = self.annotate(arena, symtab, id)?;
+    ) -> Result<TypeRef, Error> {
+        let ty = self.annotate(arena, symtab, id)?;
         expect_complete_struct(arena, id, &ty)?;
-        let conv_ty = converted_type(&ty);
+        let value_ty = converted_type(&ty);
 
         if is_array_type(&ty) || is_function_type(&ty) {
-            let inner = arena.alloc_clone(node);
-            let scope = scope_of(arena, node);
-            let addr_of = arena.alloc(
-                AstKind::AddrOf { expr: inner },
-                Some(conv_ty.clone()),
-                scope,
-            );
-            arena.replace(id, addr_of);
-            Ok((addr_of, conv_ty))
-        } else {
-            replace_with_cast(arena, id, node, &conv_ty);
-            Ok((node, conv_ty))
+            let expr = arena.alloc_clone(id);
+            let address = AstKind::AddrOf { expr };
+            let scope = arena[id].scope;
+            let address = arena.alloc(address, Some(value_ty.clone()), scope);
+            arena.replace(id, address);
         }
+        Ok(value_ty)
+    }
+
+    // The same, for one which has to be a scalar for a node to use it.
+    fn scalar(
+        &mut self,
+        arena: &mut AstArena,
+        symtab: &SymTab,
+        id: AstId,
+        expr: AstId,
+    ) -> Result<(), Error> {
+        let ty = self.value(arena, symtab, expr)?;
+        expect_scalar(arena, id, &ty)
     }
 
     pub fn verify_decls(&self, stage: &AstStage) -> Result<(), Error> {
@@ -2833,7 +2242,7 @@ impl TypeAnnotator {
 
         let scope = stage
             .symtab
-            .upto(scope_of(&stage.arena, stage.root[0]), ScopeKind::File)
+            .upto(stage.arena[stage.root[0]].scope, ScopeKind::File)
             .unwrap();
 
         // The names aren't in any order, so look for the first error in the file.
@@ -2877,11 +2286,5 @@ impl Pass for TypeAnnotator {
     ) -> Result<(), Error> {
         self.annotate(&mut stage.arena, &stage.symtab, id)?;
         Ok(())
-    }
-}
-
-impl Default for TypeAnnotator {
-    fn default() -> Self {
-        Self::new()
     }
 }

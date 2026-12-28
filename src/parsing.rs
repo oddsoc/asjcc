@@ -475,7 +475,6 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         self.declaration()
     }
 
-    #[allow(unused)]
     pub fn errors(&self) -> &[Error] {
         &self.errors
     }
@@ -1362,7 +1361,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             [Tag::Void] => (AstKind::Void, void_type()),
             [Tag::_Bool] => (AstKind::Int, bool_type()),
             [Tag::Float] => (AstKind::Double, float_type()),
-            [Tag::VaList] => (AstKind::VaList, abi().va_list_type()),
+            [Tag::VaList] => (AstKind::VaList, (abi().va_list_type)()),
             _ => Self::combined_type(specs)
                 .ok_or(error(Parsing(ParsingError::InvalidTypeSpecifier)))?,
         };
@@ -4062,7 +4061,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             Tag::ConstChar(value) => {
                 match Encoding::split(token.as_str(self.buf)).0 {
                     Encoding::Plain if (0..=0xFF).contains(&value) => {
-                        let value = if abi().is_char_signed() {
+                        let value = if abi().is_char_signed {
                             value as i8 as i32
                         } else {
                             value

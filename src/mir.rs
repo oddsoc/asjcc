@@ -23,7 +23,6 @@
 
 use crate::air::tac::AirStage;
 
-pub mod abi;
 mod addressing;
 mod regalloc;
 pub mod riscv64;

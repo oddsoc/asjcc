@@ -148,9 +148,9 @@ impl Target {
         }
     }
 
-    pub fn abi(self) -> &'static dyn Abi {
+    pub fn abi(self) -> &'static Abi {
         match self {
-            Self::X86_64Linux => &sysv::SysvAbi,
+            Self::X86_64Linux => &sysv::SYSV,
             Self::Riscv64Linux => &riscv64::LP64D,
             Self::Riscv64Purecap => &riscv64::L64PC128D,
             Self::Riscv64Cheribsd => &riscv64::CHERIBSD,

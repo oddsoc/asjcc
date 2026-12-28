@@ -1833,7 +1833,7 @@ impl<'src> TacGenerator<'src> {
 
     // A pointer to a va_list, which is what it is already if it's an array.
     fn va_list(&mut self, arena: &AstArena, list: AstId) -> TacId {
-        let list_ty = abi().va_list_type();
+        let list_ty = (abi().va_list_type)();
         if is_array_type(&list_ty) {
             return self.expr_and_convert(arena, list);
         }
@@ -2078,7 +2078,7 @@ impl<'src> TacGenerator<'src> {
 
     fn va_copy(&mut self, arena: &AstArena, src: AstId, dst: TacId) {
         let mut src = self.expr_and_convert(arena, src);
-        let mut ty = abi().va_list_type();
+        let mut ty = (abi().va_list_type)();
         if is_array_type(&ty) {
             ty = as_base_type(&ty);
             let copy = self.tmp_var(ty.clone());

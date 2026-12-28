@@ -26,4 +26,4 @@ mod fixup;
 pub mod mir;
 mod regalloc;
 
-pub use abi::SysvAbi;
+pub use abi::SYSV;

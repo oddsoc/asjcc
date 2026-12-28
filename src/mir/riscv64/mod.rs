@@ -28,4 +28,4 @@ pub mod lower;
 pub mod mir;
 mod regalloc;
 
-pub use abi::{CHERIBSD, L64PC128D, LP64D, STACK_ALIGNMENT};
+pub use abi::{CHERIBSD, L64PC128D, LP64D};

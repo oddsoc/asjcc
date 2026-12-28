@@ -126,7 +126,6 @@ impl std::fmt::Display for BuiltinFn {
 }
 
 #[derive(Debug, PartialEq, Clone, Copy)]
-#[allow(unused)]
 pub enum TokenTag {
     Start,
     LeftParen,

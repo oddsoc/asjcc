@@ -370,7 +370,7 @@ impl Evaluator<'_> {
         Ok(match (encoding, value) {
             // A plain char can be signed, but there can be more than one of them.
             (Encoding::Plain, 0x80..=0xFF)
-                if self.preprocessor.target.abi().is_char_signed() =>
+                if self.preprocessor.target.abi().is_char_signed =>
             {
                 Value::signed(value as i8 as i64)
             }

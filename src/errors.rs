@@ -32,7 +32,6 @@ pub struct SourceLoc {
 pub const MAX_ERRORS: usize = 20;
 
 #[derive(Debug, Clone)]
-#[allow(unused)]
 pub struct Error {
     pub loc: Option<SourceLoc>,
     pub class: ErrorClass,
@@ -87,7 +86,6 @@ pub enum PreprocessingError {
 }
 
 #[derive(Debug, Clone)]
-#[allow(unused)]
 pub enum TokenisingError {
     InvalidDoubleLiteral,
     ExpectedOctalDigits,
@@ -108,7 +106,6 @@ pub enum TokenisingError {
 }
 
 #[derive(Debug, Clone)]
-#[allow(unused)]
 pub enum ParsingError {
     ExpectedTokButGot(String),
     UnexpectedEof,
@@ -158,7 +155,6 @@ pub enum ParsingError {
 }
 
 #[derive(Debug, Clone)]
-#[allow(unused)]
 pub enum TypeCheckingError {
     CannotConvertTypeForAssign,
     IncompatibleExprTypes,
@@ -217,7 +213,6 @@ pub enum TypeCheckingError {
 }
 
 #[derive(Debug, Clone)]
-#[allow(unused)]
 pub enum SemanticError {
     NotAConstExpression,
     NotAFunction,
@@ -232,7 +227,6 @@ pub enum SemanticError {
 }
 
 #[derive(Debug, Clone)]
-#[allow(unused)]
 pub enum SymbolError {
     InvalidStorageClassForFunction(String),
     MultipleDefinitions(String),
@@ -241,7 +235,6 @@ pub enum SymbolError {
 }
 
 #[derive(Debug, Clone)]
-#[allow(unused)]
 pub enum ErrorClass {
     Preprocessing(PreprocessingError),
     Tokenising(TokenisingError),

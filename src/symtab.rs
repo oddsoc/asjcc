@@ -157,7 +157,6 @@ pub enum SymKind {
 }
 
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub struct Symbol {
     pub at_scope: ScopeId,
     pub kind: SymKind,
@@ -861,7 +860,6 @@ pub trait SymTabOps {
     fn def(&self, name: &str) -> Option<SymId>;
     fn defs(&self) -> Vec<SymId>;
     fn has_concrete_def(&self, name: &str) -> bool;
-    #[allow(dead_code)]
     fn has_extern_decl(&self, name: &str) -> bool;
 }
 
@@ -901,7 +899,6 @@ impl SymTabOps for SymTab {
         })
     }
 
-    #[allow(dead_code)]
     fn has_extern_decl(&self, name: &str) -> bool {
         self.entries.get(name).is_some_and(|syms| {
             syms.iter()
@@ -943,7 +940,6 @@ pub fn sym_as_node(symtab: &SymTab, sym: SymId) -> Option<AstId> {
     symtab[sym].node
 }
 
-#[allow(dead_code)]
 pub fn sym_as_type(
     arena: &AstArena,
     symtab: &SymTab,

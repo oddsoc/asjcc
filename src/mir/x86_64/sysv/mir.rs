@@ -23,15 +23,14 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::abi::SysvAbi;
 use super::fixup::Fixup;
 use super::regalloc::RegisterAllocator;
+use crate::abi::{STACK_ALIGNMENT, abi};
 use crate::air::ssa;
 use crate::air::tac::{self, AirStage, Section, Tac, TacArena, TacId, UnaryOp};
 use crate::ast::BinaryOp;
 use crate::debug::{DebugInfo, Line, Storage};
 use crate::mir::MirGenerator as AbstractMirGenerator;
-use crate::mir::abi::Abi;
 use crate::mir::addressing::{
     aliased_variables, as_compare_and_jump, count_uses, find_foldable,
     pseudo_name,
@@ -121,7 +120,6 @@ impl std::fmt::Display for CondCode {
 }
 
 #[derive(Debug, PartialEq, Clone, Copy)]
-#[allow(unused)]
 pub enum Register {
     Rax,
     Rbx,
@@ -562,7 +560,6 @@ pub struct MirGenerator {
     fp_consts: Vec<(Object, usize)>,
     jump_tables: Vec<MirId>,
     tac_arena: TacArena,
-    abi: SysvAbi,
     debug: Option<DebugInfo>,
 }
 
@@ -742,7 +739,7 @@ impl MirGenerator {
         let var = if is_in_reg {
             self.pseudo(size, is_fp_type(ty))
         } else {
-            let stack_align = self.abi.stack_alignment();
+            let stack_align = STACK_ALIGNMENT;
             let align = if size >= stack_align { stack_align } else { 1 };
             self.stack_slot(size, align.max(alignment))
         };
@@ -1891,7 +1888,7 @@ impl MirGenerator {
     }
 
     fn va_list_member(&mut self, list: MirId, name: &str) -> MirId {
-        let ty = as_base_type(&self.abi.va_list_type());
+        let ty = as_base_type(&(abi().va_list_type)());
         let TypeKind::Struct(def) = &ty.kind else {
             unreachable!()
         };
@@ -1926,7 +1923,7 @@ impl MirGenerator {
 
     // Whether the frame is aligned to more than the caller makes sure of.
     fn is_frame_aligned(&self) -> bool {
-        self.function.frame_alignment > self.abi.stack_alignment()
+        self.function.frame_alignment > STACK_ALIGNMENT
     }
 
     fn va_start(&mut self, list: TacId) {
@@ -2104,7 +2101,7 @@ impl MirGenerator {
             aliased,
             nr_uses,
             foldable,
-            frame_alignment: alignment.max(self.abi.stack_alignment()),
+            frame_alignment: alignment.max(STACK_ALIGNMENT),
             ..FunctionState::default()
         };
         self.place_variables(name);
@@ -2227,7 +2224,7 @@ impl MirGenerator {
             unreachable!()
         };
 
-        let stack_align = self.abi.stack_alignment();
+        let stack_align = STACK_ALIGNMENT;
         let alignment = if is_array_type(ty) && size_of(ty) >= stack_align {
             alignment.max(stack_align)
         } else {
@@ -2296,7 +2293,6 @@ impl AbstractMirGenerator for MirGenerator {
                 top_level: vec![],
                 keep_variables: false,
             },
-            abi: SysvAbi,
             debug: None,
         }
     }
