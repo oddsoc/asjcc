@@ -1,0 +1,50 @@
+tests/diagnostics/atomic_errors.c:5:28: error: bit-fields can't be atomic
+  3 │  typedef const int constant;
+  4 │  struct pair { int a, b; };
+  5 │  struct flags { _Atomic int flag : 1; };
+    │                             ~~~^
+tests/diagnostics/atomic_errors.c:6:15: error: invalid type qualifier
+  4 │  struct pair { int a, b; };
+  5 │  struct flags { _Atomic int flag : 1; };
+  6 │  _Atomic array numbers;
+    │                ~~~~~~^
+tests/diagnostics/atomic_errors.c:7:17: error: invalid type qualifier
+  5 │  struct flags { _Atomic int flag : 1; };
+  6 │  _Atomic array numbers;
+  7 │  _Atomic(int[2]) more_numbers;
+    │                  ~~~~~~~~~~~^
+tests/diagnostics/atomic_errors.c:8:21: error: invalid type qualifier
+  6 │  _Atomic array numbers;
+  7 │  _Atomic(int[2]) more_numbers;
+  8 │  _Atomic(void(void)) function;
+    │                      ~~~~~~~^
+tests/diagnostics/atomic_errors.c:9:9: error: invalid type qualifier
+  7 │  _Atomic(int[2]) more_numbers;
+  8 │  _Atomic(void(void)) function;
+  9 │  _Atomic(const int) qualified;
+    │          ~~~~^
+tests/diagnostics/atomic_errors.c:10:9: error: invalid type qualifier
+  8 │  _Atomic(void(void)) function;
+  9 │  _Atomic(const int) qualified;
+ 10 │  _Atomic(constant) by_name;
+    │          ~~~~~~~^
+tests/diagnostics/atomic_errors.c:11:9: error: invalid type qualifier
+  9 │  _Atomic(const int) qualified;
+ 10 │  _Atomic(constant) by_name;
+ 11 │  _Atomic(_Atomic int) twice;
+    │          ~~~~~~^
+tests/diagnostics/atomic_errors.c:12:5: error: invalid type specifier
+ 10 │  _Atomic(constant) by_name;
+ 11 │  _Atomic(_Atomic int) twice;
+ 12 │  int _Atomic(int) both;
+    │      ~~~~~~^
+tests/diagnostics/atomic_errors.c:13:6: error: expected a name to declare
+ 11 │  _Atomic(_Atomic int) twice;
+ 12 │  int _Atomic(int) both;
+ 13 │  int *_Atomic(pointer);
+    │       ~~~~~~^
+tests/diagnostics/atomic_errors.c:13:14: error: invalid type specifier
+ 11 │  _Atomic(_Atomic int) twice;
+ 12 │  int _Atomic(int) both;
+ 13 │  int *_Atomic(pointer);
+    │               ~~~~~~^

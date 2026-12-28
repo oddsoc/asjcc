@@ -37,7 +37,7 @@ use crate::preprocessing::packing::Packing;
 use crate::standard::Standard;
 use crate::symtab::*;
 use crate::tokenising::{
-    BuiltinFn, Encoding, Token, TokenTag as Tag, Tokeniser,
+    AtomicFn, BuiltinFn, Encoding, Token, TokenTag as Tag, Tokeniser,
 };
 use crate::types::*;
 
@@ -201,16 +201,6 @@ impl Alignment {
     }
 }
 
-// These have the values of the __ATOMIC macros.
-#[derive(Clone, Copy)]
-enum MemoryOrder {
-    Relaxed = 0,
-    Consume = 1,
-    Acquire = 2,
-    Release = 3,
-    SeqCst = 5,
-}
-
 const MAX_ALIGNMENT: i64 = 1 << 28;
 // What an attribute asks for if it doesn't say.
 const DEFAULT_ALIGNMENT: usize = 16;
@@ -314,6 +304,7 @@ fn qualifier_of(tag: Tag) -> Option<u8> {
         Tag::Const => Some(CONST),
         Tag::Volatile => Some(VOLATILE),
         Tag::Restrict => Some(RESTRICT),
+        Tag::Atomic => Some(ATOMIC),
         _ => None,
     }
 }
@@ -465,7 +456,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
         let is_allowed = match &self.arena[type_spec].kind {
             AstKind::Function { .. } => false,
-            AstKind::Array { .. } => true,
+            AstKind::Array { .. } => qualifiers & ATOMIC == 0,
             AstKind::Pointer { base_type_spec } => {
                 qualifiers & RESTRICT == 0
                     || !matches!(
@@ -1346,6 +1337,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         // A struct, union, enum or typedef, which can't be combined with others.
         let mut complete_spec: Option<AstId> = None;
         let mut is_typedef = false;
+        // Whether the type is used elsewhere, without these qualifiers.
+        let mut is_shared = false;
         let mut qualifiers = 0;
         let mut is_inline = false;
         let mut noreturn = None;
@@ -1382,6 +1375,14 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 self.advance()?;
                 complete_spec = Some(type_spec);
                 is_typedef = true;
+                is_shared = true;
+            } else if self.is_atomic_specifier() {
+                if !type_specs.is_empty() || complete_spec.is_some() {
+                    return Err(self.error_at_next(InvalidTypeSpecifier));
+                }
+                complete_spec = Some(self.atomic_specifier()?);
+                qualifiers |= ATOMIC;
+                is_shared = true;
             } else if let Some(qualifier) = self.type_qualifier()? {
                 qualifiers |= qualifier;
             } else if let Some(storage_class) = storage_class_of(tag) {
@@ -1413,7 +1414,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             Some(type_spec) => type_spec,
             None => self.normalise_type_spec(&type_specs)?,
         };
-        let type_spec = self.qualified(type_spec, qualifiers, is_typedef)?;
+        let type_spec = self.qualified(type_spec, qualifiers, is_shared)?;
 
         if let Some(token) = attributes_at {
             if attributes.is_packed {
@@ -2796,8 +2797,30 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         }))
     }
 
+    // Whether an _Atomic has the type it's for after it, in parentheses.
+    fn is_atomic_specifier(&self) -> bool {
+        peek!(self, Tag::Atomic)
+            && self.state.tokens[2]
+                .is_some_and(|token| token.tag == Tag::LeftParen)
+    }
+
+    fn atomic_specifier(&mut self) -> Result<AstId, Error> {
+        expect!(self, Tag::Atomic);
+        expect!(self, Tag::LeftParen);
+        let start = self.state.tokens[1];
+        let type_spec = self.type_name()?;
+        if self.arena[type_spec].qualifiers != 0 {
+            return Err(Self::error_at_token(start, InvalidTypeQualifier));
+        }
+        expect!(self, Tag::RightParen);
+        Ok(type_spec)
+    }
+
     // Reads a qualifier, if that's what is next.
     fn type_qualifier(&mut self) -> Result<Option<u8>, Error> {
+        if self.is_atomic_specifier() {
+            return Ok(None);
+        }
         let qualifier = qualifier_of(self.next_tag());
         if qualifier.is_some() {
             self.advance()?;
@@ -3396,8 +3419,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 AstKind::VaArg { list, type_spec }
             }
             BuiltinFn::OffsetOf => self.offset_of()?,
-            BuiltinFn::AtomicLoad => self.atomic_load(&token)?,
-            BuiltinFn::AtomicStore => self.atomic_store(&token)?,
+            BuiltinFn::Atomic(function) => self.atomic_builtin(function)?,
             BuiltinFn::Capability(function) => {
                 let value = self.assignment_expr()?;
                 let argument = if function.has_second_argument() {
@@ -3418,47 +3440,13 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         Ok(self.alloc(kind))
     }
 
-    fn atomic_load(&mut self, name: &Token) -> Result<AstKind, Error> {
-        let pointer = self.assignment_expr()?;
-        expect!(self, Tag::Comma);
-        self.memory_order(
-            name,
-            &[
-                MemoryOrder::Relaxed,
-                MemoryOrder::Consume,
-                MemoryOrder::Acquire,
-                MemoryOrder::SeqCst,
-            ],
-        )?;
-
-        Ok(AstKind::AtomicLoad { pointer })
-    }
-
-    fn atomic_store(&mut self, name: &Token) -> Result<AstKind, Error> {
-        let pointer = self.assignment_expr()?;
-        expect!(self, Tag::Comma);
-        let value = self.assignment_expr()?;
-        expect!(self, Tag::Comma);
-        // The strictest order would need a fence.
-        self.memory_order(name, &[MemoryOrder::Relaxed, MemoryOrder::Release])?;
-
-        Ok(AstKind::AtomicStore { pointer, value })
-    }
-
-    // Every order which is supported is what an ordinary access has, so there's
-    // no need to keep it.
-    fn memory_order(
-        &mut self,
-        name: &Token,
-        supported: &[MemoryOrder],
-    ) -> Result<(), Error> {
-        let order = self.constant(name)?;
-
-        if supported.iter().any(|o| *o as i64 == order) {
-            Ok(())
-        } else {
-            Err(error_at(name.loc, UnsupportedMemoryOrder))
+    fn atomic_builtin(&mut self, function: AtomicFn) -> Result<AstKind, Error> {
+        let mut args = vec![self.assignment_expr()?];
+        while args.len() < function.nr_args() {
+            expect!(self, Tag::Comma);
+            args.push(self.assignment_expr()?);
         }
+        Ok(AstKind::Atomic { function, args })
     }
 
     // The offset of a member is its address in a struct which is at zero.

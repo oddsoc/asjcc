@@ -97,6 +97,7 @@ impl AstArena<'_> {
                 return params.iter().chain(block).nth(index).copied();
             }
             AstKind::Block { body } => return body.get(index).copied(),
+            AstKind::Atomic { args, .. } => return args.get(index).copied(),
             AstKind::Call { expr, args } => {
                 return std::iter::once(expr).chain(args).nth(index).copied();
             }
@@ -109,7 +110,6 @@ impl AstArena<'_> {
                 type_spec: expr, ..
             }
             | AstKind::CompoundLiteral { init: expr, .. }
-            | AstKind::AtomicLoad { pointer: expr }
             | AstKind::Label { stmt: expr, .. }
             | AstKind::Default { stmt: expr }
             | AstKind::Complement { expr }
@@ -142,10 +142,6 @@ impl AstArena<'_> {
             | AstKind::VaArg {
                 list: left,
                 type_spec: right,
-            }
-            | AstKind::AtomicStore {
-                pointer: left,
-                value: right,
             }
             | AstKind::Binary { left, right, .. }
             | AstKind::LogicAnd { left, right }

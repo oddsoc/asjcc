@@ -25,7 +25,7 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fmt::{Display, Formatter, Result, Write};
 
-use crate::air::tac::CapabilityOp;
+use crate::air::tac::{AtomicOp, CapabilityOp};
 use crate::asm::syntax::{fmt_symbol, symbol_name, write_data, write_insts};
 use crate::mir::data::{Object, is_purecap};
 use crate::mir::riscv64::mir::*;
@@ -179,6 +179,81 @@ fn fmt_access(op: &str, reg: Reg, address: &Address) -> String {
     }
 }
 
+// Only the targets with capabilities have atomic instructions for anything smaller
+// than a word.
+fn fmt_atomic(op: AtomicOp, size: usize) -> String {
+    let is_purecap = is_purecap();
+    if size < 4 && !is_purecap {
+        return fmt_small_atomic(op, size);
+    }
+
+    let suffix = match size {
+        1 => "b",
+        2 => "h",
+        4 => "w",
+        8 => "d",
+        _ => "y",
+    };
+    match op {
+        AtomicOp::Exchange if size >= 4 => {
+            return format!("amoswap.{suffix}.aqrl a0, a1, (a0)");
+        }
+        AtomicOp::Add if size >= 4 => {
+            return format!("amoadd.{suffix}.aqrl a0, a1, (a0)");
+        }
+        _ => {}
+    }
+
+    // Storing fails if something else has used the memory since it was loaded.
+    let mut code = format!("1:\nlr.{suffix}.aqrl a3, (a0)\n");
+    let new = match op {
+        AtomicOp::Add => {
+            code.push_str("add a4, a3, a1\n");
+            "a4"
+        }
+        AtomicOp::CompareExchange if size == 16 => {
+            code.push_str("yeq a4, a3, a2\nbeqz a4, 2f\n");
+            "a1"
+        }
+        AtomicOp::CompareExchange => {
+            code.push_str("bne a3, a2, 2f\n");
+            "a1"
+        }
+        _ => "a1",
+    };
+    let mv = if size == 16 { "ymv" } else { "mv" };
+    code.push_str(&format!(
+        "sc.{suffix}.aqrl a4, {new}, (a0)\nbnez a4, 1b\n2:\n{mv} a0, a3"
+    ));
+    code
+}
+
+// Changes some of the bits of the word which something is in.
+fn fmt_small_atomic(op: AtomicOp, size: usize) -> String {
+    let mask = if size == 1 { 0xff } else { 0xffff };
+    let mut code = format!(
+        "andi a3, a0, -4\nslli a4, a0, 3\nli a5, {mask}\n\
+         sllw a5, a5, a4\nsllw a1, a1, a4\n"
+    );
+    if op == AtomicOp::CompareExchange {
+        code.push_str("sllw a2, a2, a4\nand a2, a2, a5\n");
+    }
+    code.push_str("1:\nlr.w.aqrl a6, (a3)\n");
+    if op == AtomicOp::CompareExchange {
+        code.push_str("and a7, a6, a5\nbne a7, a2, 2f\n");
+    }
+    code.push_str(if op == AtomicOp::Add {
+        "add a7, a6, a1\nxor a7, a7, a6\n"
+    } else {
+        "xor a7, a1, a6\n"
+    });
+    code.push_str(
+        "and a7, a7, a5\nxor a7, a7, a6\nsc.w.aqrl a7, a7, (a3)\n\
+         bnez a7, 1b\n2:\nsrlw a0, a6, a4",
+    );
+    code
+}
+
 // Most instructions for a capability have the name of the one for an integer
 // after a letter.
 fn fmt_op(op: &Op) -> String {
@@ -329,6 +404,8 @@ fn fmt_op(op: &Op) -> String {
                 }
             }
         }
+        Op::Atomic(op, size) => fmt_atomic(*op, *size),
+        Op::Fence(before, after) => format!("fence {before}, {after}"),
         Op::Jump(label) => format!("j .L{label}"),
         Op::JumpReg(reg, _) => format!("jr {reg}"),
         Op::Branch {

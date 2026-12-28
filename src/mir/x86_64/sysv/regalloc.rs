@@ -180,6 +180,16 @@ impl Nodes<'_> {
                     self.write(*operand, &mut info)
                 }
             },
+            Op::Locked(op, src, dst) => {
+                self.read(*src, &mut info);
+                self.read(*dst, &mut info);
+                if *op == Locked::CompareExchange {
+                    info.reads.extend(regs(&[Register::Rax]));
+                    info.writes.extend(regs(&[Register::Rax]));
+                } else {
+                    self.write(*src, &mut info);
+                }
+            }
             Op::Setcc(_, dst) => {
                 // Only one byte is written, the rest is left as it was.
                 let is_whole = matches!(self.func.operands[*dst],
@@ -204,6 +214,7 @@ impl Nodes<'_> {
             Op::Ret(results) => info.reads = regs(results),
             Op::PushBytes(_)
             | Op::PopBytes(_)
+            | Op::Fence
             | Op::Jmp(_)
             | Op::Jcc(..)
             | Op::Fpu(_) => {}

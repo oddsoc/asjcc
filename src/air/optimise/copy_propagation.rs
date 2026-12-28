@@ -159,7 +159,8 @@ impl Copies {
                 | Op::Store { .. }
                 | Op::VaStart { .. }
                 | Op::VaArg { .. }
-        ) {
+        ) || op.synchronises()
+        {
             reaching.subtract(&self.aliased);
         }
 

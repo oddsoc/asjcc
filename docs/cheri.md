@@ -57,6 +57,7 @@ Copying a capability in two halves with integer loads would lose the tag. Anythi
 - Read-only data containing pointers can't be in `.rodata`, for the same reason. It goes in `.data.rel.ro`, which becomes read-only after startup.
 - Variadic arguments always go on the stack, never in registers.
 - To compare two registers for equality, the one with the higher number goes first. The other order is reserved.
+- Whether an atomic pointer has changed depends on all of the capability, and not only its address.
 
 ## CheriBSD
 

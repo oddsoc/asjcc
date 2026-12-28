@@ -28,13 +28,15 @@ use crate::ast::*;
 use crate::debug::{self, DebugBuilder, DebugInfo, Line, Storage};
 use crate::expr::{
     AddressBase, const_address, const_int_value, convert_const,
-    is_function_name, is_static_literal,
+    is_function_name, is_lvalue, is_static_literal,
 };
 use crate::long_double::LongDouble;
 use crate::preprocessing::Preprocessor;
 use crate::symtab::*;
 use crate::tokenising::{CapabilityFn, Encoding, Token};
 use crate::types::*;
+
+mod atomics;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TacId(pub usize);
@@ -58,6 +60,27 @@ pub enum CapabilityOp {
     IsSame,
 }
 
+// These have the values of the __ATOMIC macros.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryOrder {
+    Relaxed = 0,
+    Acquire = 2,
+    Release = 3,
+    AcquireRelease = 4,
+    SeqCst = 5,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AtomicOp {
+    Load,
+    Store,
+    // The rest give the old value, and always have the strictest order.
+    Exchange,
+    Add,
+    // Only stores the value if the old one is what's expected.
+    CompareExchange,
+}
+
 // The types are those of the operands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnaryOp {
@@ -75,6 +98,19 @@ pub enum UnaryOp {
 
 #[derive(Debug, Clone)]
 pub enum Op {
+    // Uses what a pointer points to, which is an integer or another pointer, in a
+    // way that other threads can't see part of.
+    Atomic {
+        op: AtomicOp,
+        ty: TypeRef,
+        ptr: TacId,
+        value: Option<TacId>,
+        expected: Option<TacId>,
+        order: MemoryOrder,
+        dst: Option<TacId>,
+    },
+    // Keeps what's before it and what's after it in order.
+    Fence(MemoryOrder),
     Capability {
         op: CapabilityOp,
         src: TacId,
@@ -198,7 +234,13 @@ macro_rules! sources {
             Self::Capability { src, argument, .. } => {
                 [src].into_iter().chain(argument).collect()
             }
-            Self::Jump(_) | Self::GetAddr { .. } => Vec::new(),
+            Self::Atomic {
+                ptr,
+                value,
+                expected,
+                ..
+            } => [ptr].into_iter().chain(value).chain(expected).collect(),
+            Self::Jump(_) | Self::GetAddr { .. } | Self::Fence(_) => Vec::new(),
         }
     };
 }
@@ -206,7 +248,9 @@ macro_rules! sources {
 macro_rules! target {
     ($op:expr) => {
         match $op {
-            Self::Call { dst, .. } => dst.into_iter().next(),
+            Self::Call { dst, .. } | Self::Atomic { dst, .. } => {
+                dst.into_iter().next()
+            }
             Self::Unary { dst, .. }
             | Self::Copy { dst, .. }
             | Self::CopyToOffset { dst, .. }
@@ -219,6 +263,7 @@ macro_rules! target {
             | Self::AddPtr { dst, .. }
             | Self::Phi { dst, .. } => Some(dst),
             Self::Store { .. }
+            | Self::Fence(_)
             | Self::VaStart { .. }
             | Self::Jump(_)
             | Self::JumpIf { .. }
@@ -243,6 +288,12 @@ macro_rules! jump_labels {
 }
 
 impl Op {
+    // Whether other threads could have written to memory by the end of this, or be
+    // able to see what was written before it.
+    pub fn synchronises(&self) -> bool {
+        matches!(self, Self::Atomic { .. } | Self::Fence(_))
+    }
+
     pub fn is_comparison(&self) -> bool {
         match self {
             Self::Unary { op, .. } => *op == UnaryOp::Not,
@@ -894,6 +945,11 @@ impl<'a> TacGenerator<'a> {
             let stored = self.store_bits(place.base, bits, ty, src);
             return Base::Object(stored).into();
         }
+        if is_atomic(ty) {
+            let ptr = self.address(place.base, ty);
+            self.atomic_store(ptr, ty, src, MemoryOrder::SeqCst);
+            return Base::Object(src).into();
+        }
 
         let ty = ty.clone();
         let is_volatile = is_volatile(&ty);
@@ -1125,6 +1181,10 @@ impl<'a> TacGenerator<'a> {
     fn pre_step(&mut self, op: BinaryOp, ty: &TypeRef, lhs: AstId) -> TacId {
         let loc = self.expr(lhs);
         let loc_ty = self.type_of(lhs);
+        if is_atomic(&loc_ty) {
+            let ptr = self.address(loc.base, &loc_ty);
+            return self.atomic_step(op, ty, ptr).1;
+        }
         let val = self.convert(loc, &loc_ty);
 
         let new_val = self.step(op, ty, val);
@@ -1141,6 +1201,10 @@ impl<'a> TacGenerator<'a> {
     fn post_step(&mut self, op: BinaryOp, ty: &TypeRef, lhs: AstId) -> TacId {
         let loc = self.expr(lhs);
         let loc_ty = self.type_of(lhs);
+        if is_atomic(&loc_ty) {
+            let ptr = self.address(loc.base, &loc_ty);
+            return self.atomic_step(op, ty, ptr).0;
+        }
         let val = self.convert(loc, &loc_ty);
 
         let old_val = self.tmp_var(ty.clone());
@@ -1238,6 +1302,17 @@ impl<'a> TacGenerator<'a> {
 
         let loc = self.expr(object);
         let loc_ty = self.type_of(object);
+        if is_atomic(&loc_ty) {
+            let ptr = self.address(loc.base, &loc_ty);
+            let ty = unqualified_type(&loc_ty);
+            let lhs_ty = self.type_of(left);
+            let rhs_ty = self.type_of(right);
+            let op_ty = self.type_of(inner);
+            let rhs_val = self.expr_and_convert(right);
+            let tys = [&lhs_ty, &rhs_ty, &op_ty];
+            let new = self.atomic_assign(op, ptr, &ty, tys, rhs_val);
+            return Base::Object(new).into();
+        }
         let val = self.convert(loc, &loc_ty);
         let val = self.cast(&loc_ty, &self.type_of(left), val);
         let rhs_val = self.expr_and_convert(right);
@@ -1668,7 +1743,17 @@ impl<'a> TacGenerator<'a> {
     }
 
     fn addr_of(&mut self, ptr_ty: &TypeRef, object: AstId) -> TacId {
-        let (src, off) = match self.expr(object).base {
+        let base = self.expr(object).base;
+        self.pointer_to(ptr_ty, base)
+    }
+
+    // The address of something, given its type.
+    fn address(&mut self, base: Base, ty: &TypeRef) -> TacId {
+        self.pointer_to(&pointer_type(ty), base)
+    }
+
+    fn pointer_to(&mut self, ptr_ty: &TypeRef, base: Base) -> TacId {
+        let (src, off) = match base {
             Base::Object(object) => (object, 0),
             Base::Part(object, off) => (object, off),
             Base::Pointer(ptr) => return ptr,
@@ -1693,6 +1778,10 @@ impl<'a> TacGenerator<'a> {
     fn convert(&mut self, place: Place, ty: &TypeRef) -> TacId {
         if let Some(bits) = place.bits {
             return self.load_bits(place.base, bits, ty);
+        }
+        if is_atomic(ty) && !is_void_type(ty) {
+            let ptr = self.address(place.base, ty);
+            return self.atomic_load(ptr, ty, MemoryOrder::SeqCst);
         }
         if let Base::Object(value) = place.base
             && !is_volatile(ty)
@@ -1752,7 +1841,11 @@ impl<'a> TacGenerator<'a> {
 
     fn expr_and_convert(&mut self, lhs: AstId) -> TacId {
         let operand = self.expr(lhs);
-        let ty = self.type_of(lhs);
+        let mut ty = self.type_of(lhs);
+        // An initialiser has the type of the object, but isn't one.
+        if is_atomic(&ty) && !is_lvalue(self.ast, lhs) {
+            ty = unqualified_type(&ty);
+        }
 
         self.convert(operand, &ty)
     }
@@ -1826,24 +1919,8 @@ impl<'a> TacGenerator<'a> {
                 self.emit_op(Op::VaArg { ty, list, dst });
                 dst
             }
-            // Loading or storing a scalar is always atomic. It's done as a
-            // volatile access so that it isn't optimised away.
-            AstKind::AtomicLoad { pointer } => {
-                let src = self.expr_and_convert(*pointer);
-                let dst = self.tmp_var(ty.clone());
-                let ty = qualified_type(&ty, VOLATILE);
-                self.emit_op(Op::Load { ty, src, dst });
-                dst
-            }
-            AstKind::AtomicStore { pointer, value } => {
-                let dst = self.expr_and_convert(*pointer);
-                let src = self.expr_and_convert(*value);
-                self.emit_op(Op::Store {
-                    ty: qualified_type(&self.type_of(*value), VOLATILE),
-                    src,
-                    dst,
-                });
-                self.tmp_var(ty)
+            AstKind::Atomic { function, args } => {
+                self.atomic_builtin(&ty, *function, args)
             }
             AstKind::Capability {
                 function,

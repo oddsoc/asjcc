@@ -32,7 +32,7 @@ use crate::errors::TypeCheckingError::*;
 use crate::errors::{Error, ErrorClass::TypeChecking, TypeCheckingError};
 use crate::expr::{is_function_name, is_lvalue, is_null_pointer_const_expr};
 use crate::symtab::*;
-use crate::tokenising::{CapabilityFn, Encoding};
+use crate::tokenising::{AtomicFn, CapabilityFn, Encoding};
 use crate::walk::Pass;
 
 pub type TypeRef = Rc<Type>;
@@ -47,7 +47,9 @@ const IS_ARITHMETIC: u8 = 1 << 2;
 pub const CONST: u8 = 1 << 3;
 pub const VOLATILE: u8 = 1 << 4;
 pub const RESTRICT: u8 = 1 << 5;
-const QUALIFIERS: u8 = CONST | VOLATILE | RESTRICT;
+// Unlike the others, this makes a different type.
+pub const ATOMIC: u8 = 1 << 6;
+const QUALIFIERS: u8 = CONST | VOLATILE | RESTRICT | ATOMIC;
 
 #[derive(Debug, Clone)]
 pub struct Type {
@@ -300,7 +302,7 @@ impl StructType {
             let inner = def.member(name)?;
 
             Some(Member {
-                ty: qualified_type(&inner.ty, qualifiers_of(&member.ty)),
+                ty: qualified_type(&inner.ty, member_qualifiers(&member.ty)),
                 offset: member.offset + inner.offset,
                 bits: inner.bits.map(|bits| BitField {
                     start: member.offset * 8 + bits.start,
@@ -394,6 +396,7 @@ pub fn string_type(encoding: Encoding, bytes: &[u8]) -> TypeRef {
 // Whether a string can initialise an array which has elements of a type.
 pub fn is_string_element(encoding: Encoding, ty: &TypeRef) -> bool {
     match encoding {
+        _ if is_atomic(ty) => false,
         Encoding::Plain | Encoding::Utf8 => is_char_type(ty),
         _ => is_unqualified_match(ty, &encoded_char_type(encoding)),
     }
@@ -480,12 +483,20 @@ pub fn size_of(ty: &TypeRef) -> usize {
 }
 
 pub fn alignment_of(ty: &TypeRef) -> usize {
-    match &ty.kind {
+    let alignment = match &ty.kind {
         TypeKind::Struct(def) => {
             let alignment = def.layout.get().map_or(1, |l| l.alignment);
             alignment.max(def.name_alignment.get())
         }
         _ => ty.alignment,
+    };
+
+    // An instruction can only use something in one go if it's aligned.
+    let size = size_of(ty);
+    if is_atomic(ty) && size <= 16 && size.is_power_of_two() {
+        alignment.max(size)
+    } else {
+        alignment
     }
 }
 
@@ -497,6 +508,16 @@ pub fn pointer_type(basetype: &TypeRef) -> TypeRef {
     let size = abi().pointer_size;
     let basetype = Some(basetype.clone());
     new_type(TypeKind::Pointer, basetype, size, size, IS_SCALAR)
+}
+
+pub fn function_type(param_tys: Vec<TypeRef>, return_ty: TypeRef) -> TypeRef {
+    let kind = TypeKind::Function {
+        param_tys,
+        is_variadic: false,
+        has_prototype: true,
+        return_ty,
+    };
+    new_type(kind, None, 1, 8, 0)
 }
 
 pub fn struct_type(def: &StructRef) -> TypeRef {
@@ -541,6 +562,11 @@ pub fn qualifiers_of(ty: &TypeRef) -> u8 {
     ty.flags & QUALIFIERS
 }
 
+// Those which each member of a struct or union has as well.
+fn member_qualifiers(ty: &TypeRef) -> u8 {
+    qualifiers_of(ty) & !ATOMIC
+}
+
 pub fn qualified_type(ty: &TypeRef, qualifiers: u8) -> TypeRef {
     if qualifiers == 0 {
         return ty.clone();
@@ -565,6 +591,10 @@ pub fn unqualified_type(ty: &TypeRef) -> TypeRef {
     let mut ty = Type::clone(ty);
     ty.flags &= !QUALIFIERS;
     Rc::new(ty)
+}
+
+pub fn is_atomic(ty: &TypeRef) -> bool {
+    ty.flags & ATOMIC != 0
 }
 
 pub fn is_volatile(ty: &TypeRef) -> bool {
@@ -615,10 +645,13 @@ fn is_pointee_match(ty0: &TypeRef, ty1: &TypeRef) -> bool {
 }
 
 fn common_pointee(ty0: &TypeRef, ty1: &TypeRef) -> Option<TypeRef> {
-    composite_type(
-        &unqualified_type(&as_base_type(ty0)),
-        &unqualified_type(&as_base_type(ty1)),
-    )
+    let [ty0, ty1] = [ty0, ty1].map(|ty| kept_type(&as_base_type(ty)));
+    composite_type(&ty0, &ty1)
+}
+
+// The type without the qualifiers which don't make it a different one.
+fn kept_type(ty: &TypeRef) -> TypeRef {
+    qualified_type(&unqualified_type(ty), qualifiers_of(ty) & ATOMIC)
 }
 
 // Combines what's known from two declarations of the same thing, such as the
@@ -771,8 +804,10 @@ pub fn is_void_type(ty: &TypeRef) -> bool {
     matches!(ty.kind, TypeKind::Void)
 }
 
+// Whether it can point to anything, which a pointer to atomic void can't.
 pub fn is_void_pointer_type(ty: &TypeRef) -> bool {
-    is_pointer_type(ty) && is_void_type(&as_base_type(ty))
+    let base = as_base_type(ty);
+    is_pointer_type(ty) && is_void_type(&base) && !is_atomic(&base)
 }
 
 pub fn is_complete_type(ty: &TypeRef) -> bool {
@@ -955,7 +990,7 @@ fn assign_to(
         check(arena, id, is_pointer, CannotConvertTypeForAssign)?;
 
         let discarded = qualifiers_of(&as_base_type(from_ty))
-            & !qualifiers_of(&as_base_type(ty));
+            & !(qualifiers_of(&as_base_type(ty)) | ATOMIC);
         check(arena, id, discarded == 0, DiscardedQualifier)?;
     }
 
@@ -986,12 +1021,12 @@ fn get_common_pointer_type(
         // This points to something with the qualifiers of both.
         let base_ty0 = as_base_type(&ty0);
         let base_ty1 = as_base_type(&ty1);
-        let base_ty = if is_void_type(&base_ty1) {
-            base_ty1.clone()
-        } else {
-            common_pointee(&ty0, &ty1).unwrap_or(base_ty0.clone())
-        };
-        let qualifiers = qualifiers_of(&base_ty0) | qualifiers_of(&base_ty1);
+        let base_ty = common_pointee(&ty0, &ty1).unwrap_or(void_type());
+        let mut qualifiers =
+            qualifiers_of(&base_ty0) | qualifiers_of(&base_ty1);
+        if !is_atomic(&base_ty) {
+            qualifiers &= !ATOMIC;
+        }
 
         Ok(pointer_type(&qualified_type(&base_ty, qualifiers)))
     } else {
@@ -1298,10 +1333,11 @@ impl TypeAnnotator {
                 let is_same = params.len() == param_tys.len()
                     && params.iter().zip(param_tys).all(|(&param, ty)| {
                         let param_ty = type_of(arena, param);
-                        is_same_type(
+                        let promoted = qualified_type(
                             &promoted_param_type(&param_ty),
-                            &unqualified_type(ty),
-                        )
+                            qualifiers_of(&param_ty) & ATOMIC,
+                        );
+                        is_same_type(&promoted, &kept_type(ty))
                     });
 
                 check(arena, node, is_same, TypeMismatch)?;
@@ -1604,7 +1640,11 @@ impl TypeAnnotator {
                     let error = NoSuchMember(name.to_string());
                     return Err(type_error(arena, id, error));
                 };
-                qualified_type(&member.ty, qualifiers_of(&ty))
+                if is_atomic(&ty) {
+                    let warning = type_error(arena, id, AtomicMember);
+                    arena.warnings.push(warning);
+                }
+                qualified_type(&member.ty, member_qualifiers(&ty))
             }
 
             AstKind::Subscript { left, right } => {
@@ -1757,16 +1797,8 @@ impl TypeAnnotator {
                 unqualified_type(&ty)
             }
 
-            AstKind::AtomicLoad { pointer } => {
-                return self.atomic(arena, symtab, *pointer);
-            }
-
-            AstKind::AtomicStore { pointer, value } => {
-                let ty = self.atomic(arena, symtab, *pointer)?;
-                expect_modifiable(arena, id, &ty)?;
-                self.value(arena, symtab, *value)?;
-                assign_to(arena, symtab, *value, &ty)?;
-                void_type()
+            AstKind::Atomic { function, args } => {
+                self.atomic(arena, symtab, *function, args)?
             }
 
             AstKind::Capability {
@@ -1915,7 +1947,12 @@ impl TypeAnnotator {
         let mut param_tys = Vec::new();
         for &param in params {
             let ty = self.annotate(arena, symtab, param)?;
-            param_tys.push(converted_type(&ty));
+            let is_kept = is_atomic(&ty) && !is_void_type(&ty);
+            param_tys.push(if is_kept {
+                kept_type(&ty)
+            } else {
+                converted_type(&ty)
+            });
         }
 
         if param_tys.iter().any(is_void_type) {
@@ -1925,7 +1962,11 @@ impl TypeAnnotator {
         }
 
         let return_ty = self.annotate(arena, symtab, *type_spec)?;
-        let return_ty = unqualified_type(&return_ty);
+        let return_ty = if is_void_type(&return_ty) {
+            unqualified_type(&return_ty)
+        } else {
+            kept_type(&return_ty)
+        };
         check(arena, id, !is_array_type(&return_ty), CannotReturnArray)?;
         let is_function = is_function_type(&return_ty);
         check(arena, id, !is_function, CannotReturnFunction)?;
@@ -2003,7 +2044,7 @@ impl TypeAnnotator {
                 None => promote_argument(arena, arg)?,
             }
         }
-        Ok(return_ty.clone())
+        Ok(unqualified_type(return_ty))
     }
 
     // The type which something with linkage has so far. The declarations before
@@ -2060,7 +2101,9 @@ impl TypeAnnotator {
                 size_of(&ty) * 8
             };
 
-            let error = if width.is_some() && !is_int_type(&ty) {
+            let error = if width.is_some() && is_atomic(&ty) {
+                AtomicBitField
+            } else if width.is_some() && !is_int_type(&ty) {
                 InvalidBitFieldType
             } else if width.is_some_and(|width| width > max_width) {
                 BitFieldTooWide
@@ -2131,19 +2174,83 @@ impl TypeAnnotator {
         Ok(ty)
     }
 
-    // Returns the type of the object which is loaded or stored.
     fn atomic(
         &mut self,
         arena: &mut AstArena,
         symtab: &SymTab,
-        pointer: AstId,
+        function: AtomicFn,
+        args: &[AstId],
     ) -> Result<TypeRef, Error> {
-        let ty = self.value(arena, symtab, pointer)?;
-        let object_ty = as_base_type(&ty);
-        let is_valid = is_pointer_type(&ty)
-            && (is_int_type(&object_ty) || is_pointer_type(&object_ty));
-        check(arena, pointer, is_valid, InvalidAtomic)?;
-        Ok(object_ty)
+        let mut tys = Vec::new();
+        for &arg in args {
+            tys.push(self.value(arena, symtab, arg)?);
+        }
+        let (operands, orders) =
+            args.split_at(args.len() - function.nr_orders());
+        for (&order, ty) in orders.iter().zip(&tys[operands.len()..]) {
+            expect_integer(arena, order, ty)?;
+        }
+
+        let pointer = match function {
+            AtomicFn::ThreadFence | AtomicFn::SignalFence => {
+                return Ok(void_type());
+            }
+            AtomicFn::IsLockFree => {
+                expect_integer(arena, args[0], &tys[0])?;
+                let is_pointer = is_pointer_type(&tys[1]);
+                check(arena, args[1], is_pointer, ExpectedPointerType)?;
+                return Ok(bool_type());
+            }
+            _ => args[0],
+        };
+
+        let object_ty = as_base_type(&tys[0]);
+        let is_pointer = is_pointer_type(&tys[0]);
+        let is_simple = is_int_type(&object_ty) || is_pointer_type(&object_ty);
+        if matches!(function, AtomicFn::LoadPlain | AtomicFn::StorePlain) {
+            check(arena, pointer, is_pointer && is_simple, InvalidAtomic)?;
+        } else {
+            let is_valid = is_pointer
+                && is_atomic(&object_ty)
+                && is_complete_type(&object_ty);
+            check(arena, pointer, is_valid, ExpectedAtomicPointer)?;
+        }
+        if !matches!(function, AtomicFn::LoadPlain | AtomicFn::Load) {
+            expect_modifiable(arena, pointer, &object_ty)?;
+        }
+
+        let ty = unqualified_type(&object_ty);
+        match function {
+            AtomicFn::FetchAdd | AtomicFn::FetchSub => {
+                check(arena, pointer, is_simple, InvalidAtomic)?;
+                expect_arithmetic_pointer(arena, pointer, &ty)?;
+                if is_pointer_type(&ty) {
+                    expect_integer(arena, args[1], &tys[1])?;
+                    cast_to(arena, args[1], &long_type(true));
+                } else {
+                    assign_to(arena, symtab, args[1], &ty)?;
+                }
+            }
+            AtomicFn::FetchAnd | AtomicFn::FetchOr | AtomicFn::FetchXor => {
+                expect_integer(arena, pointer, &ty)?;
+                assign_to(arena, symtab, args[1], &ty)?;
+            }
+            AtomicFn::CompareExchange => {
+                assign_to(arena, symtab, args[1], &pointer_type(&ty))?;
+                assign_to(arena, symtab, args[2], &ty)?;
+                return Ok(bool_type());
+            }
+            _ => {
+                if let Some(&value) = operands.get(1) {
+                    assign_to(arena, symtab, value, &ty)?;
+                }
+            }
+        }
+
+        Ok(match function {
+            AtomicFn::Store | AtomicFn::StorePlain => void_type(),
+            _ => ty,
+        })
     }
 
     fn binary(

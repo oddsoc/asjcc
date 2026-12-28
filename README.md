@@ -119,6 +119,12 @@ Link against an external library:
 asjcc -lm -o math_app main.c
 ```
 
+Programs with `_Atomic` objects which are too large for the processor to use in one go, such as a `long double`, need libatomic, as they do with gcc:
+
+```bash
+asjcc -latomic -o program main.c
+```
+
 Compile for 64-bit RISC-V, and run the result with QEMU. This needs a cross compiler, `riscv64-linux-gnu-gcc`, to assemble and link, and its C library's headers in `/usr/riscv64-linux-gnu/include`:
 
 ```bash

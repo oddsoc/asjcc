@@ -135,6 +135,17 @@ fn fmt_op(operands: &Operands, op: &Op) -> String {
             let name = binary_name(*op, src_size, dst_size);
             format!("{name} {}, {}", fmt(src), fmt(dst))
         }
+        Op::Locked(op, src, dst) => {
+            let name = match op {
+                // This one is always locked.
+                Locked::Exchange => "xchg",
+                Locked::Add => "lock xadd",
+                Locked::CompareExchange => "lock cmpxchg",
+            };
+            let suffix = int_suffix(operands.size(*src));
+            format!("{name}{suffix} {}, {}", fmt(src), fmt(dst))
+        }
+        Op::Fence => "mfence".to_string(),
         Op::Setcc(cond, dst) => format!("set{cond} {}", fmt(dst)),
         Op::Cqo(8) => "cqo".to_string(),
         Op::Cqo(_) => "cdq".to_string(),

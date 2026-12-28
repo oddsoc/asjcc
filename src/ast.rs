@@ -30,7 +30,7 @@ use crate::errors::{
 };
 use crate::long_double::LongDouble;
 use crate::symtab::*;
-use crate::tokenising::{CapabilityFn, Encoding, Token};
+use crate::tokenising::{AtomicFn, CapabilityFn, Encoding, Token};
 use crate::types::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -364,12 +364,10 @@ pub enum AstKind {
         type_spec: AstId,
         alignment: usize,
     },
-    AtomicLoad {
-        pointer: AstId,
-    },
-    AtomicStore {
-        pointer: AstId,
-        value: AstId,
+    // One of the builtin functions which are atomic.
+    Atomic {
+        function: AtomicFn,
+        args: Vec<AstId>,
     },
     // One of the builtin functions which use capabilities.
     Capability {

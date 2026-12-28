@@ -38,12 +38,13 @@ use crate::tokenising::TokenTag;
 // directory with this name.
 const OWN_DIRECTORY: &str = "<asjcc>";
 
-const OWN_HEADERS: [(&str, &str); 9] = [
+const OWN_HEADERS: [(&str, &str); 10] = [
     ("cheriintrin.h", include_str!("../../include/cheriintrin.h")),
     ("float.h", include_str!("../../include/float.h")),
     ("iso646.h", include_str!("../../include/iso646.h")),
     ("stdalign.h", include_str!("../../include/stdalign.h")),
     ("stdarg.h", include_str!("../../include/stdarg.h")),
+    ("stdatomic.h", include_str!("../../include/stdatomic.h")),
     ("stdbool.h", include_str!("../../include/stdbool.h")),
     ("stddef.h", include_str!("../../include/stddef.h")),
     ("stdnoreturn.h", include_str!("../../include/stdnoreturn.h")),
@@ -479,7 +480,6 @@ impl Preprocessor {
                 let tag = self.constant(operand, self.text(operand));
                 matches!(tag, Ok(TokenTag::Builtin(_)))
             }
-            // There isn't an _Atomic, but there are atomic loads and stores.
             Builtin::HasExtension => matches!(
                 self.text(operand),
                 "c_atomic" | "c_generic_selections" | "c_static_assert"

@@ -404,6 +404,7 @@ impl Types {
         let qualifiers = qualifiers_of(ty);
         if qualifiers != 0 {
             let mut id = self.get(&unqualified_type(ty));
+            // This version of DWARF has nothing for an atomic type.
             for (qualifier, tag) in [
                 (RESTRICT, Tag::RestrictType),
                 (VOLATILE, Tag::VolatileType),

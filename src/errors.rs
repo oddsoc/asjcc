@@ -220,7 +220,6 @@ errors! {
             "tag '{name}' has already been declared",
         EmptyMemberList => "a struct or union must have at least one member",
         UnsupportedAttribute(name: String) => "unsupported attribute '{name}'",
-        UnsupportedMemoryOrder => "unsupported memory order",
         UnsupportedAlignment => "unsupported alignment",
         InvalidThreadLocal =>
             "only variables with static storage can be thread-local",
@@ -281,6 +280,7 @@ errors! {
         TooManyArguments => "too many arguments",
         BitFieldTooWide => "bit-field is wider than its type",
         InvalidBitFieldType => "bit-field doesn't have an integer type",
+        AtomicBitField => "bit-fields can't be atomic",
         AddressOfBitField => "cannot take the address of a bit-field",
         SizeOfBitField => "cannot take the size of a bit-field",
         ExpectedVaList => "expected a va_list",
@@ -288,6 +288,10 @@ errors! {
         ExpectedCapability => "expected a pointer or a __uintcap_t",
         InvalidAtomic =>
             "expected a pointer to an integer or to another pointer",
+        ExpectedAtomicPointer => "expected a pointer to an atomic object",
+        AtomicMember =>
+            "using a member of an atomic struct or union is undefined, unlike \
+             copying all of it",
         NotVariadic => "va_start used in a function which isn't variadic",
         TooFewArguments => "too few arguments",
         FunctionArray => "cannot have an array of functions",

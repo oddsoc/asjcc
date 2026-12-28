@@ -28,7 +28,9 @@ use super::mir::*;
 use super::regalloc::allocate;
 use crate::abi::{STACK_ALIGNMENT, abi};
 use crate::air::ssa;
-use crate::air::tac::{self, AirStage, Tac, TacArena, TacId, UnaryOp};
+use crate::air::tac::{
+    self, AirStage, AtomicOp, MemoryOrder, Tac, TacArena, TacId, UnaryOp,
+};
 use crate::ast::BinaryOp;
 use crate::debug::{DebugInfo, Storage};
 use crate::mir::addressing::{
@@ -1222,6 +1224,43 @@ impl MirGenerator<'_> {
         self.emit(Op::Ret(regs));
     }
 
+    // Returns where the old value of something in memory is.
+    fn atomic(
+        &mut self,
+        op: AtomicOp,
+        order: MemoryOrder,
+        object: OperandId,
+        value: Option<OperandId>,
+        expected: Option<OperandId>,
+    ) -> Option<OperandId> {
+        let size = self.operands.size(object);
+        let rax = self.operands.reg(Register::Rax, size);
+        let Some(value) = value else {
+            return Some(object);
+        };
+        if op == AtomicOp::Store && order != MemoryOrder::SeqCst {
+            self.mov(value, object);
+            return None;
+        }
+
+        if let Some(expected) = expected {
+            let rcx = self.operands.reg(Register::Rcx, size);
+            self.mov(expected, rax);
+            self.mov(value, rcx);
+            self.emit(Op::Locked(Locked::CompareExchange, rcx, object));
+            return Some(rax);
+        }
+
+        self.mov(value, rax);
+        let op = if op == AtomicOp::Add {
+            Locked::Add
+        } else {
+            Locked::Exchange
+        };
+        self.emit(Op::Locked(op, rax, object));
+        Some(rax)
+    }
+
     fn op(&mut self, op: &tac::Op) {
         match op {
             tac::Op::Capability { .. } => {
@@ -1271,6 +1310,31 @@ impl MirGenerator<'_> {
                 let v0 = self.pointee(*src, size_of(ty));
                 let v1 = self.operand(*dst);
                 self.copy(ty, v0, v1);
+            }
+            tac::Op::Atomic {
+                op,
+                ty,
+                ptr,
+                value,
+                expected,
+                order,
+                dst,
+            } => {
+                let size = size_of(ty);
+                let v0 = self.pointee(*ptr, size);
+                let v1 = value.map(|id| self.operand(id));
+                let v2 = expected.map(|id| self.operand(id));
+                let result = self.atomic(*op, *order, v0, v1, v2);
+                if let (Some(result), Some(dst)) = (result, dst) {
+                    let v3 = self.operand(*dst);
+                    self.mov(result, v3);
+                }
+            }
+            // Memory is already kept in every order but the strictest one.
+            tac::Op::Fence(order) => {
+                if *order == MemoryOrder::SeqCst {
+                    self.emit(Op::Fence);
+                }
             }
             tac::Op::VaStart { list } => self.va_start(*list),
             tac::Op::VaArg { ty, list, dst } => self.va_arg(ty, *list, *dst),

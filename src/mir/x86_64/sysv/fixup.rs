@@ -365,6 +365,10 @@ impl Fixup<'_> {
                 | Binary::XorFp
                 | Binary::CmpFp => self.fp_arithmetic(op, src, dst),
             },
+            Op::Locked(op, src, dst) => {
+                let dst = self.address(dst, Register::R10);
+                self.emit(Op::Locked(op, src, dst));
+            }
             Op::JmpIndirect(target, labels) => {
                 let target = self.address(target, Register::R10);
                 self.emit(Op::JmpIndirect(target, labels));

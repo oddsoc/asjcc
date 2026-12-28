@@ -42,6 +42,8 @@ Operands are constants, variables, temporaries or symbols. Names that the compil
 
 `Phi` only exists between building SSA and handing over to a backend.
 
+`Atomic` loads, stores or changes something in one step, as far as other threads can tell, and `Fence` only keeps memory in order. The optimiser treats both like calls, since another thread can have written to anything by the end of one.
+
 ## Generating it
 
 `TacGenerator` walks the AST. Evaluating an expression gives a location, which isn't always a value. It can be a variable, what a pointer points at, part of a struct, or a bit-field. `convert` turns a location into a value by loading it, and `store_to` writes to one. Assignment, `&` and compound assignment all need the location, and working it out only once is what stops `*p++ += 1` from incrementing twice.
@@ -49,6 +51,10 @@ Operands are constants, variables, temporaries or symbols. Names that the compil
 Taking the address of what a pointer points at gives back the pointer, so `&*p` doesn't load anything.
 
 An access to something `volatile` happens exactly as often as it was written. The other stages leave these alone too.
+
+`src/air/tac/atomics.rs` is for `_Atomic` objects. Adding to an integer is one instruction. Anything else that changes an object is a loop, which works out the new value and stores it if the object still has the old one. A `float` or a small struct is used as an integer of the same size. Objects which are too large for the processor are left to functions from libatomic.
+
+If the memory order given to one of the functions isn't constant, it's taken to be the strictest.
 
 Bit-fields are loaded with the smallest aligned access which covers them. A store only writes the bytes which the field is in, so it can't disturb a neighbouring member that another thread is using.
 

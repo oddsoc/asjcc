@@ -1,0 +1,10 @@
+tests/diagnostics/atomic_pointer_errors.c:6:48: warning: using a member of an atomic struct or union is undefined, unlike copying all of it
+ 4 │  
+ 5 │  int all(_Atomic struct pair *p) { struct pair pair = *p; return pair.a; }
+ 6 │  int member(_Atomic struct pair *p) { return p->a; }
+   │                                                 ^
+tests/diagnostics/atomic_pointer_errors.c:8:36: error: cannot convert type for assignment
+ 6 │  int member(_Atomic struct pair *p) { return p->a; }
+ 7 │  void *any(_Atomic int *p) { return p; }
+ 8 │  _Atomic int *next(int *p) { return p; }
+   │                                     ^

@@ -27,7 +27,9 @@ use super::frame;
 use super::mir::*;
 use crate::abi::{STACK_ALIGNMENT, abi};
 use crate::air::ssa;
-use crate::air::tac::{self, AirStage, Tac, TacArena, TacId, UnaryOp};
+use crate::air::tac::{
+    self, AirStage, AtomicOp, MemoryOrder, Tac, TacArena, TacId, UnaryOp,
+};
 use crate::ast::BinaryOp;
 use crate::mir::addressing::{
     Variables, as_compare_and_jump, pseudo_name, uses_va_start,
@@ -40,7 +42,7 @@ use crate::types::{
     TypeKind, TypeRef, alignment_of, as_base_type, char_type, fits_in_register,
     has_pointer, int_type, is_char_type, is_float_type, is_fp_type,
     is_long_double_type, is_scalar_type, is_signed, long_type, pointer_type,
-    size_of,
+    short_type, signed_char_type, size_of,
 };
 
 // Copies which would need more instructions than this call memcpy.
@@ -1165,6 +1167,42 @@ impl<'a> MirGenerator<'a> {
         self.int_binary(op, lhs, rhs, dst);
     }
 
+    fn atomic(
+        &mut self,
+        op: AtomicOp,
+        ty: &TypeRef,
+        ptr: TacId,
+        value: Option<TacId>,
+        expected: Option<TacId>,
+        dst: Option<TacId>,
+    ) {
+        let size = size_of(ty);
+        // The instructions extend what they load with its sign.
+        let loaded_ty = match size {
+            1 => signed_char_type(),
+            2 => short_type(true),
+            _ => ty.clone(),
+        };
+        let address = self.pointee(ptr);
+        let mut args = vec![(ATOMIC_PTR, self.address_reg(address))];
+        let regs = [ATOMIC_VALUE, ATOMIC_EXPECTED];
+        for (reg, id) in regs.into_iter().zip([value, expected]) {
+            if let Some(id) = id {
+                args.push((reg, self.value_as(id, &loaded_ty)));
+            }
+        }
+        for (reg, value) in args {
+            self.emit(Op::Move(reg, value));
+        }
+        self.emit(Op::Atomic(op, size));
+
+        if let Some(dst) = dst {
+            let target = self.target(dst);
+            self.normalise(target, A0, ty);
+            self.set(dst, target);
+        }
+    }
+
     fn op(&mut self, op: &tac::Op) {
         match op {
             _ if op.is_comparison() => {
@@ -1229,6 +1267,54 @@ impl<'a> MirGenerator<'a> {
                 self.copy_to(ty, address, *src);
             }
             tac::Op::GetAddr { src, dst, .. } => self.get_addr(*src, *dst),
+            tac::Op::Atomic {
+                op: AtomicOp::Load,
+                ptr,
+                order,
+                dst: Some(dst),
+                ..
+            } => {
+                let address = self.pointee(*ptr);
+                if *order == MemoryOrder::SeqCst {
+                    self.emit(Op::Fence("rw", "rw"));
+                }
+                self.copy_from(*dst, address);
+                if *order != MemoryOrder::Relaxed {
+                    self.emit(Op::Fence("r", "rw"));
+                }
+            }
+            tac::Op::Atomic {
+                op: AtomicOp::Store,
+                ty,
+                ptr,
+                value: Some(value),
+                order,
+                ..
+            } => {
+                let address = self.pointee(*ptr);
+                if *order != MemoryOrder::Relaxed {
+                    self.emit(Op::Fence("rw", "w"));
+                }
+                self.copy_to(ty, address, *value);
+                if *order == MemoryOrder::SeqCst {
+                    self.emit(Op::Fence("rw", "rw"));
+                }
+            }
+            tac::Op::Atomic {
+                op,
+                ty,
+                ptr,
+                value,
+                expected,
+                dst,
+                ..
+            } => self.atomic(*op, ty, *ptr, *value, *expected, *dst),
+            tac::Op::Fence(order) => match order {
+                MemoryOrder::Relaxed => {}
+                MemoryOrder::Acquire => self.emit(Op::Fence("r", "rw")),
+                MemoryOrder::Release => self.emit(Op::Fence("rw", "w")),
+                _ => self.emit(Op::Fence("rw", "rw")),
+            },
             tac::Op::VaStart { list } => self.va_start(*list),
             tac::Op::VaArg { ty, list, dst } => self.va_arg(ty, *list, *dst),
             tac::Op::Jump(label) => self.emit(Op::Jump(self.label(*label))),

@@ -45,4 +45,4 @@ For SSA values this starts with the instructions that have an effect, marks what
 
 Variables in memory use liveness: a store is dead if nothing can read it before it's overwritten or the function returns.
 
-Calls, volatile accesses and `va_arg` are never removed.
+Calls, volatile and atomic accesses, and `va_arg` are never removed.

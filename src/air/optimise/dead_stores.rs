@@ -52,7 +52,9 @@ impl Liveness<'_> {
             live.remove(dst);
         }
 
-        if matches!(op, Op::Call { .. } | Op::Load { .. } | Op::VaArg { .. }) {
+        if matches!(op, Op::Call { .. } | Op::Load { .. } | Op::VaArg { .. })
+            || op.synchronises()
+        {
             live.union(&self.aliased);
         }
         if matches!(op, Op::Return(..)) {
@@ -77,6 +79,7 @@ impl Liveness<'_> {
 // Whether setting its target is all that an instruction does.
 fn can_remove(tac: &TacArena, op: &Op) -> bool {
     !matches!(op, Op::Call { .. } | Op::VaArg { .. })
+        && !op.synchronises()
         && !is_volatile_access(tac, op)
 }
 

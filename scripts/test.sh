@@ -34,7 +34,7 @@ check() {
     local file=$1 program
     program=$OUT/$(basename "$file" .c)
     shift
-    $cc $flags -o $program "$@" $(files_of $file) -lm && $emulator $program \
+    $cc $flags -o $program "$@" $(files_of $file) -lm -latomic && $emulator $program \
         || fail "$file with $flags $* ($?)"
 }
 

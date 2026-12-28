@@ -37,9 +37,78 @@ pub enum BuiltinFn {
     VaEnd,
     VaArg,
     OffsetOf,
-    AtomicLoad,
-    AtomicStore,
+    Atomic(AtomicFn),
     Capability(CapabilityFn),
+}
+
+// Those which use an object in one step, as far as other threads can tell. The
+// ones which start with __c11 are only for atomic objects.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum AtomicFn {
+    LoadPlain,
+    StorePlain,
+    Load,
+    Store,
+    Exchange,
+    CompareExchange,
+    FetchAdd,
+    FetchSub,
+    FetchAnd,
+    FetchOr,
+    FetchXor,
+    ThreadFence,
+    SignalFence,
+    IsLockFree,
+}
+
+impl AtomicFn {
+    const ALL: [(Self, &'static str); 14] = [
+        (Self::LoadPlain, "__atomic_load_n"),
+        (Self::StorePlain, "__atomic_store_n"),
+        (Self::Load, "__c11_atomic_load"),
+        (Self::Store, "__c11_atomic_store"),
+        (Self::Exchange, "__c11_atomic_exchange"),
+        (
+            Self::CompareExchange,
+            "__c11_atomic_compare_exchange_strong",
+        ),
+        (Self::FetchAdd, "__c11_atomic_fetch_add"),
+        (Self::FetchSub, "__c11_atomic_fetch_sub"),
+        (Self::FetchAnd, "__c11_atomic_fetch_and"),
+        (Self::FetchOr, "__c11_atomic_fetch_or"),
+        (Self::FetchXor, "__c11_atomic_fetch_xor"),
+        (Self::ThreadFence, "__c11_atomic_thread_fence"),
+        (Self::SignalFence, "__c11_atomic_signal_fence"),
+        (Self::IsLockFree, "__atomic_is_lock_free"),
+    ];
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        let entry = Self::ALL.iter().find(|entry| entry.1 == name);
+        entry.map(|entry| entry.0)
+    }
+
+    pub fn name(self) -> &'static str {
+        Self::ALL[self as usize].1
+    }
+
+    pub fn nr_args(self) -> usize {
+        match self {
+            Self::ThreadFence | Self::SignalFence => 1,
+            Self::LoadPlain | Self::Load | Self::IsLockFree => 2,
+            Self::CompareExchange => 5,
+            _ => 3,
+        }
+    }
+
+    // How many of the arguments at the end say how it's ordered with the rest of
+    // the program.
+    pub fn nr_orders(self) -> usize {
+        match self {
+            Self::IsLockFree => 0,
+            Self::CompareExchange => 2,
+            _ => 1,
+        }
+    }
 }
 
 // Those which use capabilities, for the targets which have them.
@@ -117,8 +186,7 @@ impl std::fmt::Display for BuiltinFn {
             BuiltinFn::VaEnd => "__builtin_va_end",
             BuiltinFn::VaArg => "__builtin_va_arg",
             BuiltinFn::OffsetOf => "__builtin_offsetof",
-            BuiltinFn::AtomicLoad => "__atomic_load_n",
-            BuiltinFn::AtomicStore => "__atomic_store_n",
+            BuiltinFn::Atomic(function) => function.name(),
             BuiltinFn::Capability(function) => function.name(),
         };
         write!(f, "{name}")
@@ -216,6 +284,7 @@ pub enum TokenTag {
     Extension,
     Attribute,
     AlignAs,
+    Atomic,
     AlignOf,
     Generic,
     StaticAssert,
@@ -394,6 +463,7 @@ impl std::fmt::Display for TokenTag {
             TokenTag::Extension => write!(f, "__extension__"),
             TokenTag::Attribute => write!(f, "__attribute__"),
             TokenTag::AlignAs => write!(f, "_Alignas"),
+            TokenTag::Atomic => write!(f, "_Atomic"),
             TokenTag::AlignOf => write!(f, "_Alignof"),
             TokenTag::Generic => write!(f, "_Generic"),
             TokenTag::ThreadLocal => write!(f, "_Thread_local"),

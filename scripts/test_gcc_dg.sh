@@ -230,7 +230,7 @@ leave_out("unclear") if $status != 0;
 my $runs = $kind eq "run" || $kind eq "link";
 if ($runs) {
     ($status) = run(@gcc, "-fsanitize=undefined,address",
-        "-fno-sanitize-recover=all", "-w", "-o", "test", $base, "-lm");
+        "-fno-sanitize-recover=all", "-w", "-o", "test", $base, "-lm", "-latomic");
     ($status) = run("./test") if $status == 0 && $kind eq "run";
     leave_out("undefined") if $status != 0;
 }
@@ -240,7 +240,7 @@ for my $optimize ([], ["--optimize"]) {
     my @output = $kind eq "preprocess" ? ("-E")
         : $runs ? ("-o", "test") : ("-c", "-o", "test.o");
     ($status, $output) = run(@cc, @options, @$optimize, @output, $base,
-        $runs ? "-lm" : ());
+        $runs ? ("-lm", "-latomic") : ());
     if ($status != 0) {
         $accepted = 0;
         my ($line) = $output =~ /\Q$base\E:(\d+):(?:\d+:)? error/;

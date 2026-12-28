@@ -40,6 +40,10 @@ A load can add a 12-bit constant to a register and that's all. `Address` is a ba
 
 Offsets aren't checked when instructions are being chosen, because where things are on the stack isn't settled. `frame.rs` splits up any that don't fit.
 
+## Atomic instructions
+
+These use fixed registers, as if they were calls. A loop with `lr` and `sc` can't have anything else in it, such as loading a value from the stack, so it's a single instruction until it's written as assembly. There aren't any for less than a word without CHERI, so those change part of the word which the object is in.
+
 ## long double
 
 It's IEEE quad precision, which the hardware doesn't have, so every operation is a call to a library function such as `__addtf3`. libgcc has them. Values are kept in memory and passed as two integer registers each. Negating one only flips a bit, so that's done directly.

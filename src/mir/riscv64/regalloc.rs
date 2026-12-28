@@ -22,6 +22,7 @@
  */
 
 use super::mir::*;
+use crate::air::tac::AtomicOp;
 use crate::flow::Flow;
 use crate::mir::regalloc::{self, Location, NodeId, OpInfo, Registers};
 
@@ -84,6 +85,16 @@ fn op_info(op: &Op) -> OpInfo {
             info.reads.extend(args.iter().filter_map(|r| reg_node(*r)));
             info.writes = (0..NR_REGS)
                 .filter(|node| !(REGISTERS.is_callee_saved)(*node))
+                .collect();
+        }
+        Op::Atomic(op, _) => {
+            let mut regs = vec![ATOMIC_PTR, ATOMIC_VALUE];
+            if *op == AtomicOp::CompareExchange {
+                regs.push(ATOMIC_EXPECTED);
+            }
+            info.reads = regs.into_iter().filter_map(reg_node).collect();
+            info.writes = (0..NR_ATOMIC_REGS)
+                .filter_map(|i| reg_node(int_arg(i)))
                 .collect();
         }
         Op::Return(results) => {

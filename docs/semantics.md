@@ -28,6 +28,8 @@ This gives every expression a type and checks that operands make sense. Where C 
 
 The declarations of each function and variable with linkage are compared at the end, by `verify_decls`. It can't be done as they're reached because a later declaration can complete the type of an earlier one, as with `extern int a[];` and `int a[10];`. If several are wrong, the first one in the file is reported.
 
+`_Atomic` is kept with the qualifiers, and is dropped along with them when a value is read. Unlike the others it makes a different type, so `_Atomic int *` can't be converted to `int *`, and it can need more alignment. `<stdatomic.h>` is made of builtin functions, which are checked here too.
+
 ## The analyser
 
 `src/semantics.rs` checks what's left: names that don't exist, assigning to something that isn't an lvalue, a `break` outside a loop, a `goto` without a label, two cases with the same value, a static initialiser that isn't constant, an `inline` function that uses something `static` when another file has to define it too.

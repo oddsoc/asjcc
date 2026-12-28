@@ -46,7 +46,9 @@ pub struct TokeniserIter<'a, 'buf> {
     tokeniser: &'a mut Tokeniser<'buf>,
 }
 
-pub use crate::token::{BuiltinFn, CapabilityFn, Encoding, Token, TokenTag};
+pub use crate::token::{
+    AtomicFn, BuiltinFn, CapabilityFn, Encoding, Token, TokenTag,
+};
 
 type Tag = TokenTag;
 
@@ -110,6 +112,7 @@ fn keyword_map(ident: &str, standard: Standard) -> Tag {
         "__extension__" => Extension,
         "__attribute" | "__attribute__" => Attribute,
         "_Alignas" => AlignAs,
+        "_Atomic" => Atomic,
         "_Generic" => Generic,
         "_Thread_local" | "__thread" => ThreadLocal,
         "_Static_assert" => StaticAssert,
@@ -121,11 +124,19 @@ fn keyword_map(ident: &str, standard: Standard) -> Tag {
         "__builtin_va_end" => Builtin(BuiltinFn::VaEnd),
         "__builtin_va_arg" => Builtin(BuiltinFn::VaArg),
         "__builtin_offsetof" => Builtin(BuiltinFn::OffsetOf),
-        "__atomic_load_n" => Builtin(BuiltinFn::AtomicLoad),
-        "__atomic_store_n" => Builtin(BuiltinFn::AtomicStore),
         "__func__" | "__FUNCTION__" => FunctionName,
-        _ => capability_fn(ident).unwrap_or(Identifier),
+        _ => atomic_fn(ident)
+            .or_else(|| capability_fn(ident))
+            .unwrap_or(Identifier),
     }
+}
+
+fn atomic_fn(ident: &str) -> Option<Tag> {
+    if !ident.starts_with("__") || !ident.contains("atomic_") {
+        return None;
+    }
+    let function = AtomicFn::from_name(ident)?;
+    Some(Tag::Builtin(BuiltinFn::Atomic(function)))
 }
 
 fn capability_fn(ident: &str) -> Option<Tag> {

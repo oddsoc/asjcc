@@ -258,10 +258,22 @@ pub enum Binary {
     CmpFp,
 }
 
+// These use memory in one step. The first two swap in the old value of it, and the
+// last compares it with what's in rax, which is given the old value.
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum Locked {
+    Exchange,
+    Add,
+    CompareExchange,
+}
+
 #[derive(Debug, PartialEq, Clone)]
 pub enum Op {
     Unary(Unary, OperandId),
     Binary(Binary, OperandId, OperandId),
+    // The first operand is a register, and the second is in memory.
+    Locked(Locked, OperandId, OperandId),
+    Fence,
     Setcc(CondCode, OperandId),
     Cqo(usize),
     Fpu(FpuOp),

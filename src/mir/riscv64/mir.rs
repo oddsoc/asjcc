@@ -21,7 +21,7 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
-use crate::air::tac::CapabilityOp;
+use crate::air::tac::{AtomicOp, CapabilityOp};
 use crate::mir::data;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -56,6 +56,12 @@ pub const ADDRESS_SCRATCH: Reg = Reg::X(31);
 // target needs that. It's kept in the other one until the frame is ready.
 pub const STACK_ARGS_PTR: Reg = Reg::X(31);
 pub const ARGS_PTR: Reg = Reg::X(5);
+
+// What an atomic instruction uses. The old value ends up in the first of these.
+pub const ATOMIC_PTR: Reg = A0;
+pub const ATOMIC_VALUE: Reg = A1;
+pub const ATOMIC_EXPECTED: Reg = Reg::X(12);
+pub const NR_ATOMIC_REGS: usize = 8;
 
 pub fn int_arg(idx: usize) -> Reg {
     Reg::X(10 + idx as u8)
@@ -251,6 +257,11 @@ pub enum Op {
         address: Address,
         size: usize,
     },
+    // Uses the registers above, with the size of what's in memory. The rest of the
+    // ones for arguments are used while doing so.
+    Atomic(AtomicOp, usize),
+    // The kinds of access which have to be before it, and after it.
+    Fence(&'static str, &'static str),
     // The registers are the ones which hold arguments. If the target gives
     // functions a capability for those on the stack, this also has their size.
     Call(Callee, Vec<Reg>, Option<usize>),
@@ -346,6 +357,8 @@ impl Op {
                 visit(rhs, Read);
             }
             Self::Call(Callee::Sym(_), ..)
+            | Self::Atomic(..)
+            | Self::Fence(..)
             | Self::Jump(_)
             | Self::Return(_) => {}
         }
