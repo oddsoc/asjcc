@@ -27,6 +27,7 @@ use super::{VarId, Vars, is_interchangeable, is_volatile_access};
 use crate::air::cfg;
 use crate::air::tac::*;
 use crate::bitset::BitSet;
+use crate::types::*;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Value {
@@ -407,8 +408,49 @@ fn replace_values(
     changed || body.len() != len
 }
 
+// Loading what's at the address of a variable is only a copy from it, and storing
+// there is a copy to it.
+fn replace_pointers(tac: &mut TacArena, body: &[TacId], vars: &Vars) -> bool {
+    let mut addresses: HashMap<VarId, TacId> = HashMap::new();
+    for op in tac.ops(body) {
+        if let Op::GetAddr { src, dst } = op
+            && let Some(ptr) = vars.value(*dst)
+        {
+            addresses.insert(ptr, *src);
+        }
+    }
+
+    // The variable which a pointer points at, if this type uses all of it.
+    let pointed_at = |tac: &TacArena, ptr: TacId, ty: &TypeRef| {
+        let var = *addresses.get(&vars.value(ptr)?)?;
+        let var_ty = tac.operand_type(var);
+        (!is_array_type(&var_ty) && is_interchangeable(ty, &var_ty))
+            .then_some(var)
+    };
+
+    let mut changed = false;
+    for id in body {
+        let (src, dst) = match tac.op(*id) {
+            Some(op) if is_volatile_access(tac, op) => continue,
+            Some(Op::Load { ty, src, dst }) => {
+                (pointed_at(tac, *src, ty), Some(*dst))
+            }
+            Some(Op::Store { ty, src, dst }) => {
+                (Some(*src), pointed_at(tac, *dst, ty))
+            }
+            _ => continue,
+        };
+        if let (Some(src), Some(dst)) = (src, dst) {
+            tac.arena[id.0] = Tac::Op(Op::Copy { src, dst });
+            changed = true;
+        }
+    }
+    changed
+}
+
 pub fn run(tac: &mut TacArena, body: &mut Vec<TacId>, vars: &Vars) -> bool {
-    let changed = replace_values(tac, body, vars);
+    let mut changed = replace_values(tac, body, vars);
+    changed |= replace_pointers(tac, body, vars);
     replace_in_memory(tac, body, vars) || changed
 }
 

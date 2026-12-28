@@ -36,18 +36,20 @@ use crate::types::*;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AstId(pub usize);
 
-// Changes to the layout of a struct or one of its members.
+// Changes to a function, or to the layout of a struct or one of its members.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Attributes {
     pub is_packed: bool,
     // This is zero if there isn't one.
     pub alignment: usize,
+    pub is_noinline: bool,
 }
 
 impl Attributes {
     pub fn merge(&mut self, other: Attributes) {
         self.is_packed |= other.is_packed;
         self.alignment = self.alignment.max(other.alignment);
+        self.is_noinline |= other.is_noinline;
     }
 }
 

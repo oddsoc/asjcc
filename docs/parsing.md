@@ -40,7 +40,7 @@ Missing braces are the awkward part. In `struct outer x = { a, 1 }`, `a` might b
 
 ## Attributes
 
-`aligned` and `packed` are supported. Most of the others only affect warnings or optimisation, so they're ignored. There's a list of those which would change what the program does, and using one is an error. Ignoring them would mean compiling a different program from the one that was written.
+`aligned`, `noinline` and `packed` are supported. Most of the others only affect warnings or optimisation, so they're ignored. There's a list of those which would change what the program does, and using one is an error. Ignoring them would mean compiling a different program from the one that was written.
 
 ## Errors
 

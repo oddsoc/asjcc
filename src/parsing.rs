@@ -161,6 +161,7 @@ struct DeclSpecs {
     type_spec: AstId,
     storage_class: Option<StorageClass>,
     is_inline: bool,
+    is_noinline: bool,
     // Where it was declared not to return, which only functions can be.
     noreturn: Option<Token>,
     // Whether the type was given by the name of a typedef.
@@ -221,7 +222,7 @@ pub fn attribute_name(name: &str) -> &str {
 
 // Whether an attribute does something, rather than being ignored.
 pub fn supports_attribute(name: &str) -> bool {
-    matches!(attribute_name(name), "aligned" | "packed")
+    matches!(attribute_name(name), "aligned" | "noinline" | "packed")
 }
 
 const ASSIGNMENT_PRECEDENCE: i32 = 1;
@@ -1059,6 +1060,9 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         self.align_declaration(decl, specs)?;
         self.set_thread_local(decl, specs)?;
 
+        if specs.is_noinline {
+            self.forbid_inlining(decl);
+        }
         if is_inline {
             match &self.arena[decl].kind {
                 AstKind::Function {
@@ -1661,6 +1665,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             type_spec,
             storage_class: storage_classes.first().copied(),
             is_inline,
+            is_noinline: attributes.is_noinline,
             noreturn,
             is_typedef,
             alignment,
@@ -1943,6 +1948,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 let name_str = attribute_name(name.as_str(self.buf));
                 match name_str {
                     "packed" => attributes.is_packed = true,
+                    "noinline" => attributes.is_noinline = true,
                     "aligned" => {
                         let alignment = self.alignment(&name)?;
                         attributes.alignment =
@@ -2057,10 +2063,20 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         Ok(())
     }
 
+    fn forbid_inlining(&mut self, decl: AstId) {
+        if let AstKind::Function { sym: Some(sym), .. } = self.arena[decl].kind
+        {
+            self.symtab[sym].is_noinline = true;
+        }
+    }
+
     // Reads the attributes of something other than a struct or its members.
     fn declaration_attributes(&mut self, decl: AstId) -> Result<(), Error> {
         let token = self.state.tokens[1].unwrap();
         let attributes = self.attributes()?;
+        if attributes.is_noinline {
+            self.forbid_inlining(decl);
+        }
 
         let type_spec = match &self.arena[decl].kind {
             AstKind::Variable { sym, .. } => {
@@ -2259,8 +2275,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             members.push(MemberDecl {
                 node: type_spec,
                 attributes: Attributes {
-                    is_packed: false,
                     alignment,
+                    ..Attributes::default()
                 },
             });
             return Ok(());
@@ -2284,8 +2300,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             let mut attributes = self.attributes()?;
             let member_type_spec = self.arena.type_spec_of_member(node);
             attributes.merge(Attributes {
-                is_packed: false,
                 alignment: self.object_alignment(member_type_spec, &specs)?,
+                ..Attributes::default()
             });
             members.push(MemberDecl { node, attributes });
 

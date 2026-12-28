@@ -424,8 +424,7 @@ pub enum Object {
     Function {
         name: String,
         global: bool,
-        // Whether it was declared with inline.
-        is_inline: bool,
+        inlining: Inlining,
         // Whether another file has to define it as well, so that this can only
         // be inlined.
         is_inline_definition: bool,
@@ -2205,7 +2204,7 @@ impl<'a> TacGenerator<'a> {
         let func = self.alloc(Tac::Object(Object::Function {
             name: self.ast.token_str(name).to_string(),
             global: is_global,
-            is_inline: self.symtab.is_inline(sym),
+            inlining: self.symtab.inlining(sym),
             is_inline_definition,
             return_ty: return_ty.clone(),
             alignment: self.stack_alignment(arena_start),

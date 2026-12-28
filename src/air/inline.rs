@@ -30,6 +30,7 @@ use std::collections::{HashMap, HashSet};
 use crate::air::optimise::is_interchangeable;
 use crate::air::tac::*;
 use crate::air::unused;
+use crate::symtab::Inlining;
 use crate::types::*;
 
 // The most instructions which a function can have, not counting those which are
@@ -114,7 +115,9 @@ fn stack_size(tac: &TacArena, body: &[TacId]) -> usize {
         })
         .collect();
 
-    objects.values().sum()
+    objects
+        .values()
+        .fold(0, |sum, size| sum.saturating_add(*size))
 }
 
 // Puts each function after those it calls, other than when they call each other.
@@ -290,7 +293,7 @@ impl Inliner<'_> {
         let Tac::Object(Object::Function {
             name,
             global,
-            is_inline,
+            inlining,
             tac: body,
             ..
         }) = &self.tac[id]
@@ -300,7 +303,7 @@ impl Inliner<'_> {
 
         let max_size = if !global && self.nr_uses.get(name) == Some(&1) {
             MAX_ONLY_CALL_SIZE
-        } else if *is_inline {
+        } else if *inlining == Inlining::Preferred {
             MAX_INLINE_SIZE
         } else {
             MAX_SIZE
@@ -309,7 +312,8 @@ impl Inliner<'_> {
         // Only returning gives back the stack which an array uses.
         let needs_frame =
             |op: &Op| matches!(op, Op::VaStart { .. } | Op::GetStack { .. });
-        size(self.tac, body) <= max_size
+        *inlining != Inlining::Never
+            && size(self.tac, body) <= max_size
             && stack_size(self.tac, body) <= MAX_STACK_SIZE
             && !self.tac.ops(body).any(needs_frame)
             && !called_names(self.tac, body).any(|called| called == name)

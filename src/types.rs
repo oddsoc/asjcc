@@ -2377,7 +2377,7 @@ impl TypeAnnotator {
             } else if has_variable_size(&ty) {
                 0
             } else {
-                size_of(&ty) * 8
+                size_of(&ty).saturating_mul(8)
             };
 
             let error = if is_variable_type(&ty) {

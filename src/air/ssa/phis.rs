@@ -386,6 +386,7 @@ mod tests {
     use crate::abi::set_abi;
     use crate::air::ssa::build;
     use crate::ast::BinaryOp;
+    use crate::symtab::Inlining;
     use crate::target::Target;
     use crate::types::int_type;
 
@@ -484,7 +485,7 @@ mod tests {
             let func = Object::Function {
                 name: "f".to_string(),
                 global: true,
-                is_inline: false,
+                inlining: Inlining::IfShort,
                 is_inline_definition: false,
                 return_ty: int_type(true),
                 alignment: 1,

@@ -171,6 +171,8 @@ pub struct Symbol {
     pub definition: Option<Definition>,
     // Whether this declaration uses inline without extern.
     pub is_inline: bool,
+    // Whether this declaration asks for a function not to be inlined.
+    pub is_noinline: bool,
     // What this declaration asks for a variable to be aligned to, or zero if it
     // doesn't.
     pub alignment: usize,
@@ -182,6 +184,15 @@ pub struct Symbol {
 pub enum Definition {
     Tentative,
     Concrete,
+}
+
+// Whether a function should be put where it's called.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Inlining {
+    Never,
+    IfShort,
+    // This can be longer.
+    Preferred,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -411,6 +422,7 @@ impl SymTab {
             storage_class,
             definition: decl.definition,
             is_inline: false,
+            is_noinline: false,
             alignment: 0,
             is_thread_local: false,
         };
@@ -525,8 +537,16 @@ impl SymTab {
             .unwrap_or(0)
     }
 
-    pub fn is_inline(&self, sym: SymId) -> bool {
-        self.decls(sym).iter().any(|&decl| self[decl].is_inline)
+    // What a function's declarations ask for, any of which can.
+    pub fn inlining(&self, sym: SymId) -> Inlining {
+        let decls = self.decls(sym);
+        if decls.iter().any(|&decl| self[decl].is_noinline) {
+            Inlining::Never
+        } else if decls.iter().any(|&decl| self[decl].is_inline) {
+            Inlining::Preferred
+        } else {
+            Inlining::IfShort
+        }
     }
 
     // Whether a function is only defined for use in this file, so another file

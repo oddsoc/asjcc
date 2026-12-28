@@ -27,6 +27,7 @@ How large a function can be is at the top of the file. There's one limit for mos
 
 These aren't inlined, whatever their size:
 
+- functions declared `noinline`
 - functions which call themselves
 - those which use `va_start`, or have a variable-length array, as both depend on the function having a stack frame of its own
 - those with large variables, which would be on the caller's stack for as long as the caller runs
@@ -57,6 +58,8 @@ If `b` is a copy of `a`, uses of `b` can use `a`. In SSA form that's nearly all 
 Phis make it more interesting. A phi whose sources are all the same value is only a copy of that value. In a loop, one of the sources might be the phi itself, or another phi that depends on it. So the pass starts by assuming every phi is a copy, and goes back over them until it stops finding ones that aren't. Each can only be found out once, so it ends.
 
 Copies that feed a phi are kept, because removing them can force the phi's values into different registers and need a new copy later.
+
+A pointer which is only ever set to `&x` is another way of writing `x`, so loading or storing through it becomes a copy. The type has to match, and cover all of `x`. This matters most after inlining a function which was given `&x`. Once nothing else uses the address, `x` doesn't have to be in memory.
 
 A variable which has to be in memory can still change, so it needs a separate analysis which follows copies forwards through the blocks. A call or a store through a pointer ends any copy that involves a variable whose address was taken.
 

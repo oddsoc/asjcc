@@ -69,6 +69,9 @@ extern int other(int x);
 static int unused(int x) { return x; }
 static int uses_unused(int x) { return unused(x); }
 static int half(int x) { return x / 2; }
+__attribute__((noinline)) static int kept(int x) { return x; }
+static int also_kept(int) __attribute__((__noinline__));
+static int also_kept(int x) { return x; }
 int third(int x) { return x / 3; }
 inline int only_inline(int x) { return x + 1; }
 inline int too_long(int x) {
@@ -78,7 +81,8 @@ inline int too_long(int x) {
     return x;
 }
 int main(void) {
-    return half(2) + half(4) + third(3) + only_inline(1) + too_long(1);
+    return half(2) + half(4) + third(3) + only_inline(1) + too_long(1)
+        + kept(1) + also_kept(1);
 }
 END
     $cc $1 -S $OUT/functions.c || fail "functions.c with $1"
@@ -113,9 +117,10 @@ test_x86_64() {
     check_struct_args gcc
 
     check_each_optimisation
-    check_functions --inline-functions "third: main: too_long"
+    check_functions --inline-functions "kept: also_kept: \
+third: main: too_long kept also_kept"
     check_functions "-g --inline-functions" "unused: uses_unused: unused half: \
-third: main: half half third only_inline too_long"
+kept: also_kept: third: main: half half third only_inline too_long kept also_kept"
 
     # Naming the default target shouldn't change anything.
     check tests/portable/values.c --target=x86_64-linux-gnu
