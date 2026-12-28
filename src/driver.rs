@@ -97,6 +97,8 @@ Options:
   --eliminate-common-subexpressions
                      Don't work out the same value more than once
   --propagate-copies Use the source of a copy in its place
+  --move-loop-invariants
+                     Do what's the same each time round a loop only once
   --eliminate-dead-stores
                      Remove writes which are never read
   -o <output>        Write output to <output>
@@ -162,6 +164,9 @@ pub fn parse_args(args: &[String]) -> (Vec<PathBuf>, Config) {
             }
             "--eliminate-common-subexpressions" => {
                 config.optimise.eliminate_common_subexpressions = true
+            }
+            "--move-loop-invariants" => {
+                config.optimise.move_loop_invariants = true
             }
             "--propagate-copies" => config.optimise.propagate_copies = true,
             "--eliminate-dead-stores" => {

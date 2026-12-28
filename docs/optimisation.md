@@ -11,13 +11,12 @@ The optimiser works on [AIR](air.md) in SSA form and leaves it in SSA form. It's
 3. unreachable code (`--eliminate-unreachable-code`)
 4. common subexpressions (`--eliminate-common-subexpressions`)
 5. copy propagation (`--propagate-copies`)
-6. dead stores (`--eliminate-dead-stores`)
+6. loop invariants (`--move-loop-invariants`)
+7. dead stores (`--eliminate-dead-stores`)
 
 They feed each other. Copy propagation puts a constant into a comparison, folding decides a jump with it, the code that can't be reached goes away, and then the stores it was reading are dead.
 
 After the third step there's a check on which variables still have their address taken. If the last use of `&x` has gone, `x` no longer has to be in memory, so SSA is built again and `x` is split into values like any other variable.
-
-There's no moving code out of loops.
 
 ## Inlining
 
@@ -86,6 +85,21 @@ A pointer which is only ever set to `&x` is another way of writing `x`, so loadi
 A variable which has to be in memory can still change, so it needs a separate analysis which follows copies forwards through the blocks. A call or a store through a pointer ends any copy that involves a variable whose address was taken.
 
 Two operands are only swapped if they have the same size and signedness, and are both floating point or both not. The backends pick instructions based on an operand's type, so replacing an `int` with an `unsigned int` could turn a signed comparison into an unsigned one.
+
+## Loop invariants
+
+An instruction in a loop which uses only constants, and values from outside the loop, gives the same result every time round. So it moves to the end of the block before the loop. Inner loops are done first, so that something can move out of several at once.
+
+It could be wasted work, or worse, if the loop wouldn't have done it, so there are limits:
+
+- Only blocks which are run every time round are looked at, not those after an `if`.
+- Nothing which could trap is moved, such as division, unless it's by a positive constant.
+- A load only moves if nothing in the loop changes memory, and if it's in the first block. That's always run at least once, so a bad pointer would have been used anyway.
+- An address which can be part of the instruction that uses it, such as that of a struct's member, is free. Moving it would only use up a register, so it stays unless a load which needs it moves.
+
+A loop needs a single block before it which leads nowhere else. Nearly all do, and the rest are left alone.
+
+What moves needs a register for the whole loop. To choose what doesn't get one, the register allocator counts a use inside a loop as eight, and one in a loop inside that as 64.
 
 ## Dead stores
 

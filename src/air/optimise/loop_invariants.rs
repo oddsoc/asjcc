@@ -1,0 +1,224 @@
+//  SPDX-License-Identifier: MIT
+/*
+ *  Copyright (c) 2025 Andrew Scott-Jones
+ *
+ *  Permission is hereby granted, free of charge, to any person obtaining a
+ *  copy of this software and associated documentation files (the "Software"),
+ *  to deal in the Software without restriction, including without limitation
+ *  the rights to use, copy, modify, merge, publish, distribute, sublicense,
+ *  and/or sell copies of the Software, and to permit persons to whom the
+ *  Software is furnished to do so, subject to the following conditions:
+ *
+ *  The above copyright notice and this permission notice shall be included in
+ *  all copies or substantial portions of the Software.
+ *
+ *  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+ *  OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ *  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ *  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ *  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+ *  FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+ *  DEALINGS IN THE SOFTWARE.
+ */
+
+use std::collections::HashMap;
+
+use super::constant_folding::int_constant;
+use super::{VarId, Vars, changes_memory, is_volatile_access};
+use crate::air::cfg::{self, Block};
+use crate::air::tac::*;
+use crate::ast::BinaryOp;
+use crate::flow::{self, Loop};
+use crate::types::*;
+
+struct Mover<'a> {
+    tac: &'a TacArena,
+    vars: &'a Vars,
+    blocks: &'a [Block],
+    // What's in each block now.
+    contents: Vec<Vec<TacId>>,
+    // The block which sets each value, if one does.
+    set_in: Vec<Option<usize>>,
+}
+
+impl Mover<'_> {
+    // The block which is always run just before a loop, if there's only one and it
+    // doesn't lead anywhere else.
+    fn block_before(&self, each: &Loop) -> Option<usize> {
+        let mut outside = self.blocks[each.first]
+            .preds
+            .iter()
+            .filter(|pred| !each.blocks.contains(**pred));
+        let before = *outside.next()?;
+
+        (outside.next().is_none() && self.blocks[before].succs.len() == 1)
+            .then_some(before)
+    }
+
+    fn is_memory_fixed(&self, each: &Loop) -> bool {
+        each.blocks.iter().all(|idx| {
+            self.tac
+                .ops(&self.contents[idx])
+                .all(|op| !changes_memory(self.vars, op))
+        })
+    }
+
+    // Whether an instruction only makes an address which can be part of whatever
+    // uses it.
+    fn is_free(&self, op: &Op) -> bool {
+        match op {
+            Op::GetAddr { .. } => true,
+            Op::AddPtr { rhs, .. } => int_constant(self.tac, *rhs).is_some(),
+            _ => false,
+        }
+    }
+
+    // Whether an instruction does the same thing each time round, and can be done
+    // before the loop even if the loop wouldn't have got as far as doing it.
+    fn can_move(&self, op: &Op, each: &Loop, can_load: bool) -> bool {
+        let is_allowed = match op {
+            // These are usually part of a jump.
+            _ if op.is_comparison() => false,
+            // Dividing by zero traps, and so can dividing by -1.
+            Op::Binary {
+                op: BinaryOp::Divide | BinaryOp::Modulo,
+                ty,
+                rhs,
+                ..
+            } => {
+                is_fp_type(ty)
+                    || int_constant(self.tac, *rhs)
+                        .is_some_and(|value| value as i64 > 0)
+            }
+            Op::Unary { .. }
+            | Op::Binary { .. }
+            | Op::AddPtr { .. }
+            | Op::GetAddr { .. } => true,
+            Op::Load { .. } => can_load,
+            _ => false,
+        };
+
+        is_allowed
+            && !is_volatile_access(self.tac, op)
+            && op
+                .target()
+                .is_some_and(|dst| self.vars.value(dst).is_some())
+            && op.sources().into_iter().all(|src| self.is_fixed(src, each))
+    }
+
+    // Whether an operand is a constant, or a value from outside the loop.
+    fn is_fixed(&self, id: TacId, each: &Loop) -> bool {
+        match self.vars.get(id) {
+            Some(var) => {
+                self.vars.values.contains(var)
+                    && self.set_in[var]
+                        .is_none_or(|idx| !each.blocks.contains(idx))
+            }
+            None => true,
+        }
+    }
+
+    fn move_to(&mut self, before: usize, id: TacId, moved: &mut Vec<TacId>) {
+        let dst = self.tac.op(id).and_then(|op| op.target());
+        if let Some(var) = dst.and_then(|dst| self.vars.get(dst)) {
+            self.set_in[var] = Some(before);
+        }
+        moved.push(id);
+    }
+
+    fn move_from_loop(&mut self, each: &Loop) -> bool {
+        let Some(before) = self.block_before(each) else {
+            return false;
+        };
+        let is_memory_fixed = self.is_memory_fixed(each);
+        let mut moved = Vec::new();
+
+        for idx in each.always_run.iter() {
+            // Free addresses only move if a load which needs them does.
+            let mut free: HashMap<VarId, TacId> = HashMap::new();
+
+            // The first block is always run, so a bad pointer would be used anyway.
+            let can_load = is_memory_fixed && idx == each.first;
+
+            for id in std::mem::take(&mut self.contents[idx]) {
+                let Some(op) = self.tac.op(id) else {
+                    self.contents[idx].push(id);
+                    continue;
+                };
+
+                let address = match op {
+                    Op::Load { src, .. } if can_load => {
+                        self.vars.get(*src).and_then(|var| free.remove(&var))
+                    }
+                    _ => None,
+                };
+                if let Some(address) = address {
+                    self.contents[idx].retain(|id| *id != address);
+                    self.move_to(before, address, &mut moved);
+                }
+
+                if !self.can_move(op, each, can_load) {
+                    self.contents[idx].push(id);
+                } else if self.is_free(op) {
+                    self.contents[idx].push(id);
+                    free.extend(
+                        self.vars
+                            .get(op.target().unwrap())
+                            .map(|var| (var, id)),
+                    );
+                } else {
+                    self.move_to(before, id, &mut moved);
+                }
+            }
+        }
+
+        // It could end by jumping to the loop.
+        let block = &mut self.contents[before];
+        let has_jump = block
+            .last()
+            .and_then(|id| self.tac.op(*id))
+            .is_some_and(|op| !op.jump_labels().is_empty());
+        let end = block.len() - has_jump as usize;
+        let changed = !moved.is_empty();
+        block.splice(end..end, moved);
+        changed
+    }
+}
+
+// Moves instructions which do the same thing each time round a loop to before it.
+pub fn run(tac: &TacArena, body: &mut Vec<TacId>, vars: &Vars) -> bool {
+    let blocks = cfg::build(tac, body);
+    let mut loops = flow::find_loops(&blocks);
+    // Those inside others come first, so that things can move out of both.
+    loops.sort_by_key(|each| each.blocks.iter().count());
+
+    let contents: Vec<Vec<TacId>> = blocks
+        .iter()
+        .map(|block| body[block.ops.clone()].to_vec())
+        .collect();
+    let mut set_in: Vec<Option<usize>> = vec![None; vars.len()];
+    for (idx, ops) in contents.iter().enumerate() {
+        for op in tac.ops(ops) {
+            if let Some(var) = op.target().and_then(|dst| vars.get(dst)) {
+                set_in[var] = Some(idx);
+            }
+        }
+    }
+
+    let mut mover = Mover {
+        tac,
+        vars,
+        blocks: &blocks,
+        contents,
+        set_in,
+    };
+    let mut changed = false;
+    for each in &loops {
+        changed |= mover.move_from_loop(each);
+    }
+
+    if changed {
+        *body = mover.contents.concat();
+    }
+    changed
+}

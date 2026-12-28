@@ -56,7 +56,7 @@ check_each_optimisation() {
     local option
     for option in --inline-functions --fold-constants --simplify-arithmetic \
         --eliminate-unreachable-code --eliminate-common-subexpressions \
-        --propagate-copies --eliminate-dead-stores; do
+        --propagate-copies --move-loop-invariants --eliminate-dead-stores; do
         check tests/portable/values.c $option
     done
 }

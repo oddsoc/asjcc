@@ -25,6 +25,7 @@ mod common_subexpressions;
 mod constant_folding;
 mod copy_propagation;
 mod dead_stores;
+mod loop_invariants;
 mod simpler_arithmetic;
 mod unreachable_code;
 
@@ -44,6 +45,7 @@ pub struct Optimisations {
     pub eliminate_unreachable_code: bool,
     pub eliminate_common_subexpressions: bool,
     pub propagate_copies: bool,
+    pub move_loop_invariants: bool,
     pub eliminate_dead_stores: bool,
 }
 
@@ -56,6 +58,7 @@ impl Optimisations {
             eliminate_unreachable_code: true,
             eliminate_common_subexpressions: true,
             propagate_copies: true,
+            move_loop_invariants: true,
             eliminate_dead_stores: true,
         }
     }
@@ -201,6 +204,19 @@ fn is_volatile_access(tac: &TacArena, op: &Op) -> bool {
     })
 }
 
+// Whether an instruction could change something in memory.
+fn changes_memory(vars: &Vars, op: &Op) -> bool {
+    matches!(
+        op,
+        Op::Call { .. }
+            | Op::Store { .. }
+            | Op::SetStack { .. }
+            | Op::VaStart { .. }
+            | Op::VaArg { .. }
+    ) || op.synchronises()
+        || op.target().is_some_and(|dst| vars.value(dst).is_none())
+}
+
 // Whether a value of one type can be used in place of the other. The code
 // generated can depend on the type of an operand, so the signs must match.
 pub(super) fn is_interchangeable(ty0: &TypeRef, ty1: &TypeRef) -> bool {
@@ -248,6 +264,9 @@ fn optimise_function(
         }
         if options.propagate_copies {
             changed |= copy_propagation::run(tac, body, &vars);
+        }
+        if options.move_loop_invariants {
+            changed |= loop_invariants::run(tac, body, &vars);
         }
         if options.eliminate_dead_stores {
             changed |= dead_stores::run(tac, body, &vars);

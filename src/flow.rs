@@ -183,9 +183,16 @@ fn dominates(idoms: &[usize], block: usize, mut other: usize) -> bool {
     other == block
 }
 
-// Finds the blocks of each loop, for those which are always entered at the same
-// place.
-pub fn find_loops(blocks: &[Block]) -> Vec<BitSet> {
+// The first block is the only way in.
+pub struct Loop {
+    pub first: usize,
+    pub blocks: BitSet,
+    // Those which are run every time round.
+    pub always_run: BitSet,
+}
+
+// Finds the loops which are always entered at the same place.
+pub fn find_loops(blocks: &[Block]) -> Vec<Loop> {
     let idoms = immediate_dominators(blocks);
     let mut loops = Vec::new();
 
@@ -200,6 +207,7 @@ pub fn find_loops(blocks: &[Block]) -> Vec<BitSet> {
         if pending.is_empty() {
             continue;
         }
+        let ends = pending.clone();
 
         let mut found = BitSet::empty(blocks.len());
         found.insert(first);
@@ -209,7 +217,17 @@ pub fn find_loops(blocks: &[Block]) -> Vec<BitSet> {
                 pending.extend(&blocks[idx].preds);
             }
         }
-        loops.push(found);
+        let mut always_run = BitSet::empty(blocks.len());
+        for idx in found.iter() {
+            if ends.iter().all(|end| dominates(&idoms, idx, *end)) {
+                always_run.insert(idx);
+            }
+        }
+        loops.push(Loop {
+            first,
+            blocks: found,
+            always_run,
+        });
     }
 
     loops

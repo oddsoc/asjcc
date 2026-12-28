@@ -24,7 +24,9 @@
 use std::collections::HashMap;
 
 use super::copy_propagation::{Value, value_of};
-use super::{VarId, Vars, is_interchangeable, is_volatile_access};
+use super::{
+    VarId, Vars, changes_memory, is_interchangeable, is_volatile_access,
+};
 use crate::air::cfg;
 use crate::air::tac::*;
 use crate::ast::BinaryOp;
@@ -148,18 +150,6 @@ fn fixed_value(tac: &TacArena, vars: &Vars, id: TacId) -> Option<Value> {
         Value::Var(var) => vars.values.contains(*var),
         Value::Const(_) => true,
     })
-}
-
-fn changes_memory(vars: &Vars, op: &Op) -> bool {
-    matches!(
-        op,
-        Op::Call { .. }
-            | Op::Store { .. }
-            | Op::SetStack { .. }
-            | Op::VaStart { .. }
-            | Op::VaArg { .. }
-    ) || op.synchronises()
-        || op.target().is_some_and(|dst| vars.value(dst).is_none())
 }
 
 // Uses the result of an instruction again if a later one in the same block does the

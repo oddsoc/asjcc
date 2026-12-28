@@ -259,7 +259,7 @@ impl Function {
         let mut costs = vec![0; self.merged.len()];
         let mut weights = vec![1; self.ops.len()];
         for each in flow::find_loops(&self.blocks) {
-            for idx in each.iter() {
+            for idx in each.blocks.iter() {
                 for weight in &mut weights[self.blocks[idx].ops.clone()] {
                     *weight = MAX_WEIGHT.min(*weight * LOOP_WEIGHT);
                 }
