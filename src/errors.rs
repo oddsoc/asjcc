@@ -113,6 +113,8 @@ errors! {
         MissingSpaceInMacro(name: String) =>
             "there must be a space after the name of macro '{name}'",
         MacroRedefined(name: String) => "macro '{name}' has been redefined",
+        VaArgsOutsideMacro =>
+            "__VA_ARGS__ is only for the definition of a macro with a '...'",
         InvalidPragmaOperator => "_Pragma needs a string in parentheses",
         InvalidPack =>
             "expected 'pack(<alignment>)', 'pack(push)' or 'pack(pop)'",
@@ -349,6 +351,8 @@ errors! {
         DuplicateDefaultCase => "duplicate default case",
         NotAnIntegerConstant =>
             "this isn't an integer constant expression in standard C",
+        ConstantTooLarge =>
+            "this constant is too large for a signed type, so it's unsigned",
         DeclaresNothing => "this doesn't declare anything",
         UnusedSpecifiers =>
             "only a type is declared here, so its other specifiers aren't used",

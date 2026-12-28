@@ -233,7 +233,10 @@ impl Preprocessor {
                 let name = self.macro_name(directive, line)?;
                 Ok(!self.is_defined(&name))
             }
-            _ => self.evaluate(directive, line),
+            _ => {
+                line.iter().for_each(|token| self.check_va_args(token));
+                self.evaluate(directive, line)
+            }
         }
     }
 

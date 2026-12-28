@@ -1,0 +1,4 @@
+tests/diagnostics/invalid_character.c:2:5: error: invalid identifier: \u00ab
+ 1 │  /* The whole of what was written is shown, rather than just the \. */
+ 2 │  int \u00ab;
+   │      ^

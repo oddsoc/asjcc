@@ -1,0 +1,39 @@
+tests/diagnostics/va_args.c:2:16: warning: __VA_ARGS__ is only for the definition of a macro with a '...'
+ 1 │  /* __VA_ARGS__ stands for the arguments of a variadic macro, so means nothing here. */
+ 2 │  #define object __VA_ARGS__
+   │                 ~~~~~~~~~~^
+tests/diagnostics/va_args.c:3:23: warning: __VA_ARGS__ is only for the definition of a macro with a '...'
+ 1 │  /* __VA_ARGS__ stands for the arguments of a variadic macro, so means nothing here. */
+ 2 │  #define object __VA_ARGS__
+ 3 │  #define function(x) x __VA_ARGS__
+   │                        ~~~~~~~~~~^
+tests/diagnostics/va_args.c:4:19: warning: __VA_ARGS__ is only for the definition of a macro with a '...'
+ 2 │  #define object __VA_ARGS__
+ 3 │  #define function(x) x __VA_ARGS__
+ 4 │  #define parameter(__VA_ARGS__) 1
+   │                    ~~~~~~~~~~^
+tests/diagnostics/va_args.c:5:9: warning: __VA_ARGS__ is only for the definition of a macro with a '...'
+ 3 │  #define function(x) x __VA_ARGS__
+ 4 │  #define parameter(__VA_ARGS__) 1
+ 5 │  #define __VA_ARGS__ 1
+   │          ~~~~~~~~~~^
+tests/diagnostics/va_args.c:6:8: warning: __VA_ARGS__ is only for the definition of a macro with a '...'
+ 4 │  #define parameter(__VA_ARGS__) 1
+ 5 │  #define __VA_ARGS__ 1
+ 6 │  #undef __VA_ARGS__
+   │         ~~~~~~~~~~^
+tests/diagnostics/va_args.c:7:8: warning: __VA_ARGS__ is only for the definition of a macro with a '...'
+ 5 │  #define __VA_ARGS__ 1
+ 6 │  #undef __VA_ARGS__
+ 7 │  #ifdef __VA_ARGS__
+   │         ~~~~~~~~~~^
+tests/diagnostics/va_args.c:9:13: warning: __VA_ARGS__ is only for the definition of a macro with a '...'
+ 7 │  #ifdef __VA_ARGS__
+ 8 │  #endif
+ 9 │  #if defined(__VA_ARGS__)
+   │              ~~~~~~~~~~^
+tests/diagnostics/va_args.c:11:5: warning: __VA_ARGS__ is only for the definition of a macro with a '...'
+  9 │  #if defined(__VA_ARGS__)
+ 10 │  #endif
+ 11 │  int __VA_ARGS__;
+    │      ~~~~~~~~~~^

@@ -304,6 +304,7 @@ impl Preprocessor {
     fn next_from_file(&mut self) -> Result<Token> {
         loop {
             let token = self.scan()?;
+            self.check_va_args(&token);
             if !token.first || !self.is_hash(&token) {
                 return Ok(token);
             }
@@ -430,8 +431,26 @@ impl Preprocessor {
         }
     }
 
-    fn warn(&self, token: &Token, class: PreprocessingError) {
+    fn warn(&self, token: &Token, class: impl Into<ErrorClass>) {
         self.report_warning(&self.error(token, class));
+    }
+
+    // Warns about __VA_ARGS__, for anywhere that it shouldn't be.
+    fn check_va_args(&self, token: &Token) {
+        // This is asked about every token, so first rules out nearly all of them.
+        const NAME: &str = "__VA_ARGS__";
+        if token.kind == Kind::Name
+            && (token.end - token.start) as usize == NAME.len()
+            && self.text(token) == NAME
+            && !self.is_in_system_header(token)
+        {
+            self.warn(token, PreprocessingError::VaArgsOutsideMacro);
+        }
+    }
+
+    fn is_in_system_header(&self, token: &Token) -> bool {
+        token.file != source::SCRATCH
+            && self.sources.get(token.file).is_system.get()
     }
 }
 

@@ -92,6 +92,12 @@ pub struct Parameters {
 }
 
 impl Parameters {
+    // Whether there's a ... which wasn't given a name.
+    fn has_va_args(&self) -> bool {
+        self.variadic
+            && self.names.last().is_some_and(|name| name == "__VA_ARGS__")
+    }
+
     fn find(&self, name: &str) -> Option<usize> {
         self.names.iter().position(|n| plain_name(n) == name)
     }
@@ -177,9 +183,11 @@ impl Preprocessor {
         let mut tokens = line[1..].iter().peekable();
         let opening =
             tokens.next_if(|token| !token.spaced && self.is(token, "("));
+        let mut has_va_args = false;
         let kind = if let Some(opening) = opening {
             let parameters = self.parameters(opening, &mut tokens)?;
             let definition = self.definition(tokens, Some(&parameters))?;
+            has_va_args = parameters.has_va_args();
             MacroKind::Function(parameters, definition)
         } else {
             if let Some(first) = tokens.peek()
@@ -189,6 +197,10 @@ impl Preprocessor {
             }
             MacroKind::Object(self.definition(tokens, None)?)
         };
+
+        if !has_va_args {
+            line[1..].iter().for_each(|token| self.check_va_args(token));
+        }
 
         if let Some(old) = self.macros.get(name.as_str())
             && !self.is_same_macro(&old.kind, &kind)
@@ -225,6 +237,7 @@ impl Preprocessor {
         if token.kind != Kind::Name || name == "defined" {
             return Err(self.error(token, InvalidMacroName(name.to_string())));
         }
+        self.check_va_args(token);
         Ok(*token)
     }
 

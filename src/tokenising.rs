@@ -169,6 +169,14 @@ fn combine_char(encoding: Encoding, value: u32, ch: u32, count: u32) -> u32 {
     }
 }
 
+// Whether an integer constant is only unsigned because nothing else is large enough,
+// which standard C doesn't allow. One which isn't decimal can be unsigned anyway.
+pub fn is_too_large(text: &str, value: u64) -> bool {
+    value > i64::MAX as u64
+        && !text.starts_with('0')
+        && !text.contains(['u', 'U'])
+}
+
 #[inline]
 fn is_identifier_start(ch: char) -> bool {
     ch.is_ascii_lowercase()
@@ -898,12 +906,7 @@ impl<'buf> Tokeniser<'buf> {
             self.take();
             self.identifier_continue();
         } else {
-            return Err(error_at(
-                self.tok.loc,
-                Tokenising(TokenisingError::InvalidIdentifier(
-                    self.peek().to_string(),
-                )),
-            ));
+            return Err(self.invalid_identifier());
         }
 
         let b =
@@ -928,6 +931,30 @@ impl<'buf> Tokeniser<'buf> {
                 Ok(())
             }
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn invalid_identifier(&mut self) -> Error {
+        // One such as \u00ab is shown as it was written.
+        let rest = &self.buf[self.tok.loc.end..];
+        let len = match rest.as_bytes() {
+            [b'\\', b'u', ..] => 6,
+            [b'\\', b'U', ..] => 10,
+            _ => 0,
+        };
+        let is_digit = |b: u8| b.is_ascii_hexdigit();
+        let text = match rest.get(..len) {
+            Some(text) if len > 0 && text.bytes().skip(2).all(is_digit) => {
+                text.to_string()
+            }
+            _ => self.peek().to_string(),
+        };
+
+        error_at(
+            self.tok.loc,
+            Tokenising(TokenisingError::InvalidIdentifier(text)),
+        )
     }
 
     #[cfg(feature = "simd")]

@@ -1,0 +1,24 @@
+tests/diagnostics/large_constants.c:2:5: warning: this constant is too large for a signed type, so it's unsigned
+ 1 │  /* Without a u, a decimal constant can't be unsigned in standard C. */
+ 2 │  #if 9223372036854775808 > 0
+   │      ~~~~~~~~~~~~~~~~~~^
+tests/diagnostics/large_constants.c:3:23: warning: this constant is too large for a signed type, so it's unsigned
+  1 │  /* Without a u, a decimal constant can't be unsigned in standard C. */
+  2 │  #if 9223372036854775808 > 0
+  3 │  unsigned long large = 9223372036854775808;
+    │                        ~~~~~~~~~~~~~~~~~~^
+tests/diagnostics/large_constants.c:5:16: warning: this constant is too large for a signed type, so it's unsigned
+  3 │  unsigned long large = 9223372036854775808;
+  4 │  #endif
+  5 │  long lowest = -9223372036854775808;
+    │                 ~~~~~~~~~~~~~~~~~~^
+tests/diagnostics/large_constants.c:6:31: warning: this constant is too large for a signed type, so it's unsigned
+  4 │  #endif
+  5 │  long lowest = -9223372036854775808;
+  6 │  unsigned long long suffixed = 18446744073709551615LL;
+    │                                ~~~~~~~~~~~~~~~~~~~~~^
+tests/diagnostics/large_constants.c:10:21: warning: this constant is too large for a signed type, so it's unsigned
+  8 │  /* This is only reported once, although it's parsed more than once. */
+  9 │  int repeated(int n) {
+ 10 │      switch (n) case 9223372036854775808 > 0: return 1;
+    │                      ~~~~~~~~~~~~~~~~~~^

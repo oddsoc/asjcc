@@ -28,8 +28,8 @@ use crate::abi::abi;
 use crate::ast::*;
 use crate::errors::ParsingError::*;
 use crate::errors::{
-    Error, ParsingError, SemanticError, SourceLoc, TypeCheckingError, error,
-    error_at,
+    Error, ErrorClass, ParsingError, SemanticError, SourceLoc,
+    TypeCheckingError, error, error_at,
 };
 use crate::expr::*;
 use crate::long_double::LongDouble;
@@ -38,6 +38,7 @@ use crate::standard::Standard;
 use crate::symtab::*;
 use crate::tokenising::{
     AtomicFn, BuiltinFn, Encoding, Token, TokenTag as Tag, Tokeniser,
+    is_too_large,
 };
 use crate::types::*;
 
@@ -3880,9 +3881,27 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             let ty = encoded_char_type(Encoding::Utf16);
             return Ok(Some(self.const_small(value, ty)));
         }
+        if let Tag::ConstUnsignedLongLong(value) = token.tag
+            && is_too_large(token.as_str(self.buf), value)
+        {
+            self.warn_too_large(&token);
+        }
         let number = self.alloc_typed(kind, ty);
         self.arena.set_number_loc(number, token.loc);
         Ok(Some(number))
+    }
+
+    fn warn_too_large(&mut self, token: &Token) {
+        // Some expressions are parsed more than once.
+        let is_known = self.arena.warnings.iter().any(|warning| {
+            matches!(
+                warning.class,
+                ErrorClass::Semantic(SemanticError::ConstantTooLarge)
+            ) && warning.loc.is_some_and(|loc| loc.start == token.loc.start)
+        });
+        if !is_known {
+            self.warn_at(Some(*token), SemanticError::ConstantTooLarge);
+        }
     }
 
     // The constant and its type which the next token stands for, if it's a number

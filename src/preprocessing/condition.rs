@@ -26,8 +26,9 @@ use std::mem;
 use super::scanner::{Kind, Token};
 use super::{Failure, Layer, LayerKind, Preprocessor, Result, pad};
 use crate::errors::PreprocessingError::*;
+use crate::errors::SemanticError;
 use crate::standard::Standard;
-use crate::tokenising::{Encoding, TokenTag, Tokeniser};
+use crate::tokenising::{Encoding, TokenTag, Tokeniser, is_too_large};
 
 // These are always 64 bits.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -347,6 +348,12 @@ impl Evaluator<'_> {
                     .error(&self.token, FloatInCondition));
             }
         };
+        if is_too_large(&text, bits)
+            && !self.preprocessor.is_in_system_header(&self.token)
+        {
+            self.preprocessor
+                .warn(&self.token, SemanticError::ConstantTooLarge);
+        }
         self.advance()?;
 
         // Without a suffix, they're only unsigned if they have to be.
