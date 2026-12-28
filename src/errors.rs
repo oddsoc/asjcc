@@ -110,6 +110,8 @@ errors! {
             "macro '{name}' needs {needs} arguments but got {got}",
         UnterminatedArguments(name: String) =>
             "expected ')' after the arguments of macro '{name}'",
+        MissingSpaceInMacro(name: String) =>
+            "there must be a space after the name of macro '{name}'",
         MacroRedefined(name: String) => "macro '{name}' has been redefined",
         InvalidPragmaOperator => "_Pragma needs a string in parentheses",
         InvalidPack =>
@@ -299,6 +301,9 @@ errors! {
         VoidVariable => "a variable or parameter cannot have type void",
         IncompleteType =>
             "cannot take the size of an incomplete or function type",
+        FlexibleInside =>
+            "this contains an array without a length, so shouldn't be inside \
+             anything else",
         IncompleteArrayElement => "cannot have an array of an incomplete type",
         PointerToIncompleteType =>
             "cannot use a pointer to an incomplete type here",
@@ -320,6 +325,13 @@ errors! {
         DefaultOutsideOfSwitch => "default outside of a switch statement",
         DuplicateCaseExpression => "duplicate case expression",
         DuplicateDefaultCase => "duplicate default case",
+        Overflow => "the value of this doesn't fit in its type",
+        StaticUsedInInline(name: String) =>
+            "'{name}' is static, so can't be used in an inline function which \
+             isn't",
+        StaticInInline(name: String) =>
+            "'{name}' can't be static in an inline function which isn't, \
+             unless it's const",
     }
 }
 

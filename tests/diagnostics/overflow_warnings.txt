@@ -1,0 +1,30 @@
+tests/diagnostics/overflow_warnings.c:3:11: warning: the value of this doesn't fit in its type
+  1 │  /* Only the last of these is an error. */
+  2 │  int max = 2147483647;
+  3 │  int sum = 2147483647 + 1;
+    │            ~~~~~~~~~^
+tests/diagnostics/overflow_warnings.c:4:18: warning: the value of this doesn't fit in its type
+  2 │  int max = 2147483647;
+  3 │  int sum = 2147483647 + 1;
+  4 │  int negated = -(-2147483647 - 1);
+    │                   ~~~~~~~~~^
+tests/diagnostics/overflow_warnings.c:5:22: warning: the value of this doesn't fit in its type
+  3 │  int sum = 2147483647 + 1;
+  4 │  int negated = -(-2147483647 - 1);
+  5 │  int converted = (int)1e10;
+    │                       ~~~^
+tests/diagnostics/overflow_warnings.c:9:16: warning: the value of this doesn't fit in its type
+  7 │  int shifted = 1 << 31;
+  8 │  int narrowed = (signed char)300;
+  9 │  enum { TWICE = 2147483647 * 2 };
+    │                 ~~~~~~~~~^
+tests/diagnostics/overflow_warnings.c:17:22: warning: the value of this doesn't fit in its type
+ 15 │  
+ 16 │  /* An overflow isn't a null pointer. */
+ 17 │  void *pointer = 0 * (2147483647 + 1);
+    │                       ~~~~~~~~~^
+tests/diagnostics/overflow_warnings.c:17:17: error: cannot convert type for assignment
+ 15 │  
+ 16 │  /* An overflow isn't a null pointer. */
+ 17 │  void *pointer = 0 * (2147483647 + 1);
+    │                  ^

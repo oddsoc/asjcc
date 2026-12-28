@@ -3646,7 +3646,9 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             let ty = encoded_char_type(Encoding::Utf16);
             return Ok(Some(self.const_small(value, ty)));
         }
-        Ok(Some(self.alloc_typed(kind, ty)))
+        let number = self.alloc_typed(kind, ty);
+        self.arena.set_number_loc(number, token.loc);
+        Ok(Some(number))
     }
 
     // The constant and its type which the next token stands for, if it's a number

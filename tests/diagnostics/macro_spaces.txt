@@ -1,0 +1,5 @@
+tests/diagnostics/macro_spaces.c:6:15: error: there must be a space after the name of macro 'JOINED'
+ 4 │  #define SPACED -1
+ 5 │  #define COMMENT/**/-1
+ 6 │  #define JOINED-1
+   │                ^

@@ -1,0 +1,15 @@
+tests/diagnostics/flexible_warnings.c:5:35: warning: this contains an array without a length, so shouldn't be inside anything else
+ 3 │  union either { struct text text; int n; };
+ 4 │  
+ 5 │  struct outer { int n; struct text inner; };
+   │                                    ~~~~^
+tests/diagnostics/flexible_warnings.c:6:34: warning: this contains an array without a length, so shouldn't be inside anything else
+ 4 │  
+ 5 │  struct outer { int n; struct text inner; };
+ 6 │  struct with_union { union either either; };
+   │                                   ~~~~~^
+tests/diagnostics/flexible_warnings.c:7:8: warning: this contains an array without a length, so shouldn't be inside anything else
+ 5 │  struct outer { int n; struct text inner; };
+ 6 │  struct with_union { union either either; };
+ 7 │  struct text array[2];
+   │         ~~~^

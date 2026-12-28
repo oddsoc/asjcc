@@ -1,0 +1,5 @@
+tests/diagnostics/inline_static_errors.c:10:36: error: 'n' can't be static in an inline function which isn't, unless it's const
+  8 │  static inline int only_here(void) { static int n; return n++ + table[0]; }
+  9 │  
+ 10 │  inline int next(void) { static int n; return ++n; }
+    │                                     ^

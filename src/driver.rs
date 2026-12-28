@@ -308,8 +308,12 @@ fn parse_source(source: &Source, standard: Standard) -> AstStage<'_> {
 }
 
 fn verify(stage: &mut AstStage, source: &Source) {
-    let mut passes = ((TypeAnnotator::default(), Analyser), Folder);
-    if let Err(e) = passes.walk_roots(stage) {
+    let mut passes = ((TypeAnnotator::default(), Analyser::default()), Folder);
+    let result = passes.walk_roots(stage);
+    source
+        .preprocessor
+        .report_warnings(&stage.arena.take_warnings());
+    if let Err(e) = result {
         source.fail(&[e]);
     }
 

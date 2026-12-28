@@ -58,6 +58,25 @@ impl Preprocessor {
         }
     }
 
+    // Shows warnings from after preprocessing, other than those which are about a
+    // system header.
+    pub fn report_warnings(&self, warnings: &[Error]) {
+        let is_shown = |warning: &&Error| {
+            let place = warning.loc.and_then(|loc| self.find_in_output(loc));
+            place.is_none_or(|(origin, _)| {
+                let place = self.outside_system_macros(origin);
+                !self.sources.get(place.file).is_system.get()
+            })
+        };
+        let reports: Vec<_> = warnings
+            .iter()
+            .filter(is_shown)
+            .take(MAX_ERRORS)
+            .map(|warning| self.output_report(warning))
+            .collect();
+        print("warning", &reports);
+    }
+
     fn failure_report(&self, failure: &Failure) -> Report {
         self.place_report(failure.origin, failure.end, failure.class.message())
     }

@@ -182,6 +182,11 @@ impl Preprocessor {
             let definition = self.definition(tokens, Some(&parameters))?;
             MacroKind::Function(parameters, definition)
         } else {
+            if let Some(first) = tokens.peek()
+                && !first.spaced
+            {
+                return Err(self.error(first, MissingSpaceInMacro(name)));
+            }
             MacroKind::Object(self.definition(tokens, None)?)
         };
 

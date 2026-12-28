@@ -1066,6 +1066,30 @@ fn expect_modifiable(
     check(arena, id, !has_qualifier(ty, CONST), CannotModifyConst)
 }
 
+// Whether a struct has an array without a length at its end, or a union has one of
+// those in it.
+fn is_flexible(ty: &TypeRef) -> bool {
+    let TypeKind::Struct(def) = &ty.kind else {
+        return false;
+    };
+    if def.is_union {
+        def.members().iter().any(|member| is_flexible(&member.ty))
+    } else {
+        def.members()
+            .last()
+            .is_some_and(|last| matches!(last.ty.kind, TypeKind::Array(0)))
+    }
+}
+
+// There can't be anything after an array without a length, so what has one
+// shouldn't be inside something else.
+fn warn_if_flexible(arena: &mut AstArena, id: AstId, ty: &TypeRef) {
+    if is_flexible(ty) {
+        let warning = type_error(arena, id, FlexibleInside);
+        arena.warnings.push(warning);
+    }
+}
+
 fn is_tentative(symtab: &SymTab, sym: SymId) -> bool {
     symtab[sym].linkage == Some(Linkage::External)
         && symtab[sym].definition == Some(Definition::Tentative)
@@ -1805,6 +1829,7 @@ impl TypeAnnotator {
                 check(arena, id, !is_function_type(&ty), FunctionArray)?;
                 let is_complete = is_complete_type(&ty);
                 check(arena, id, is_complete, IncompleteArrayElement)?;
+                warn_if_flexible(arena, id, &ty);
                 array_type(&ty, len.get())
             }
 
@@ -2048,6 +2073,9 @@ impl TypeAnnotator {
                 DuplicateMember(name)
             } else {
                 names.extend(usable_names(&name, &ty));
+                if !def.is_union {
+                    warn_if_flexible(arena, node, &ty);
+                }
                 fields.push(Field {
                     name,
                     ty,

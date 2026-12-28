@@ -1,0 +1,5 @@
+tests/diagnostics/inline_errors.c:10:34: error: 'counter' is static, so can't be used in an inline function which isn't
+  8 │  static inline int only_here(void) { static int n; return n++ + table[0]; }
+  9 │  
+ 10 │  inline int next(void) { return ++counter; }
+    │                                   ~~~~~~^

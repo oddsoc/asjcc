@@ -31,10 +31,46 @@ use crate::errors::{
 };
 use crate::expr::*;
 use crate::symtab::*;
-use crate::types::{is_callable_type, type_of};
+use crate::types::{CONST, has_qualifier, is_callable_type, type_of};
 use crate::walk::Pass;
 
-pub struct Analyser;
+#[derive(Default)]
+pub struct Analyser {
+    // Whether this is in a function which another file has to define as well.
+    in_inline: bool,
+}
+
+impl Analyser {
+    // Another file couldn't use the same static things.
+    fn check_inline(
+        &self,
+        arena: &AstArena,
+        symtab: &SymTab,
+        id: AstId,
+    ) -> Option<SemanticError> {
+        if !self.in_inline {
+            return None;
+        }
+        let sym = resolve(symtab, arena, &id)?;
+        let name = arena.token_str(&arena.key_token(id)?).to_string();
+
+        match &arena[id].kind {
+            AstKind::Identifier { .. }
+                if symtab[sym].linkage == Some(Linkage::Internal) =>
+            {
+                Some(SemanticError::StaticUsedInInline(name))
+            }
+            AstKind::Variable { .. }
+                if symtab[sym].linkage.is_none()
+                    && has_static_storage_duration(symtab, sym)
+                    && !has_qualifier(&arena[id].ty, CONST) =>
+            {
+                Some(SemanticError::StaticInInline(name))
+            }
+            _ => None,
+        }
+    }
+}
 
 impl Pass for Analyser {
     fn enter(
@@ -44,6 +80,18 @@ impl Pass for Analyser {
     ) -> Result<(), Error> {
         let AstStage { arena, symtab, .. } = stage;
         let is_in = |kinds| symtab.upto(arena[id].scope, kinds).is_some();
+
+        if let AstKind::Function {
+            sym: Some(sym),
+            block: Some(_),
+            ..
+        } = arena[id].kind
+        {
+            self.in_inline = symtab.is_inline_definition(sym);
+        }
+        if let Some(error) = self.check_inline(arena, symtab, id) {
+            return Err(arena.node_error(id, Semantic(error)));
+        }
 
         let error = match &arena[id].kind {
             AstKind::Identifier { name, .. }

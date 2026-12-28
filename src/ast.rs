@@ -25,7 +25,9 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::fmt;
 
-use crate::errors::{Error, ErrorClass, SourceLoc, error, error_at};
+use crate::errors::{
+    Error, ErrorClass, SemanticError, SourceLoc, error, error_at,
+};
 use crate::long_double::LongDouble;
 use crate::symtab::*;
 use crate::tokenising::{CapabilityFn, Encoding, Token};
@@ -389,6 +391,12 @@ pub struct AstArena<'src> {
     pub source: &'src str,
     // Where each statement starts and ends.
     stmt_locs: HashMap<usize, SourceLoc>,
+    // Where each number is, including those which expressions were folded to.
+    number_locs: HashMap<usize, SourceLoc>,
+    // The parts of an expression which overflowed when it was folded. Those in
+    // a part which turns out to be unused are removed.
+    overflows: HashMap<usize, Vec<Option<SourceLoc>>>,
+    pub warnings: Vec<Error>,
 }
 
 #[derive(Debug, Clone)]
@@ -404,6 +412,9 @@ impl<'src> AstArena<'src> {
             arena: Vec::new(),
             source,
             stmt_locs: HashMap::new(),
+            number_locs: HashMap::new(),
+            overflows: HashMap::new(),
+            warnings: Vec::new(),
         }
     }
 
@@ -413,6 +424,17 @@ impl<'src> AstArena<'src> {
 
     pub fn set_stmt_loc(&mut self, id: AstId, loc: SourceLoc) {
         self.stmt_locs.insert(id.0, loc);
+    }
+
+    pub fn set_number_loc(&mut self, id: AstId, loc: SourceLoc) {
+        self.number_locs.insert(id.0, loc);
+    }
+
+    // Used when a node is about to be folded, as it won't have its children then.
+    pub fn keep_loc(&mut self, id: AstId) {
+        if let Some(loc) = self.first_number_loc(id) {
+            self.set_number_loc(id, loc);
+        }
     }
 
     pub fn stmt_loc(&self, id: AstId) -> Option<SourceLoc> {
@@ -501,10 +523,73 @@ impl<'src> AstArena<'src> {
         }
     }
 
+    // Where a node is, which is the first number in it if there's nothing better.
+    fn node_loc(&self, id: AstId) -> Option<SourceLoc> {
+        self.key_token(id)
+            .map(|token| token.loc)
+            .or_else(|| self.first_number_loc(id))
+    }
+
+    fn first_number_loc(&self, id: AstId) -> Option<SourceLoc> {
+        self.number_locs
+            .get(&id.0)
+            .copied()
+            .or_else(|| self.first_number_loc(self.child(id, 0)?))
+    }
+
     pub fn node_error(&self, id: AstId, class: ErrorClass) -> Error {
-        match self.key_token(id) {
-            Some(token) => error_at(token.loc, class),
+        match self.node_loc(id) {
+            Some(loc) => error_at(loc, class),
             None => error(class),
         }
+    }
+
+    pub fn add_overflow(&mut self, id: AstId) {
+        let loc = self.node_loc(id);
+        self.overflows.entry(id.0).or_default().push(loc);
+    }
+
+    pub fn has_overflow(&self, id: AstId) -> bool {
+        self.overflows.contains_key(&id.0)
+    }
+
+    // Used when a node is about to be replaced by a value made from another one.
+    pub fn move_overflows(&mut self, from: AstId, to: AstId) {
+        if let Some(mut locs) = self.overflows.remove(&from.0) {
+            self.overflows.entry(to.0).or_default().append(&mut locs);
+        }
+    }
+
+    // Used for part of an expression which is never evaluated.
+    pub fn remove_overflows(&mut self, id: AstId) {
+        if self.overflows.is_empty() {
+            return;
+        }
+        self.overflows.remove(&id.0);
+
+        let mut index = 0;
+        while let Some(child) = self.child(id, index) {
+            self.remove_overflows(child);
+            index += 1;
+        }
+    }
+
+    // Everything to warn about, in the order of the file.
+    pub fn take_warnings(&mut self) -> Vec<Error> {
+        let mut warnings = std::mem::take(&mut self.warnings);
+        let overflows = std::mem::take(&mut self.overflows);
+        warnings.extend(overflows.into_values().flatten().map(|loc| Error {
+            loc,
+            class: SemanticError::Overflow.into(),
+        }));
+
+        // The same part of a file can be checked more than once.
+        let key = |warning: &Error| {
+            let start = warning.loc.map(|loc| loc.start);
+            (start, warning.class.message())
+        };
+        warnings.sort_by_cached_key(key);
+        warnings.dedup_by_key(|warning| key(warning));
+        warnings
     }
 }

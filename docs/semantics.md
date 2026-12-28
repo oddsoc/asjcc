@@ -30,11 +30,13 @@ The declarations of each function and variable with linkage are compared at the 
 
 ## The analyser
 
-`src/semantics.rs` checks what's left: names that don't exist, assigning to something that isn't an lvalue, a `break` outside a loop, a `goto` without a label, two cases with the same value, a static initialiser that isn't constant.
+`src/semantics.rs` checks what's left: names that don't exist, assigning to something that isn't an lvalue, a `break` outside a loop, a `goto` without a label, two cases with the same value, a static initialiser that isn't constant, an `inline` function that uses something `static` when another file has to define it too.
 
 ## The folder
 
 `src/expr.rs` evaluates constant expressions. This always runs, whatever the optimisation options, because C requires it for case labels and static initialisers.
+
+There's a warning if the value of a constant doesn't fit in its type. That can't be given straight away, because the overflow might be in a part that's never evaluated, such as the right of `0 &&`. So each one is recorded against its node, moves up to the parent when that is folded, and is dropped if the parent doesn't use it. Whatever is left at the end is a warning.
 
 An address can be constant as well. `&array[3].x` isn't a number until the program is linked, but it's a known distance from `array`. `const_address` finds the symbol and the offset, and those end up in the data section for the linker to fill in.
 

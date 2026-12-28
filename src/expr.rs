@@ -320,6 +320,80 @@ fn fold_address(arena: &AstArena, symtab: &SymTab, id: AstId) -> Option<Value> {
         .then_some(Value::Signed(address.offset))
 }
 
+// The values which an integer type has.
+fn int_range(ty: &TypeRef) -> (i128, i128) {
+    let nr_bits = size_of(ty).min(8) * 8;
+    if is_signed(ty) {
+        (-(1 << (nr_bits - 1)), (1 << (nr_bits - 1)) - 1)
+    } else {
+        (0, (1 << nr_bits) - 1)
+    }
+}
+
+// Whether a constant expression's value doesn't fit in its type, given that its
+// operands have been folded. Only a conversion can do that for an unsigned type.
+fn is_overflow(arena: &AstArena, id: AstId) -> bool {
+    let ty = &arena[id].ty;
+    if !is_int_type(ty) || is_bool_type(ty) {
+        return false;
+    }
+
+    let value = match arena[id].kind {
+        AstKind::Cast { expr, .. } => match Value::of(arena, expr) {
+            Some(Value::Double(n)) => Some(n as i128),
+            Some(Value::LongDouble(n)) => Some(n.to_integer()),
+            _ => None,
+        },
+        AstKind::Negate { expr } if is_signed(ty) => {
+            const_int_value(arena, expr).map(|n| -n)
+        }
+        AstKind::Binary { op, left, right } if is_signed(ty) => {
+            match (const_int_value(arena, left), const_int_value(arena, right))
+            {
+                (Some(l), Some(r)) => match op {
+                    BinaryOp::Add => Some(l + r),
+                    BinaryOp::Subtract => Some(l - r),
+                    BinaryOp::Multiply => Some(l * r),
+                    BinaryOp::Divide => l.checked_div(r),
+                    _ => None,
+                },
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+
+    let (min, max) = int_range(ty);
+    value.is_some_and(|value| value < min || value > max)
+}
+
+// Keeps track of what has overflowed in a node which is about to be folded.
+fn note_overflows(arena: &mut AstArena, id: AstId) {
+    if is_overflow(arena, id) {
+        arena.add_overflow(id);
+    }
+
+    let unused = match arena[id].kind {
+        AstKind::SizeOf { operand, .. } => Some(operand),
+        AstKind::LogicAnd { left, right } => Value::of(arena, left)
+            .filter(|value| !value.is_non_zero())
+            .map(|_| right),
+        AstKind::LogicOr { left, right } => Value::of(arena, left)
+            .filter(|value| value.is_non_zero())
+            .map(|_| right),
+        _ => None,
+    };
+    if let Some(unused) = unused {
+        arena.remove_overflows(unused);
+    }
+
+    let mut index = 0;
+    while let Some(child) = arena.child(id, index) {
+        arena.move_overflows(child, id);
+        index += 1;
+    }
+}
+
 fn fold_node(arena: &mut AstArena, symtab: &SymTab, id: AstId) {
     if let AstKind::Ternary {
         left,
@@ -328,13 +402,23 @@ fn fold_node(arena: &mut AstArena, symtab: &SymTab, id: AstId) {
     } = arena[id].kind
     {
         if let Some(cond) = Value::of(arena, left) {
-            let taken = if cond.is_non_zero() { middle } else { right };
+            let (taken, unused) = if cond.is_non_zero() {
+                (middle, right)
+            } else {
+                (right, middle)
+            };
+            arena.remove_overflows(unused);
+            arena.move_overflows(left, id);
+            arena.move_overflows(taken, id);
+            arena.keep_loc(id);
             arena[id] = arena[taken].clone();
         }
     } else if let Some(value) =
         fold_value(arena, id).or_else(|| fold_address(arena, symtab, id))
         && let Some(kind) = value.convert_to(&arena[id].ty)
     {
+        note_overflows(arena, id);
+        arena.keep_loc(id);
         arena[id].kind = kind;
     }
 }
@@ -684,7 +768,7 @@ pub fn is_null_pointer_const_expr(
         return false;
     }
     fold_tree(arena, symtab, id);
-    const_int_value(arena, id) == Some(0)
+    const_int_value(arena, id) == Some(0) && !arena.has_overflow(id)
 }
 
 // The constant which has the same value as another one but a different type.
