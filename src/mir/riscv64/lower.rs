@@ -23,22 +23,22 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::calls::has_pointer;
 use super::frame;
 use super::mir::*;
 use crate::abi::{STACK_ALIGNMENT, abi};
 use crate::air::ssa;
-use crate::air::tac::{self, AirStage, Section, Tac, TacArena, TacId, UnaryOp};
+use crate::air::tac::{self, AirStage, Tac, TacArena, TacId, UnaryOp};
 use crate::ast::BinaryOp;
-use crate::mir::MirGenerator as AbstractMirGenerator;
 use crate::mir::addressing::{
-    aliased_variables, as_compare_and_jump, count_uses, find_foldable,
-    pseudo_name,
+    Variables, as_compare_and_jump, pseudo_name, uses_va_start,
 };
-use crate::mir::switches::{MAX_CASES_IN_TURN, group_cases};
+use crate::mir::data::{
+    Data, Init, Object, Tables, bounds_alignment, is_purecap, symbol_name,
+};
+use crate::mir::switches::{Step, Switch};
 use crate::types::{
     TypeKind, TypeRef, alignment_of, as_base_type, char_type, fits_in_register,
-    int_type, is_array_type, is_char_type, is_float_type, is_fp_type,
+    has_pointer, int_type, is_char_type, is_float_type, is_fp_type,
     is_long_double_type, is_scalar_type, is_signed, long_type, pointer_type,
     size_of,
 };
@@ -62,22 +62,14 @@ pub enum Place {
 // How two registers have to compare for something to be true.
 type Test = (Cond, Reg, Reg);
 
-// The value of a case, and its label.
-type Case = (u64, usize);
-
 // What's kept while generating a function.
 #[derive(Default)]
 pub struct FunctionState {
-    variables: HashMap<String, Place>,
-    // The variables which have to stay in memory, as they're used by address.
-    aliased: HashSet<String>,
-    // How many times each variable is read.
-    nr_uses: HashMap<String, usize>,
-    // The variables which are only used as addresses by instructions which can
-    // include them, and once they've been set, what they point at.
-    foldable: HashSet<String>,
+    places: HashMap<String, Place>,
+    variables: Variables,
     // Pointers to variables which can't be used to go outside them.
     contained: HashSet<String>,
+    // What the foldable variables point at, once they've been set.
     pointees: HashMap<String, Address>,
     // Where the first of the extra arguments of a variadic function is, from the
     // start of those on the stack.
@@ -94,18 +86,16 @@ pub struct FunctionState {
     pseudos: Vec<Pseudo>,
 }
 
-pub struct MirGenerator {
+pub struct MirGenerator<'a> {
     // Whether pointers are capabilities.
     pub is_purecap: bool,
     // The size of a pointer, and so how much of an integer register is used.
     pub word: usize,
-    pub tac: TacArena,
+    pub tac: &'a TacArena,
     pub function: FunctionState,
-    objects: Vec<Object>,
+    objects: Vec<Object<Function>>,
     next_label: usize,
-    // Each floating point constant, and its size.
-    fp_consts: Vec<(Init, usize)>,
-    jump_tables: Vec<Data>,
+    tables: Tables,
 }
 
 // Registers always hold all of a value, extended to 64 bits. That's from 32 bits
@@ -120,18 +110,13 @@ fn extend(value: u64, ty: &TypeRef) -> i64 {
     }
 }
 
-impl MirGenerator {
+impl<'a> MirGenerator<'a> {
     pub fn emit(&mut self, op: Op) {
         self.function.code.push(Inst::Op(op));
     }
 
     fn emit_label(&mut self, label: usize) {
         self.function.code.push(Inst::Label(label));
-    }
-
-    fn new_label(&mut self) -> usize {
-        self.next_label += 1;
-        self.next_label - 1
     }
 
     fn label(&self, id: TacId) -> usize {
@@ -179,23 +164,18 @@ impl MirGenerator {
         reg
     }
 
-    pub fn alu(&mut self, op: AluOp, dst: Reg, lhs: Reg, rhs: Reg) {
-        let is_word = false;
+    pub fn alu(
+        &mut self,
+        op: AluOp,
+        dst: Reg,
+        lhs: Reg,
+        rhs: impl Into<Source>,
+    ) {
         self.emit(Op::Alu {
             op,
             dst,
             lhs,
-            rhs,
-            is_word,
-        });
-    }
-
-    pub fn alu_imm(&mut self, op: AluOp, dst: Reg, lhs: Reg, imm: i64) {
-        self.emit(Op::AluImm {
-            op,
-            dst,
-            lhs,
-            imm,
+            rhs: rhs.into(),
             is_word: false,
         });
     }
@@ -208,18 +188,9 @@ impl MirGenerator {
         self.emit(Op::PtrAddImm(dst, base, off));
     }
 
-    // Only the linker knows how big something is, which it uses to limit what a
-    // capability for it can access. It doesn't know about local labels.
-    fn symbol_name(&self, name: &str) -> String {
-        match name.strip_prefix(".L") {
-            Some(name) if self.is_purecap => format!("__asjcc_{name}"),
-            _ => name.to_string(),
-        }
-    }
-
     // Where a symbol is. The address of one is loaded when it's a capability.
     fn symbol(&mut self, name: &str) -> Address {
-        let address = Address::symbol(self.symbol_name(name));
+        let address = Address::symbol(symbol_name(name));
         if !self.is_purecap {
             return address;
         }
@@ -273,72 +244,58 @@ impl MirGenerator {
             return self.stack_slot(size_of(ty), alignment);
         }
 
-        let mut size = size_of(ty).next_multiple_of(self.word);
-        let mut alignment = alignment;
-        if self.is_purecap {
-            let bounds = bounds_alignment(size);
-            size = size.next_multiple_of(bounds);
-            alignment = alignment.max(bounds);
-        }
+        let size = size_of(ty).next_multiple_of(self.word);
+        let bounds = bounds_alignment(size);
         let preferred = if size >= 16 { 16 } else { 8 };
-        self.stack_slot(size, alignment.max(preferred))
-    }
-
-    fn fp_const(&mut self, value: Init, size: usize) -> Address {
-        let idx = self
-            .fp_consts
-            .iter()
-            .position(|(c, _)| c.is_same_const(&value))
-            .unwrap_or_else(|| {
-                self.fp_consts.push((value, size));
-                self.fp_consts.len() - 1
-            });
-        self.symbol(&format!(".LC{idx}"))
+        self.stack_slot(
+            size.next_multiple_of(bounds),
+            alignment.max(bounds).max(preferred),
+        )
     }
 
     pub fn place(&mut self, id: TacId) -> Place {
-        match self.tac[id].clone() {
-            Tac::Operand(tac::Operand::Pseudo {
+        let Tac::Operand(operand) = &self.tac[id] else {
+            unreachable!()
+        };
+        match operand {
+            tac::Operand::Pseudo {
                 ty,
                 name,
                 alignment,
-            }) => {
-                if let Some(place) = self.function.variables.get(&name) {
+            } => {
+                if let Some(place) = self.function.places.get(name) {
                     return place.clone();
                 }
-                let is_in_reg = fits_in_register(&ty)
-                    && !self.function.aliased.contains(&name);
+                let is_in_reg = fits_in_register(ty)
+                    && !self.function.variables.aliased.contains(name);
                 let place = if is_in_reg {
-                    Place::Reg(self.pseudo_for(&ty))
+                    Place::Reg(self.pseudo_for(ty))
                 } else {
-                    Place::Memory(self.object_slot(&ty, alignment))
+                    Place::Memory(self.object_slot(ty, *alignment))
                 };
-                self.function.variables.insert(name, place.clone());
+                self.function.places.insert(name.clone(), place.clone());
                 place
             }
-            Tac::Operand(tac::Operand::ThreadLocal(_, name))
-                if abi().has_thread_table =>
-            {
+            tac::Operand::ThreadLocal(_, name) if abi().has_thread_table => {
                 // This can already only be used for the variable.
                 let ptr = self.int_pseudo();
-                self.emit(Op::ThreadPointer(ptr, name));
+                self.emit(Op::ThreadPointer(ptr, name.clone()));
                 Place::Memory(Address::new(ptr, 0))
             }
-            Tac::Operand(tac::Operand::ThreadLocal(ty, name)) => {
+            tac::Operand::ThreadLocal(ty, name) => {
                 let offset = self.int_pseudo();
-                self.emit(Op::ThreadOffset(offset, name));
+                self.emit(Op::ThreadOffset(offset, name.clone()));
                 let address = self.int_pseudo();
                 self.ptr_add(address, TP, offset);
                 let address = Address::new(address, 0);
-                Place::Memory(self.bounded(address, size_of(&ty)))
+                Place::Memory(self.bounded(address, size_of(ty)))
             }
-            Tac::Operand(tac::Operand::Sym(_, name)) => {
+            tac::Operand::Sym(_, name) => Place::Memory(self.symbol(name)),
+            _ => {
+                let value = Init::number(operand).unwrap();
+                let name = self.tables.add_const(value);
                 Place::Memory(self.symbol(&name))
             }
-            Tac::Operand(tac::Operand::LongDouble(value)) => {
-                Place::Memory(self.fp_const(Init::LongDouble(value), 16))
-            }
-            _ => unreachable!(),
         }
     }
 
@@ -359,11 +316,11 @@ impl MirGenerator {
         });
     }
 
-    pub fn load_word(&mut self, dst: Reg, address: Address) {
+    pub fn load_bytes(&mut self, dst: Reg, address: Address, size: usize) {
         self.emit(Op::Load {
             dst,
             address,
-            size: 8,
+            size,
             is_signed: true,
         });
     }
@@ -376,40 +333,31 @@ impl MirGenerator {
     // is.
     pub fn value(&mut self, id: TacId) -> Reg {
         let ty = self.operand_type(id);
-        match self.tac[id].clone() {
-            Tac::Operand(tac::Operand::Integer { ty, value }) => {
-                self.load_imm(extend(value, &ty))
-            }
-            Tac::Operand(tac::Operand::Float(value)) => {
-                self.fp_value(Init::Float(value), 4)
-            }
-            Tac::Operand(tac::Operand::Double(value)) => {
-                self.fp_value(Init::Double(value), 8)
-            }
-            _ => match self.place(id) {
-                Place::Reg(reg) => reg,
-                Place::Memory(address) => {
-                    let reg = self.pseudo_for(&ty);
-                    self.load(reg, address, &ty);
-                    reg
+        if let Tac::Operand(operand) = &self.tac[id] {
+            match Init::number(operand) {
+                Some(Init::Number { bits, .. }) if !is_fp_type(&ty) => {
+                    return self.load_imm(extend(bits as u64, &ty));
                 }
-            },
+                Some(value) if value.is_zero() => {
+                    return self.fp_zero(size_of(&ty));
+                }
+                _ => {}
+            }
+        }
+
+        match self.place(id) {
+            Place::Reg(reg) => reg,
+            Place::Memory(address) => {
+                let reg = self.pseudo_for(&ty);
+                self.load(reg, address, &ty);
+                reg
+            }
         }
     }
 
-    fn fp_value(&mut self, value: Init, size: usize) -> Reg {
+    fn fp_zero(&mut self, size: usize) -> Reg {
         let reg = self.pseudo(size, true);
-        if value.is_zero() {
-            self.emit(Op::FpFromBits(reg, ZERO, size));
-        } else {
-            let address = self.fp_const(value, size);
-            self.emit(Op::Load {
-                dst: reg,
-                address,
-                size,
-                is_signed: true,
-            });
-        }
+        self.emit(Op::FpFromBits(reg, ZERO, size));
         reg
     }
 
@@ -448,19 +396,19 @@ impl MirGenerator {
         let size = size_of(ty);
         if size == 8 && self.is_purecap {
             // This only leaves the address of a capability.
-            self.alu_imm(AluOp::Add, dst, src, 0);
+            self.alu(AluOp::Add, dst, src, 0);
         } else if size >= 8 {
             self.emit(Op::Move(dst, src));
         } else if size == 4 {
-            self.emit(Op::AluImm {
+            self.emit(Op::Alu {
                 op: AluOp::Add,
                 dst,
                 lhs: src,
-                imm: 0,
+                rhs: Source::Imm(0),
                 is_word: true,
             });
         } else if size == 1 && !is_signed(ty) {
-            self.alu_imm(AluOp::And, dst, src, 0xff);
+            self.alu(AluOp::And, dst, src, 0xff);
         } else {
             let op = if is_signed(ty) {
                 AluOp::ShiftRightSigned
@@ -468,8 +416,8 @@ impl MirGenerator {
                 AluOp::ShiftRight
             };
             let count = 64 - size as i64 * 8;
-            self.alu_imm(AluOp::ShiftLeft, dst, src, count);
-            self.alu_imm(op, dst, dst, count);
+            self.alu(AluOp::ShiftLeft, dst, src, count);
+            self.alu(op, dst, dst, count);
         }
     }
 
@@ -483,8 +431,8 @@ impl MirGenerator {
         let is_zero_extension =
             size_of(from) == 4 && size_of(to) >= 8 && !is_signed(from);
         if is_zero_extension {
-            self.alu_imm(AluOp::ShiftLeft, dst, src, 32);
-            self.alu_imm(AluOp::ShiftRight, dst, dst, 32);
+            self.alu(AluOp::ShiftLeft, dst, src, 32);
+            self.alu(AluOp::ShiftRight, dst, dst, 32);
         } else if is_extended_as(from, to) {
             self.emit(Op::Move(dst, src));
         } else {
@@ -501,6 +449,13 @@ impl MirGenerator {
                 self.pseudo_for(&ty)
             }
         }
+    }
+
+    // Does an instruction which puts its result in the register it's given.
+    fn emit_to(&mut self, dst: TacId, op: impl FnOnce(Reg) -> Op) {
+        let target = self.target(dst);
+        self.emit(op(target));
+        self.set(dst, target);
     }
 
     // This has to be done once a target has its value.
@@ -576,12 +531,7 @@ impl MirGenerator {
                 width /= 2;
             }
             let reg = self.int_pseudo();
-            self.emit(Op::Load {
-                dst: reg,
-                address: src.plus(pos),
-                size: width,
-                is_signed: true,
-            });
+            self.load_bytes(reg, src.plus(pos), width);
             self.store(reg, dst.plus(pos), width);
             pos += width;
         }
@@ -600,7 +550,7 @@ impl MirGenerator {
             let address = self.reusable(address);
             for off in [0, 8] {
                 let reg = int_arg(regs.len());
-                self.load_word(reg, address.plus(off));
+                self.load_bytes(reg, address.plus(off), 8);
                 regs.push(reg);
             }
         }
@@ -614,24 +564,12 @@ impl MirGenerator {
         self.store(A1, address.plus(8), 8);
     }
 
-    fn long_double_binary(
-        &mut self,
-        name: &str,
-        lhs: TacId,
-        rhs: TacId,
-        dst: TacId,
-    ) {
-        let args = self.long_double_args(&[lhs, rhs]);
-        self.call_library(name, args);
-        self.set_long_double(dst);
-    }
-
     fn negate_long_double(&mut self, src: TacId, dst: TacId) {
         let (from, to) = (self.address_of(src), self.address_of(dst));
         let (from, to) = (self.reusable(from), self.reusable(to));
         let [low, high, sign] = [(); 3].map(|_| self.int_pseudo());
-        self.load_word(low, from.clone());
-        self.load_word(high, from.plus(8));
+        self.load_bytes(low, from.clone(), 8);
+        self.load_bytes(high, from.plus(8), 8);
         self.emit(Op::LoadImm(sign, i64::MIN));
         self.alu(AluOp::Xor, high, high, sign);
         self.store(low, to.clone(), 8);
@@ -662,9 +600,7 @@ impl MirGenerator {
             self.set(dst, FA0);
         } else {
             let value = self.value(src);
-            let target = self.target(dst);
-            self.emit(Op::FpToFp(target, value, size_of(&to)));
-            self.set(dst, target);
+            self.emit_to(dst, |dst| Op::FpToFp(dst, value, size_of(&to)));
         }
     }
 
@@ -688,15 +624,13 @@ impl MirGenerator {
             return;
         }
 
-        let target = self.target(dst);
-        self.emit(Op::IntToFp {
-            dst: target,
+        self.emit_to(dst, |dst| Op::IntToFp {
+            dst,
             src: value,
             size: size_of(&to),
             int_size,
             is_signed,
         });
-        self.set(dst, target);
     }
 
     fn fp_to_int(&mut self, ty: &TypeRef, src: TacId, dst: TacId) {
@@ -720,20 +654,18 @@ impl MirGenerator {
         }
 
         let value = self.value(src);
-        let target = self.target(dst);
-        self.emit(Op::FpToInt {
-            dst: target,
+        self.emit_to(dst, |dst| Op::FpToInt {
+            dst,
             src: value,
             size: size_of(&from),
             int_size,
             is_signed,
         });
-        self.set(dst, target);
     }
 
     // What a pointer points at.
     fn pointee(&mut self, ptr: TacId) -> Address {
-        if let Some(address) = pseudo_name(&self.tac, ptr)
+        if let Some(address) = pseudo_name(self.tac, ptr)
             .and_then(|name| self.function.pointees.get(name))
         {
             return address.clone();
@@ -755,10 +687,10 @@ impl MirGenerator {
 
     fn get_addr(&mut self, src: TacId, dst: TacId) {
         let mut address = self.address_of(src);
-        let is_contained = pseudo_name(&self.tac, dst)
+        let is_contained = pseudo_name(self.tac, dst)
             .is_some_and(|name| self.function.contained.contains(name));
         // Anything else already has bounds.
-        if pseudo_name(&self.tac, src).is_some() && !is_contained {
+        if pseudo_name(self.tac, src).is_some() && !is_contained {
             let size = size_of(&self.operand_type(src));
             address = self.bounded(address, size);
         }
@@ -767,8 +699,8 @@ impl MirGenerator {
 
     // Points a variable at something in memory.
     fn set_pointee(&mut self, ptr: TacId, address: Address) {
-        if let Some(name) = pseudo_name(&self.tac, ptr)
-            && self.function.foldable.contains(name)
+        if let Some(name) = pseudo_name(self.tac, ptr)
+            && self.function.variables.foldable.contains(name)
         {
             self.function.pointees.insert(name.to_string(), address);
             return;
@@ -808,7 +740,7 @@ impl MirGenerator {
             let scaled = self.int_pseudo();
             if scale.is_power_of_two() {
                 let count = scale.trailing_zeros() as i64;
-                self.alu_imm(AluOp::ShiftLeft, scaled, index, count);
+                self.alu(AluOp::ShiftLeft, scaled, index, count);
             } else {
                 let scale = self.load_imm(scale as i64);
                 self.alu(AluOp::Mul, scaled, index, scale);
@@ -822,18 +754,33 @@ impl MirGenerator {
 
     // The result of an operation on something smaller than an int could have too
     // many bits.
-    fn set_result(&mut self, dst: TacId, value: Reg, ty: &TypeRef) {
-        if size_of(ty) < 4 {
-            self.normalise(value, value, ty);
+    fn alu_result(
+        &mut self,
+        op: AluOp,
+        lhs: Reg,
+        rhs: impl Into<Source>,
+        dst: TacId,
+    ) {
+        let ty = self.operand_type(dst);
+        let target = self.target(dst);
+        self.emit(Op::Alu {
+            op,
+            dst: target,
+            lhs,
+            rhs: rhs.into(),
+            // These are the same on all of a register.
+            is_word: size_of(&ty) < 8
+                && !matches!(op, AluOp::And | AluOp::Or | AluOp::Xor),
+        });
+        if size_of(&ty) < 4 {
+            self.normalise(target, target, &ty);
         }
-        self.set(dst, value);
+        self.set(dst, target);
     }
 
     fn int_binary(&mut self, op: AluOp, lhs: TacId, rhs: TacId, dst: TacId) {
         let ty = self.operand_type(dst);
         let v0 = self.value_as(lhs, &ty);
-        let is_word = size_of(&ty) < 8
-            && !matches!(op, AluOp::And | AluOp::Or | AluOp::Xor);
 
         let immediate = self.const_value(rhs, &ty).and_then(|value| match op {
             AluOp::Sub => Some((AluOp::Add, value.wrapping_neg())),
@@ -849,58 +796,24 @@ impl MirGenerator {
         if let Some((op, imm)) = immediate
             && fits_imm(imm)
         {
-            let target = self.target(dst);
-            self.emit(Op::AluImm {
-                op,
-                dst: target,
-                lhs: v0,
-                imm,
-                is_word,
-            });
-            self.set_result(dst, target, &ty);
-            return;
+            self.alu_result(op, v0, imm, dst);
+        } else {
+            let v1 = self.value_as(rhs, &ty);
+            self.alu_result(op, v0, v1, dst);
         }
-
-        let v1 = self.value_as(rhs, &ty);
-        let target = self.target(dst);
-        self.emit(Op::Alu {
-            op,
-            dst: target,
-            lhs: v0,
-            rhs: v1,
-            is_word,
-        });
-        self.set_result(dst, target, &ty);
     }
 
     fn shift(&mut self, op: AluOp, lhs: TacId, rhs: TacId, dst: TacId) {
         let ty = self.operand_type(dst);
-        let is_word = size_of(&ty) < 8;
         let v0 = self.value_as(lhs, &ty);
 
         if let Some(count) = self.const_value(rhs, &long_type(true)) {
-            let target = self.target(dst);
-            self.emit(Op::AluImm {
-                op,
-                dst: target,
-                lhs: v0,
-                imm: count & if is_word { 31 } else { 63 },
-                is_word,
-            });
-            self.set_result(dst, target, &ty);
-            return;
+            let mask = if size_of(&ty) < 8 { 31 } else { 63 };
+            self.alu_result(op, v0, count & mask, dst);
+        } else {
+            let v1 = self.value(rhs);
+            self.alu_result(op, v0, v1, dst);
         }
-
-        let v1 = self.value(rhs);
-        let target = self.target(dst);
-        self.emit(Op::Alu {
-            op,
-            dst: target,
-            lhs: v0,
-            rhs: v1,
-            is_word,
-        });
-        self.set_result(dst, target, &ty);
     }
 
     fn fp_binary(&mut self, op: FpOp, lhs: TacId, rhs: TacId, dst: TacId) {
@@ -910,41 +823,34 @@ impl MirGenerator {
                 FpOp::Sub => "__subtf3",
                 FpOp::Mul => "__multf3",
                 FpOp::Div => "__divtf3",
+                _ => unreachable!(),
             };
-            return self.long_double_binary(name, lhs, rhs, dst);
+            let args = self.long_double_args(&[lhs, rhs]);
+            self.call_library(name, args);
+            return self.set_long_double(dst);
         }
 
         let size = size_of(&self.operand_type(dst));
         let (v0, v1) = (self.value(lhs), self.value(rhs));
-        let target = self.target(dst);
-        self.emit(Op::Fp {
+        self.emit_to(dst, |dst| Op::Fp {
             op,
-            dst: target,
+            dst,
             lhs: v0,
             rhs: v1,
             size,
         });
-        self.set(dst, target);
     }
 
     // The only use for this with floating point is to change the sign.
     fn negate_fp(&mut self, src: TacId, dst: TacId) {
         let size = size_of(&self.operand_type(dst));
         let value = self.value(src);
-        let target = self.target(dst);
-        self.emit(Op::FpNeg(target, value, size));
-        self.set(dst, target);
+        self.emit_to(dst, |dst| Op::FpNeg(dst, value, size));
     }
 
-    fn fp_test(
-        &mut self,
-        op: FpCompare,
-        v0: Reg,
-        v1: Reg,
-        ty: &TypeRef,
-    ) -> Test {
+    fn fp_test(&mut self, op: FpOp, v0: Reg, v1: Reg, ty: &TypeRef) -> Test {
         let result = self.int_pseudo();
-        self.emit(Op::FpCompare {
+        self.emit(Op::Fp {
             op,
             dst: result,
             lhs: v0,
@@ -979,9 +885,8 @@ impl MirGenerator {
             (Cond::Equal, result, ZERO)
         } else if is_fp_type(&ty) {
             let value = self.value(src);
-            let zero = self.pseudo(size_of(&ty), true);
-            self.emit(Op::FpFromBits(zero, ZERO, size_of(&ty)));
-            self.fp_test(FpCompare::Equal, value, zero, &ty)
+            let zero = self.fp_zero(size_of(&ty));
+            self.fp_test(FpOp::Equal, value, zero, &ty)
         } else {
             (Cond::Equal, self.value(src), ZERO)
         }
@@ -997,7 +902,7 @@ impl MirGenerator {
         let v0 = self.value(lhs);
         let v1 = self.value_as(rhs, &ty);
         if is_fp_type(&ty) {
-            self.fp_test(FpCompare::Equal, v0, v1, &ty)
+            self.fp_test(FpOp::Equal, v0, v1, &ty)
         } else {
             (Cond::Equal, v0, v1)
         }
@@ -1024,11 +929,7 @@ impl MirGenerator {
 
         if is_fp_type(&operand_ty) {
             let (v0, v1) = (self.value(lhs), self.value(rhs));
-            let op = if or_equal {
-                FpCompare::LessOrEq
-            } else {
-                FpCompare::Less
-            };
+            let op = if or_equal { FpOp::LessOrEq } else { FpOp::Less };
             return self.fp_test(op, v0, v1, &operand_ty);
         }
 
@@ -1079,7 +980,7 @@ impl MirGenerator {
                     difference
                 };
                 if cond == Cond::Equal {
-                    self.alu_imm(AluOp::LessUnsigned, target, difference, 1);
+                    self.alu(AluOp::LessUnsigned, target, difference, 1);
                 } else {
                     self.alu(AluOp::LessUnsigned, target, ZERO, difference);
                 }
@@ -1093,7 +994,7 @@ impl MirGenerator {
         };
         self.alu(op, target, lhs, rhs);
         if is_negated {
-            self.alu_imm(AluOp::Xor, target, target, 1);
+            self.alu(AluOp::Xor, target, target, 1);
         }
         self.set(dst, target);
     }
@@ -1125,62 +1026,39 @@ impl MirGenerator {
         default: TacId,
     ) {
         let value = self.value_as(expr, ty);
-        let default = self.label(default);
-        let mut cases: Vec<Case> = cases
+        let switch = Switch {
+            is_signed: is_signed(ty),
+            // An address in a table would have to be a capability.
+            has_tables: !self.is_purecap,
+            default: self.label(default),
+        };
+        let cases = cases
             .iter()
             .map(|(value, label)| (*value, self.label(*label)))
             .collect();
 
-        if is_signed(ty) {
-            cases.sort_by_key(|(value, _)| *value as i64);
-        } else {
-            cases.sort_by_key(|(value, _)| *value);
-        }
-
-        // An address in a table would have to be a capability, so the cases are
-        // always compared.
-        let groups = if self.is_purecap {
-            cases.chunks(1).collect()
-        } else {
-            group_cases(&cases)
-        };
-        self.switch_groups(ty, value, &groups, default);
-    }
-
-    fn switch_groups(
-        &mut self,
-        ty: &TypeRef,
-        value: Reg,
-        groups: &[&[Case]],
-        default: usize,
-    ) {
-        if groups.len() > MAX_CASES_IN_TURN {
-            let (low, high) = groups.split_at(groups.len() / 2);
-            let label = self.new_label();
-            let middle = self.load_imm(extend(high[0][0].0, ty));
-            let cond = if is_signed(ty) {
-                Cond::GreaterOrEq
-            } else {
-                Cond::GreaterOrEqUnsigned
-            };
-            self.branch((cond, value, middle), label);
-            self.switch_groups(ty, value, low, default);
-            self.emit_label(label);
-            self.switch_groups(ty, value, high, default);
-            return;
-        }
-
-        for group in groups {
-            if let [(case, label)] = group {
-                let case = self.load_imm(extend(*case, ty));
-                self.branch((Cond::Equal, value, case), *label);
-            } else {
-                let next = self.new_label();
-                self.jump_table(ty, value, group, default, next);
-                self.emit_label(next);
+        for step in switch.plan(cases, &mut self.next_label) {
+            match step {
+                Step::IfEqual(case, label) => {
+                    let case = self.load_imm(extend(case, ty));
+                    self.branch((Cond::Equal, value, case), label);
+                }
+                Step::IfAtLeast(case, label) => {
+                    let case = self.load_imm(extend(case, ty));
+                    let cond = if switch.is_signed {
+                        Cond::GreaterOrEq
+                    } else {
+                        Cond::GreaterOrEqUnsigned
+                    };
+                    self.branch((cond, value, case), label);
+                }
+                Step::Table(first, labels, next) => {
+                    self.jump_table(ty, value, first, labels, next)
+                }
+                Step::Jump(label) => self.emit(Op::Jump(label)),
+                Step::Label(label) => self.emit_label(label),
             }
         }
-        self.emit(Op::Jump(default));
     }
 
     // Jumps to the next label if the value is outside of the table.
@@ -1188,45 +1066,30 @@ impl MirGenerator {
         &mut self,
         ty: &TypeRef,
         value: Reg,
-        cases: &[Case],
-        default: usize,
+        first: u64,
+        mut labels: Vec<usize>,
         next: usize,
     ) {
-        let first = cases[0].0;
-        let last = cases[cases.len() - 1].0.wrapping_sub(first);
-
         // Those below the first will be too big once it's been subtracted.
-        let first_value = self.load_imm(extend(first, ty));
+        let first = self.load_imm(extend(first, ty));
         let offset = self.int_pseudo();
         self.emit(Op::Alu {
             op: AluOp::Sub,
             dst: offset,
             lhs: value,
-            rhs: first_value,
+            rhs: Source::Reg(first),
             is_word: size_of(ty) < 8,
         });
-        let last_value = self.load_imm(last as i64);
-        self.branch((Cond::LessUnsigned, last_value, offset), next);
+        let last = self.load_imm(labels.len() as i64 - 1);
+        self.branch((Cond::LessUnsigned, last, offset), next);
 
-        let mut labels = vec![default; last as usize + 1];
-        for (case, label) in cases {
-            labels[case.wrapping_sub(first) as usize] = *label;
-        }
-        let name = format!(".LJ{}", self.jump_tables.len());
-        self.jump_tables.push(Data {
-            name: name.clone(),
-            is_global: false,
-            section: Section::ReadOnly,
-            inits: labels.iter().map(|label| Init::Label(*label)).collect(),
-            alignment: 8,
-            size: labels.len() * 8,
-        });
-
+        let inits = labels.iter().copied().map(Init::Label).collect();
+        let name = self.tables.add_jumps(inits);
         let table = self.address_reg(Address::symbol(name));
         let [scaled, entry, target] = [(); 3].map(|_| self.int_pseudo());
-        self.alu_imm(AluOp::ShiftLeft, scaled, offset, 3);
+        self.alu(AluOp::ShiftLeft, scaled, offset, 3);
         self.ptr_add(entry, table, scaled);
-        self.load_word(target, Address::new(entry, 0));
+        self.load_bytes(target, Address::new(entry, 0), 8);
 
         labels.sort();
         labels.dedup();
@@ -1238,24 +1101,14 @@ impl MirGenerator {
         match op {
             UnaryOp::Complement => {
                 let value = self.value_as(src, &ty);
-                let target = self.target(dst);
-                self.alu_imm(AluOp::Xor, target, value, -1);
-                self.set_result(dst, target, &ty);
+                self.alu_result(AluOp::Xor, value, -1, dst);
             }
             UnaryOp::Negate if is_long_double_type(&ty) => {
                 self.negate_long_double(src, dst)
             }
             UnaryOp::Negate => {
                 let value = self.value_as(src, &ty);
-                let target = self.target(dst);
-                self.emit(Op::Alu {
-                    op: AluOp::Sub,
-                    dst: target,
-                    lhs: ZERO,
-                    rhs: value,
-                    is_word: size_of(&ty) < 8,
-                });
-                self.set_result(dst, target, &ty);
+                self.alu_result(AluOp::Sub, ZERO, value, dst);
             }
             UnaryOp::Truncate | UnaryOp::ZeroExt | UnaryOp::SignExt => {
                 let from = self.operand_type(src);
@@ -1280,13 +1133,14 @@ impl MirGenerator {
         dst: TacId,
     ) {
         if self.is_fp(dst) {
-            return match op {
-                BinaryOp::Add => self.fp_binary(FpOp::Add, lhs, rhs, dst),
-                BinaryOp::Subtract => self.fp_binary(FpOp::Sub, lhs, rhs, dst),
-                BinaryOp::Multiply => self.fp_binary(FpOp::Mul, lhs, rhs, dst),
-                BinaryOp::Divide => self.fp_binary(FpOp::Div, lhs, rhs, dst),
-                _ => self.negate_fp(lhs, dst),
+            let op = match op {
+                BinaryOp::Add => FpOp::Add,
+                BinaryOp::Subtract => FpOp::Sub,
+                BinaryOp::Multiply => FpOp::Mul,
+                BinaryOp::Divide => FpOp::Div,
+                _ => return self.negate_fp(lhs, dst),
             };
+            return self.fp_binary(op, lhs, rhs, dst);
         }
 
         let op = match op {
@@ -1413,21 +1267,17 @@ impl MirGenerator {
         params: &[TacId],
         body: &[TacId],
     ) {
-        let aliased = aliased_variables(&self.tac, params, body);
-        let nr_uses = count_uses(&self.tac, body);
-        let foldable = find_foldable(&self.tac, body, &nr_uses, &aliased);
-        let (contained, alignment) = if self.is_purecap {
-            let contained = find_contained(&self.tac, body, &foldable);
-            let bounds = bounds_alignment(largest_object(&self.tac, body));
-            (contained, alignment.max(bounds))
+        let variables = Variables::new(self.tac, params, body);
+        let (contained, bounds) = if self.is_purecap {
+            let contained = find_contained(self.tac, body, &variables.foldable);
+            (contained, bounds_alignment(largest_object(self.tac, body)))
         } else {
-            (HashSet::new(), alignment)
+            (HashSet::new(), 1)
         };
+        let alignment = alignment.max(bounds);
         let is_aligned = alignment > STACK_ALIGNMENT;
         self.function = FunctionState {
-            aliased,
-            nr_uses,
-            foldable,
+            variables,
             contained,
             alignment: alignment.max(STACK_ALIGNMENT),
             stack: if is_aligned {
@@ -1438,19 +1288,17 @@ impl MirGenerator {
             ..FunctionState::default()
         };
 
-        let is_variadic = body.iter().any(|id| {
-            matches!(self.tac[*id], Tac::Op(tac::Op::VaStart { .. }))
-        });
+        let is_variadic = uses_va_start(self.tac, body);
         self.receive_params(return_ty, params, is_variadic);
 
         let mut ops = body.iter().copied().peekable();
         while let Some(id) = ops.next() {
             let next = ops.peek().copied();
-            let nr_uses = &self.function.nr_uses;
+            let variables = &self.function.variables;
             if let Some((op, when, label)) =
-                as_compare_and_jump(&self.tac, id, next, nr_uses)
+                as_compare_and_jump(self.tac, id, next, variables)
             {
-                let test = self.comparison(&op);
+                let test = self.comparison(op);
                 self.branch_when(test, when, label);
                 ops.next();
             } else {
@@ -1476,44 +1324,8 @@ impl MirGenerator {
         self.objects.push(Object::Function(func));
     }
 
-    fn static_init(&self, init: TacId) -> Init {
-        let Tac::Object(tac::Object::StaticInit(ty, value)) = &self.tac[init]
-        else {
-            unreachable!()
-        };
-        let Tac::Operand(value) = &self.tac[*value] else {
-            unreachable!()
-        };
-
-        match value {
-            tac::Operand::Integer { ty, value } => Init::Integer {
-                size: size_of(ty),
-                value: *value,
-            },
-            tac::Operand::Float(value) => Init::Float(*value),
-            tac::Operand::Double(value) => Init::Double(*value),
-            tac::Operand::LongDouble(value) => Init::LongDouble(*value),
-            tac::Operand::Str(value) => Init::String {
-                size: size_of(ty),
-                value: value.clone(),
-            },
-            tac::Operand::SubObject { base, off } => {
-                let Tac::Operand(tac::Operand::Sym(_, name)) = &self.tac[*base]
-                else {
-                    unreachable!()
-                };
-                Init::Sym {
-                    name: self.symbol_name(name),
-                    off: *off as i64,
-                    is_capability: self.is_purecap && has_pointer(ty),
-                }
-            }
-            _ => unreachable!(),
-        }
-    }
-
     fn lower_node(&mut self, node: TacId) {
-        match self.tac[node].clone() {
+        match &self.tac[node] {
             Tac::Object(tac::Object::Function {
                 name,
                 global,
@@ -1521,47 +1333,20 @@ impl MirGenerator {
                 alignment,
                 params,
                 tac,
-            }) => self
-                .function(name, global, &return_ty, alignment, &params, &tac),
-            Tac::Object(tac::Object::Data {
-                ty,
-                name,
-                global,
-                section,
-                alignment,
-                init,
-            }) => {
-                let Tac::Object(tac::Object::StaticInitList(inits)) =
-                    &self.tac[init]
-                else {
-                    unreachable!()
-                };
-                let inits =
-                    inits.iter().map(|init| self.static_init(*init)).collect();
-                let is_large = is_array_type(&ty) && size_of(&ty) >= 16;
-                let mut size = size_of(&ty);
-                let mut alignment = alignment;
-                if self.is_purecap {
-                    let bounds = bounds_alignment(size);
-                    size = size.next_multiple_of(bounds);
-                    alignment = alignment.max(bounds);
-                }
-                self.objects.push(Object::Data(Data {
-                    name: self.symbol_name(&name),
-                    is_global: global,
-                    section,
-                    inits,
-                    alignment: if is_large {
-                        alignment.max(16)
-                    } else {
-                        alignment
-                    },
-                    size,
-                }));
+            }) => self.function(
+                name.clone(),
+                *global,
+                return_ty,
+                *alignment,
+                params,
+                tac,
+            ),
+            Tac::Object(data) => {
+                self.objects.push(Object::Data(Data::new(self.tac, data)))
             }
-            Tac::Meta(tac::Meta::Label(idx)) => self.emit_label(idx),
+            Tac::Meta(tac::Meta::Label(idx)) => self.emit_label(*idx),
             Tac::Meta(tac::Meta::Line(_)) => {}
-            Tac::Op(op) => self.op(&op),
+            Tac::Op(op) => self.op(op),
             _ => unreachable!(),
         }
     }
@@ -1580,19 +1365,6 @@ fn can_hold_pointer(ty: &TypeRef) -> bool {
         }
         _ => has_pointer(ty),
     }
-}
-
-// What the size and address of something has to be a multiple of for the bounds
-// of a capability to be exact.
-fn bounds_alignment(size: usize) -> usize {
-    if size < 4096 {
-        return 1;
-    }
-    let mut alignment = 8;
-    while size.div_ceil(alignment) > 1023 {
-        alignment *= 2;
-    }
-    alignment
 }
 
 // This includes the variables which are only used through a pointer, and what a
@@ -1726,53 +1498,22 @@ pub fn is_in_memory(ty: &TypeRef) -> bool {
     !is_scalar_type(ty) || is_long_double_type(ty)
 }
 
-impl AbstractMirGenerator for MirGenerator {
-    type Mir = Program;
-
-    fn new() -> Self {
-        let word = abi().pointer_size;
-        Self {
-            is_purecap: word == 16,
-            word,
-            tac: TacArena {
-                arena: vec![],
-                top_level: vec![],
-                keep_variables: false,
-            },
-            function: FunctionState::default(),
-            objects: Vec::new(),
-            next_label: 0,
-            fp_consts: Vec::new(),
-            jump_tables: Vec::new(),
-        }
+pub fn lower(mut stage: AirStage) -> Program {
+    ssa::remove_phis(&mut stage);
+    let mut generator = MirGenerator {
+        is_purecap: is_purecap(),
+        word: abi().pointer_size,
+        tac: &stage.tac,
+        function: FunctionState::default(),
+        objects: Vec::new(),
+        next_label: stage.tac.next_label(),
+        tables: Tables::default(),
+    };
+    for id in &stage.tac.top_level {
+        generator.lower_node(*id);
     }
 
-    fn lower(&mut self, mut stage: AirStage) -> Self::Mir {
-        ssa::remove_phis(&mut stage);
-        self.tac = stage.tac;
-        self.next_label = self.tac.next_label();
-        for id in std::mem::take(&mut self.tac.top_level) {
-            self.lower_node(id);
-        }
-
-        let consts = std::mem::take(&mut self.fp_consts);
-        for (idx, (init, size)) in consts.into_iter().enumerate() {
-            let data = Data {
-                name: self.symbol_name(&format!(".LC{idx}")),
-                is_global: false,
-                section: Section::ReadOnly,
-                inits: vec![init],
-                alignment: size,
-                size,
-            };
-            self.objects.push(Object::Data(data));
-        }
-        let tables = std::mem::take(&mut self.jump_tables);
-        self.objects.extend(tables.into_iter().map(Object::Data));
-
-        Program {
-            is_purecap: self.is_purecap,
-            objects: std::mem::take(&mut self.objects),
-        }
-    }
+    let mut objects = generator.objects;
+    objects.extend(generator.tables.into_objects());
+    Program { objects }
 }

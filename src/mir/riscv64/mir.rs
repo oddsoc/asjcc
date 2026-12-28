@@ -21,8 +21,8 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
-use crate::air::tac::{CapabilityOp, Section};
-use crate::long_double::LongDouble;
+use crate::air::tac::CapabilityOp;
+use crate::mir::data;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Reg {
@@ -119,16 +119,32 @@ pub enum AluOp {
     LessUnsigned,
 }
 
+// What an instruction gets its second operand from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Source {
+    Reg(Reg),
+    Imm(i64),
+}
+
+impl From<Reg> for Source {
+    fn from(reg: Reg) -> Self {
+        Self::Reg(reg)
+    }
+}
+
+impl From<i64> for Source {
+    fn from(value: i64) -> Self {
+        Self::Imm(value)
+    }
+}
+
+// The comparisons put their result in an integer register.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FpOp {
     Add,
     Sub,
     Mul,
     Div,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FpCompare {
     Equal,
     Less,
     LessOrEq,
@@ -178,14 +194,7 @@ pub enum Op {
         op: AluOp,
         dst: Reg,
         lhs: Reg,
-        rhs: Reg,
-        is_word: bool,
-    },
-    AluImm {
-        op: AluOp,
-        dst: Reg,
-        lhs: Reg,
-        imm: i64,
+        rhs: Source,
         is_word: bool,
     },
     Fp {
@@ -196,14 +205,6 @@ pub enum Op {
         size: usize,
     },
     FpNeg(Reg, Reg, usize),
-    // The destination is an integer register.
-    FpCompare {
-        op: FpCompare,
-        dst: Reg,
-        lhs: Reg,
-        rhs: Reg,
-        size: usize,
-    },
     IntToFp {
         dst: Reg,
         src: Reg,
@@ -294,7 +295,12 @@ impl Op {
             | Self::FpToInt { dst, src, .. }
             | Self::PtrAddImm(dst, src, _)
             | Self::PtrBounds(dst, src, _)
-            | Self::AluImm { dst, lhs: src, .. } => {
+            | Self::Alu {
+                dst,
+                lhs: src,
+                rhs: Source::Imm(_),
+                ..
+            } => {
                 visit(src, Read);
                 visit(dst, Write);
             }
@@ -309,9 +315,13 @@ impl Op {
             }
             Self::PtrAdd(dst, lhs, rhs)
             | Self::PtrSetAddress(dst, lhs, rhs)
-            | Self::Alu { dst, lhs, rhs, .. }
-            | Self::Fp { dst, lhs, rhs, .. }
-            | Self::FpCompare { dst, lhs, rhs, .. } => {
+            | Self::Alu {
+                dst,
+                lhs,
+                rhs: Source::Reg(rhs),
+                ..
+            }
+            | Self::Fp { dst, lhs, rhs, .. } => {
                 visit(lhs, Read);
                 visit(rhs, Read);
                 visit(dst, Write);
@@ -376,81 +386,10 @@ pub struct Function {
     pub saved: Vec<(Reg, i64)>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub enum Init {
-    Integer {
-        size: usize,
-        value: u64,
-    },
-    Float(f32),
-    Double(f64),
-    LongDouble(LongDouble),
-    String {
-        size: usize,
-        value: Vec<u8>,
-    },
-    // The address of a symbol, or a capability for it. That depends on the type
-    // of what's being initialised, not on what the symbol is.
-    Sym {
-        name: String,
-        off: i64,
-        is_capability: bool,
-    },
-    Label(usize),
-}
-
-impl Init {
-    pub fn is_zero(&self) -> bool {
-        match self {
-            Self::Integer { value, .. } => *value == 0,
-            Self::Float(value) => value.to_bits() == 0,
-            Self::Double(value) => value.to_bits() == 0,
-            Self::LongDouble(value) => value.is_all_zeros(),
-            Self::String { value, .. } => value.iter().all(|b| *b == 0),
-            Self::Sym { .. } | Self::Label(_) => false,
-        }
-    }
-
-    pub fn is_capability(&self) -> bool {
-        matches!(
-            self,
-            Self::Sym {
-                is_capability: true,
-                ..
-            }
-        )
-    }
-
-    // Unlike comparing them, this tells zeros with different signs apart.
-    pub fn is_same_const(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Float(a), Self::Float(b)) => a.to_bits() == b.to_bits(),
-            (Self::Double(a), Self::Double(b)) => a.to_bits() == b.to_bits(),
-            (Self::LongDouble(a), Self::LongDouble(b)) => a == b,
-            _ => false,
-        }
-    }
-}
-
-#[derive(Debug)]
-pub struct Data {
-    pub name: String,
-    pub is_global: bool,
-    pub section: Section,
-    pub inits: Vec<Init>,
-    pub alignment: usize,
-    pub size: usize,
-}
-
-#[derive(Debug)]
-pub enum Object {
-    Function(Function),
-    Data(Data),
-}
+pub type Object = data::Object<Function>;
 
 #[derive(Debug)]
 pub struct Program {
-    pub is_purecap: bool,
     pub objects: Vec<Object>,
 }
 

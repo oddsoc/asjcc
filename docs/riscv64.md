@@ -2,7 +2,7 @@
 
 This is for `riscv64-linux-gnu`, using the LP64D ABI. The same code also does the two [CHERI](cheri.md) targets, and `is_purecap` marks where they differ.
 
-It's in `src/mir/riscv64/` and `src/asm/riscv64/mod.rs`, and was written after the x86-64 one. MIR here is a plain list of instructions for each function instead of an arena. Registers and addresses are stored directly in the instruction.
+It's in `src/mir/riscv64/` and `src/asm/riscv64/mod.rs`. Registers and addresses are stored directly in the instruction.
 
 | File | |
 | --- | --- |

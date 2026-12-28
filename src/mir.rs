@@ -21,18 +21,9 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
-use crate::air::tac::AirStage;
-
 mod addressing;
+pub mod data;
 mod regalloc;
 pub mod riscv64;
 mod switches;
 pub mod x86_64;
-
-pub trait MirGenerator {
-    type Mir;
-
-    fn new() -> Self;
-
-    fn lower(&mut self, stage: AirStage) -> Self::Mir;
-}

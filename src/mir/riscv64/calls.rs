@@ -28,8 +28,9 @@ use super::mir::*;
 use crate::abi::abi;
 use crate::air::tac::{self, Tac, TacId};
 use crate::types::{
-    BitField, TypeKind, TypeRef, alignment_of, as_base_type, is_fp_type,
-    is_function_type, is_scalar_type, is_signed, is_struct_type, size_of,
+    BitField, TypeKind, TypeRef, alignment_of, as_base_type, has_pointer,
+    is_fp_type, is_function_type, is_scalar_type, is_signed, is_struct_type,
+    size_of,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -234,23 +235,11 @@ impl Assigner {
     }
 }
 
-// Whether something the size of a capability has one in it.
-pub fn has_pointer(ty: &TypeRef) -> bool {
-    match &ty.kind {
-        TypeKind::Pointer | TypeKind::IntCap => true,
-        TypeKind::Array(_) => has_pointer(&as_base_type(ty)),
-        TypeKind::Struct(def) => {
-            def.members().iter().any(|member| has_pointer(&member.ty))
-        }
-        _ => false,
-    }
-}
-
 fn is_returned_in_memory(ty: &TypeRef) -> bool {
     is_struct_type(ty) && size_of(ty) > 16
 }
 
-impl MirGenerator {
+impl MirGenerator<'_> {
     fn assigner(&self) -> Assigner {
         Assigner {
             is_purecap: self.is_purecap,
@@ -259,13 +248,8 @@ impl MirGenerator {
         }
     }
 
-    pub fn load_ptr(&mut self, dst: Reg, address: Address) {
-        self.emit(Op::Load {
-            dst,
-            address,
-            size: self.word,
-            is_signed: true,
-        });
+    fn load_ptr(&mut self, dst: Reg, address: Address) {
+        self.load_bytes(dst, address, self.word);
     }
 
     fn store_ptr(&mut self, src: Reg, address: Address) {
@@ -661,7 +645,7 @@ impl MirGenerator {
         if alignment > slot {
             let [biased, aligned] = [(); 2].map(|_| self.int_pseudo());
             self.ptr_add_imm(biased, next, 15);
-            self.alu_imm(AluOp::And, aligned, biased, -16);
+            self.alu(AluOp::And, aligned, biased, -16);
             next = if self.is_purecap {
                 let ptr = self.int_pseudo();
                 self.emit(Op::PtrSetAddress(ptr, biased, aligned));

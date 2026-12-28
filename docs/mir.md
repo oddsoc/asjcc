@@ -23,13 +23,17 @@ AIR works out an address in one instruction and uses it in another. Processors c
 
 `find_foldable` looks for addresses that can be treated like this. Every use has to be a load, a store, or another address made from it. They all have to be in the same block, and before anything the address depends on changes. For these, the backend doesn't emit any code at the point where the address is made. It remembers what the pointer points at, and uses that when it gets to the load.
 
-A comparison followed by a jump gets similar treatment. If the jump is the only use of the result, there's no need to make a 0 or 1 and then test it. Both backends have a `compare_and_jump` for this.
+A comparison followed by a jump gets similar treatment. If the jump is the only use of the result, there's no need to make a 0 or 1 and then test it. `as_compare_and_jump` finds these.
 
 ## Switches
 
-`switches.rs` sorts out the cases of a `switch`. Cases which are close together are grouped, and a group becomes a jump table if it has at least five cases and no more than four entries in the table for each. Other cases are groups of one. The entries of a table are relative to its start, so it works in position-independent code.
+`switches.rs` sorts out the cases of a `switch`. Cases which are close together are grouped, and a group becomes a jump table if it has at least five cases and no more than four entries in the table for each. Other cases are groups of one. On x86-64 the entries of a table are relative to its start, so it works in position-independent code.
 
-Up to four groups are tried one after another. With more than that, the code compares with the middle one and does each half in the same way.
+Up to four groups are tried one after another. With more than that, the code compares with the middle one and does each half in the same way. All of this is turned into a list of steps, such as "go to this label if the value is 5", which each backend has instructions for.
+
+## Data
+
+`data.rs` has the static variables, strings, constants and jump tables of a program. They're the same for every target apart from the size of a pointer and the format of a `long double`, so both the lowering and the printing in `src/asm/syntax.rs` are shared.
 
 ## Register allocation
 

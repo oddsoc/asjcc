@@ -32,6 +32,36 @@ struct Address<'a> {
     uses_left: usize,
 }
 
+// What the variables of a function are used for.
+#[derive(Default)]
+pub struct Variables {
+    // Those which have to stay in memory, as they're used by address.
+    pub aliased: HashSet<String>,
+    // How many times each is read.
+    nr_uses: HashMap<String, usize>,
+    // Those which are only used as addresses by instructions which can include
+    // them.
+    pub foldable: HashSet<String>,
+}
+
+impl Variables {
+    pub fn new(tac: &TacArena, params: &[TacId], body: &[TacId]) -> Self {
+        let aliased = aliased_variables(tac, params, body);
+        let nr_uses = count_uses(tac, body);
+        let foldable = find_foldable(tac, body, &nr_uses, &aliased);
+        Self {
+            aliased,
+            nr_uses,
+            foldable,
+        }
+    }
+}
+
+pub fn uses_va_start(tac: &TacArena, body: &[TacId]) -> bool {
+    body.iter()
+        .any(|id| matches!(tac[*id], Tac::Op(Op::VaStart { .. })))
+}
+
 pub fn pseudo_name(tac: &TacArena, id: TacId) -> Option<&str> {
     match &tac[id] {
         Tac::Operand(Operand::Pseudo { name, .. }) => Some(name),
@@ -41,12 +71,12 @@ pub fn pseudo_name(tac: &TacArena, id: TacId) -> Option<&str> {
 
 // A comparison followed by a jump, if nothing else uses its result. It only has
 // to be stored otherwise. Also gives whether to jump if it's true, and where to.
-pub fn as_compare_and_jump(
-    tac: &TacArena,
+pub fn as_compare_and_jump<'a>(
+    tac: &'a TacArena,
     id: TacId,
     next: Option<TacId>,
-    nr_uses: &HashMap<String, usize>,
-) -> Option<(Op, bool, TacId)> {
+    variables: &Variables,
+) -> Option<(&'a Op, bool, TacId)> {
     let (Tac::Op(op), Tac::Op(Op::JumpIf { expr, when, label })) =
         (&tac[id], &tac[next?])
     else {
@@ -56,8 +86,8 @@ pub fn as_compare_and_jump(
 
     (op.is_comparison()
         && pseudo_name(tac, *expr) == Some(result)
-        && nr_uses.get(result) == Some(&1))
-    .then(|| (op.clone(), *when, *label))
+        && variables.nr_uses.get(result) == Some(&1))
+    .then(|| (op, *when, *label))
 }
 
 // The pointer which an instruction reads or writes through, or adds to.
@@ -73,7 +103,7 @@ fn address_used(op: &Op) -> Option<TacId> {
 // Finds the addresses which can be part of the instructions which use them,
 // rather than being put in a register first. All of those have to come before
 // the end of the block, and before what the address is made from is changed.
-pub fn find_foldable(
+fn find_foldable(
     tac: &TacArena,
     body: &[TacId],
     nr_uses: &HashMap<String, usize>,
@@ -147,7 +177,7 @@ pub fn find_foldable(
 }
 
 // How many times each variable is read.
-pub fn count_uses(tac: &TacArena, body: &[TacId]) -> HashMap<String, usize> {
+fn count_uses(tac: &TacArena, body: &[TacId]) -> HashMap<String, usize> {
     let mut nr_uses = HashMap::new();
     for id in body {
         let Tac::Op(op) = &tac[*id] else {
@@ -163,7 +193,7 @@ pub fn count_uses(tac: &TacArena, body: &[TacId]) -> HashMap<String, usize> {
 }
 
 // The variables which have to stay in memory, as they're used by address.
-pub fn aliased_variables(
+fn aliased_variables(
     tac: &TacArena,
     params: &[TacId],
     body: &[TacId],

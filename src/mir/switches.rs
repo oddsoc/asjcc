@@ -27,10 +27,87 @@ const MIN_TABLE_CASES: usize = 5;
 const MAX_ENTRIES_PER_CASE: u64 = 4;
 
 // Any more than this are searched rather than being tried in turn.
-pub const MAX_CASES_IN_TURN: usize = 4;
+const MAX_CASES_IN_TURN: usize = 4;
+
+// Something to do with the value of a switch, going on to the next step if it
+// doesn't jump. The labels are where to go.
+pub enum Step {
+    IfEqual(u64, usize),
+    IfAtLeast(u64, usize),
+    // Has a label for each value from the first one, and another for the rest.
+    Table(u64, Vec<usize>, usize),
+    Jump(usize),
+    Label(usize),
+}
+
+pub struct Switch {
+    pub is_signed: bool,
+    pub has_tables: bool,
+    pub default: usize,
+}
+
+impl Switch {
+    pub fn plan(
+        &self,
+        mut cases: Vec<(u64, usize)>,
+        next_label: &mut usize,
+    ) -> Vec<Step> {
+        // This puts them in order whether they're signed or not.
+        let bias = (self.is_signed as u64) << 63;
+        cases.sort_by_key(|(value, _)| value ^ bias);
+
+        let groups = if self.has_tables {
+            group_cases(&cases)
+        } else {
+            cases.chunks(1).collect()
+        };
+        let mut steps = Vec::new();
+        self.search(&groups, next_label, &mut steps);
+        steps
+    }
+
+    fn search(
+        &self,
+        groups: &[&[(u64, usize)]],
+        next_label: &mut usize,
+        steps: &mut Vec<Step>,
+    ) {
+        if groups.len() > MAX_CASES_IN_TURN {
+            let (low, high) = groups.split_at(groups.len() / 2);
+            let label = new_label(next_label);
+            steps.push(Step::IfAtLeast(high[0][0].0, label));
+            self.search(low, next_label, steps);
+            steps.push(Step::Label(label));
+            self.search(high, next_label, steps);
+            return;
+        }
+
+        for group in groups {
+            if let [(case, label)] = group {
+                steps.push(Step::IfEqual(*case, *label));
+                continue;
+            }
+            let first = group[0].0;
+            let last = group[group.len() - 1].0.wrapping_sub(first);
+            let mut labels = vec![self.default; last as usize + 1];
+            for (case, label) in *group {
+                labels[case.wrapping_sub(first) as usize] = *label;
+            }
+            let next = new_label(next_label);
+            steps.push(Step::Table(first, labels, next));
+            steps.push(Step::Label(next));
+        }
+        steps.push(Step::Jump(self.default));
+    }
+}
+
+pub fn new_label(next_label: &mut usize) -> usize {
+    *next_label += 1;
+    *next_label - 1
+}
 
 // Splits sorted cases into those which get a jump table, and single ones.
-pub fn group_cases<L>(cases: &[(u64, L)]) -> Vec<&[(u64, L)]> {
+fn group_cases(cases: &[(u64, usize)]) -> Vec<&[(u64, usize)]> {
     let mut groups = Vec::new();
     let mut rest = cases;
 

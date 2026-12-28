@@ -116,24 +116,6 @@ impl Rewriter {
                     *address = Address::new(ADDRESS_SCRATCH, 0);
                 }
             }
-            Op::AluImm {
-                op: AluOp::Add,
-                dst,
-                lhs,
-                imm,
-                is_word: false,
-            } if !fits_imm(*imm) => {
-                let rhs = ADDRESS_SCRATCH;
-                self.code.push(Inst::Op(Op::LoadImm(rhs, *imm)));
-                self.code.push(Inst::Op(Op::Alu {
-                    op: AluOp::Add,
-                    dst: *dst,
-                    lhs: *lhs,
-                    rhs,
-                    is_word: false,
-                }));
-                return;
-            }
             Op::PtrAddImm(dst, base, off) if !fits_imm(*off) => {
                 self.add(*dst, *base, *off);
                 return;
@@ -267,7 +249,7 @@ impl Rewriter {
                 op: AluOp::And,
                 dst: ADDRESS_SCRATCH,
                 lhs: old_sp,
-                rhs: ADDRESS_SCRATCH,
+                rhs: Source::Reg(ADDRESS_SCRATCH),
                 is_word: false,
             });
             self.push(Op::PtrSetAddress(FP, old_sp, ADDRESS_SCRATCH));

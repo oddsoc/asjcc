@@ -803,6 +803,18 @@ pub fn is_complete_type(ty: &TypeRef) -> bool {
     }
 }
 
+// Whether something the size of a capability has one in it.
+pub fn has_pointer(ty: &TypeRef) -> bool {
+    match &ty.kind {
+        TypeKind::Pointer | TypeKind::IntCap => true,
+        TypeKind::Array(_) => has_pointer(&as_base_type(ty)),
+        TypeKind::Struct(def) => {
+            def.members().iter().any(|member| has_pointer(&member.ty))
+        }
+        _ => false,
+    }
+}
+
 pub fn is_struct_type(ty: &TypeRef) -> bool {
     matches!(ty.kind, TypeKind::Struct(_))
 }

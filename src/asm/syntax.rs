@@ -23,24 +23,30 @@
 
 use std::fmt::Write;
 
-pub const OPERAND_COL: usize = 8;
+use crate::air::tac::Section;
+use crate::mir::data::{Data, Init};
 
-pub fn pad_inst(s: &str) -> String {
-    let rest = s.strip_prefix('\t').unwrap_or(s);
-    let mut out = String::with_capacity(s.len() + 12);
-    out.push('\t');
-    match rest.find([' ', '\t']) {
-        Some(i) if i > 0 => {
-            out.push_str(&rest[..i]);
-            let pad = OPERAND_COL.saturating_sub(i).max(1);
-            for _ in 0..pad {
-                out.push(' ');
+const OPERAND_COL: usize = 8;
+
+// Writes instructions, one on each line, with their operands lined up.
+pub fn write_insts(out: &mut String, text: &str) {
+    for line in text.lines() {
+        match line.split_once(' ') {
+            Some((name, operands)) => {
+                let pad = OPERAND_COL.saturating_sub(name.len()).max(1);
+                writeln!(out, "\t{name}{:pad$}{operands}", "").unwrap();
             }
-            out.push_str(rest[i..].trim_start_matches([' ', '\t']));
+            None => writeln!(out, "\t{line}").unwrap(),
         }
-        _ => out.push_str(rest),
     }
-    out
+}
+
+pub fn fmt_symbol(name: &str, off: i64) -> String {
+    if off == 0 {
+        name.to_string()
+    } else {
+        format!("{name}{off:+}")
+    }
 }
 
 pub fn escape_ascii(bytes: &[u8]) -> String {
@@ -56,4 +62,84 @@ pub fn escape_ascii(bytes: &[u8]) -> String {
         }
     }
     out
+}
+
+fn write_init(out: &mut String, init: &Init, table: &str) {
+    match init {
+        Init::Number { size, bits } => match size {
+            1 => writeln!(out, "\t.byte {}", *bits as u8),
+            2 => writeln!(out, "\t.short {}", *bits as u16),
+            4 => writeln!(out, "\t.long {}", *bits as u32),
+            8 => writeln!(out, "\t.quad {bits}"),
+            16 if *bits != 0 => {
+                writeln!(out, "\t.quad {}, {}", *bits as u64, bits >> 64)
+            }
+            _ => {
+                assert!(*bits == 0);
+                writeln!(out, "\t.zero {size}")
+            }
+        },
+        Init::String { size, value } => {
+            writeln!(out, "\t.ascii \"{}\"", escape_ascii(value)).unwrap();
+            if *size > value.len() {
+                writeln!(out, "\t.zero {}", size - value.len()).unwrap();
+            }
+            Ok(())
+        }
+        Init::Sym { name, off, size } => {
+            let directive = if *size == 16 { "chericap" } else { "quad" };
+            writeln!(out, "\t.{directive} {}", fmt_symbol(name, *off))
+        }
+        Init::Label(label) => writeln!(out, "\t.quad .L{label}"),
+        Init::LabelOffset(label) => {
+            writeln!(out, "\t.long .L{label} - {table}")
+        }
+    }
+    .unwrap();
+}
+
+pub fn write_data(out: &mut String, data: &Data) {
+    let Data {
+        name, inits, size, ..
+    } = data;
+    // What's left out is zero.
+    let nr_set = inits
+        .iter()
+        .rposition(|init| !init.is_zero())
+        .map_or(0, |idx| idx + 1);
+    let has_capability = inits
+        .iter()
+        .any(|init| matches!(init, Init::Sym { size: 16, .. }));
+    let (section, nr_inits) = match data.section {
+        // These aren't set until the program starts.
+        Section::ReadOnly if has_capability => {
+            (".section .data.rel.ro,\"aw\",@progbits", inits.len())
+        }
+        Section::ReadOnly => (".section .rodata", inits.len()),
+        Section::ThreadLocal if nr_set == 0 => {
+            (".section .tbss,\"awT\",@nobits", 0)
+        }
+        Section::ThreadLocal => (".section .tdata,\"awT\",@progbits", nr_set),
+        Section::Data if nr_set == 0 => (".bss", 0),
+        Section::Data => (".data", nr_set),
+    };
+
+    writeln!(out, "\t{section}").unwrap();
+    if data.is_global {
+        writeln!(out, "\t.globl {name}").unwrap();
+    }
+    if !name.starts_with(".L") {
+        writeln!(out, "\t.type {name}, @object").unwrap();
+        writeln!(out, "\t.size {name}, {size}").unwrap();
+    }
+    writeln!(out, "\t.balign {}", data.alignment).unwrap();
+    writeln!(out, "{name}:").unwrap();
+    let mut written = 0;
+    for init in &inits[..nr_inits] {
+        write_init(out, init, name);
+        written += init.size();
+    }
+    if written < *size {
+        writeln!(out, "\t.zero {}", size - written).unwrap();
+    }
 }

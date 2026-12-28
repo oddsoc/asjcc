@@ -23,6 +23,7 @@
 
 pub mod abi;
 mod fixup;
+pub mod lower;
 pub mod mir;
 mod regalloc;
 

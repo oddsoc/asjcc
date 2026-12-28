@@ -25,7 +25,7 @@ use std::collections::HashMap;
 
 use super::mir::*;
 use crate::flow::Flow;
-use crate::mir::regalloc::{self, NodeId, OpInfo, Registers};
+use crate::mir::regalloc::{self, Location, NodeId, OpInfo, Registers};
 
 const GP_REGS: [Register; 12] = [
     Register::Rax,
@@ -86,38 +86,19 @@ fn reg_node(reg: Register) -> Option<NodeId> {
     GP_REGS.iter().chain(&XMM_REGS).position(|r| *r == reg)
 }
 
-struct Function<'a> {
-    stage: &'a MirStage,
-    ops: Vec<OpInfo>,
-    // Indexed by node, after those for the registers.
+// Finds what each instruction does with registers. A pseudo register's node is
+// its place in this list, after those for the registers.
+struct Nodes<'a> {
+    func: &'a Function,
     pseudos: Vec<usize>,
     nodes: HashMap<usize, NodeId>,
 }
 
-impl<'a> Function<'a> {
-    fn new(stage: &'a MirStage, body: &[MirId]) -> Self {
-        let mut func = Self {
-            stage,
-            ops: Vec::new(),
-            pseudos: Vec::new(),
-            nodes: HashMap::new(),
-        };
-
-        for id in body {
-            let info = match &stage.mir[*id] {
-                Mir::Op(op) => func.op_info(op),
-                _ => OpInfo::default(),
-            };
-            func.ops.push(info);
-        }
-
-        func
-    }
-
-    fn node(&mut self, operand: MirId) -> Option<NodeId> {
-        match &self.stage.mir[operand] {
-            Mir::Operand(Operand::Reg(reg), _) => reg_node(*reg),
-            Mir::Operand(Operand::Pseudo(id), _) => {
+impl Nodes<'_> {
+    fn node(&mut self, operand: OperandId) -> Option<NodeId> {
+        match &self.func.operands[operand] {
+            Operand::Reg(reg) => reg_node(*reg),
+            Operand::Pseudo(id) => {
                 Some(*self.nodes.entry(*id).or_insert_with(|| {
                     self.pseudos.push(*id);
                     NR_REGS + self.pseudos.len() - 1
@@ -128,24 +109,22 @@ impl<'a> Function<'a> {
     }
 
     // The registers used for an address are read even when writing to it.
-    fn address(&mut self, operand: MirId, info: &mut OpInfo) {
-        let (base, index) = match &self.stage.mir[operand] {
-            Mir::Operand(Operand::Mem(base, _), _) => (*base, None),
-            Mir::Operand(Operand::Idx { base, index, .. }, _) => {
-                (*base, Some(*index))
-            }
+    fn address(&mut self, operand: OperandId, info: &mut OpInfo) {
+        let (base, index) = match self.func.operands[operand] {
+            Operand::Mem(base, _) => (base, None),
+            Operand::Idx { base, index, .. } => (base, Some(index)),
             _ => return,
         };
         info.reads.extend(self.node(base));
         info.reads.extend(index.and_then(|index| self.node(index)));
     }
 
-    fn read(&mut self, operand: MirId, info: &mut OpInfo) {
+    fn read(&mut self, operand: OperandId, info: &mut OpInfo) {
         info.reads.extend(self.node(operand));
         self.address(operand, info);
     }
 
-    fn write(&mut self, operand: MirId, info: &mut OpInfo) {
+    fn write(&mut self, operand: OperandId, info: &mut OpInfo) {
         info.writes.extend(self.node(operand));
         self.address(operand, info);
     }
@@ -157,84 +136,70 @@ impl<'a> Function<'a> {
         };
 
         match op {
-            Op::Mov(src, dst, _) | Op::MovFp(src, dst, _) => {
-                self.read(*src, &mut info);
-                self.write(*dst, &mut info);
-                info.copy = self.node(*src).zip(self.node(*dst));
-            }
-            Op::Lea(src, dst, _)
-            | Op::Movsx(src, dst, _)
-            | Op::Movzx(src, dst, _)
-            | Op::CvtFpToInt(src, dst, _)
-            | Op::CvtFpToFp(src, dst)
-            | Op::CvtIntToFp(src, dst, _) => {
-                self.read(*src, &mut info);
-                self.write(*dst, &mut info);
-            }
             // The result is zero whatever it was before.
-            Op::Xor(src, dst, _) | Op::XorFp(src, dst, _) if src == dst => {
+            Op::Binary(Binary::Xor | Binary::XorFp, src, dst, _)
+                if src == dst =>
+            {
                 self.write(*dst, &mut info);
             }
-            Op::Add(src, dst, _)
-            | Op::Sub(src, dst, _)
-            | Op::Imul(src, dst, _)
-            | Op::And(src, dst, _)
-            | Op::Or(src, dst, _)
-            | Op::Xor(src, dst, _)
-            | Op::Shl(src, dst, _)
-            | Op::Shr(src, dst, _)
-            | Op::Sar(src, dst, _)
-            | Op::XorFp(src, dst, _)
-            | Op::AddFp(src, dst, _)
-            | Op::SubFp(src, dst, _)
-            | Op::MulFp(src, dst, _)
-            | Op::DivFp(src, dst, _) => {
+            Op::Binary(op, src, dst, _) => {
                 self.read(*src, &mut info);
-                self.read(*dst, &mut info);
-                self.write(*dst, &mut info);
+                let is_move = matches!(
+                    op,
+                    Binary::Mov
+                        | Binary::MovFp
+                        | Binary::Lea
+                        | Binary::Movsx
+                        | Binary::Movzx
+                        | Binary::CvtFpToInt
+                        | Binary::CvtFpToFp
+                        | Binary::CvtIntToFp
+                );
+                if !is_move {
+                    self.read(*dst, &mut info);
+                }
+                if !matches!(op, Binary::Cmp | Binary::CmpFp) {
+                    self.write(*dst, &mut info);
+                }
+                if matches!(op, Binary::Mov | Binary::MovFp) {
+                    info.copy = self.node(*src).zip(self.node(*dst));
+                }
             }
-            Op::Cmp(src, dst, _) | Op::CmpFp(src, dst, _) => {
-                self.read(*src, &mut info);
-                self.read(*dst, &mut info);
-            }
-            Op::Not(dst, _) | Op::Neg(dst, _) => {
-                self.read(*dst, &mut info);
-                self.write(*dst, &mut info);
-            }
-            Op::Setcc { dst, .. } => {
+            Op::Unary(op, operand, _) => match op {
+                Unary::Not | Unary::Neg => {
+                    self.read(*operand, &mut info);
+                    self.write(*operand, &mut info);
+                }
+                Unary::Idiv | Unary::Div => {
+                    self.read(*operand, &mut info);
+                    info.reads.extend(regs(&[Register::Rax, Register::Rdx]));
+                    info.writes.extend(regs(&[Register::Rax, Register::Rdx]));
+                }
+                Unary::Push | Unary::Fld | Unary::Fild | Unary::Fldcw => {
+                    self.read(*operand, &mut info)
+                }
+                Unary::Pop | Unary::Fstp | Unary::Fistp | Unary::Fnstcw => {
+                    self.write(*operand, &mut info)
+                }
+            },
+            Op::Setcc(_, dst) => {
                 // Only one byte is written, the rest is left as it was.
-                let is_whole = matches!(&self.stage.mir[*dst],
-                    Mir::Operand(Operand::Pseudo(id), _)
-                        if self.stage.pseudos[*id].size == 1);
+                let is_whole = matches!(self.func.operands[*dst],
+                    Operand::Pseudo(id) if self.func.pseudos[id].size == 1);
                 if !is_whole {
                     self.read(*dst, &mut info);
                 }
                 self.write(*dst, &mut info);
             }
-            Op::Idiv(src, _) | Op::Div(src, _) => {
-                self.read(*src, &mut info);
-                info.reads.extend(regs(&[Register::Rax, Register::Rdx]));
-                info.writes.extend(regs(&[Register::Rax, Register::Rdx]));
-            }
             Op::Cqo(_) => {
                 info.reads.extend(regs(&[Register::Rax]));
                 info.writes.extend(regs(&[Register::Rdx]));
             }
-            Op::Push(src, _)
-            | Op::Fld(src, _)
-            | Op::Fild(src, _)
-            | Op::Fldcw(src) => self.read(*src, &mut info),
-            Op::Pop(dst, _)
-            | Op::Fstp(dst, _)
-            | Op::Fistp(dst, _)
-            | Op::Fnstcw(dst) => self.write(*dst, &mut info),
             Op::Call(func, args) => {
                 info.reads = regs(args);
                 self.read(*func, &mut info);
                 info.writes = (0..NR_REGS)
-                    .filter(|n| {
-                        node_reg(*n).is_some_and(|r| !is_callee_saved(r))
-                    })
+                    .filter(|node| !(REGISTERS.is_callee_saved)(*node))
                     .collect();
             }
             Op::JmpIndirect(target, _) => self.read(*target, &mut info),
@@ -242,137 +207,79 @@ impl<'a> Function<'a> {
             Op::PushBytes(_)
             | Op::PopBytes(_)
             | Op::Jmp(_)
-            | Op::Jcc { .. }
+            | Op::Jcc(..)
             | Op::Fpu(_) => {}
         }
 
         info
     }
-
-    fn flow(&self, body: &[MirId]) -> Vec<Flow<MirId>> {
-        body.iter()
-            .map(|id| match &self.stage.mir[*id] {
-                Mir::Meta(Meta::Label(_)) => Flow::Label(*id),
-                Mir::Op(Op::Jmp(label)) => Flow::Jump(vec![*label], false),
-                Mir::Op(Op::JmpIndirect(_, labels)) => {
-                    Flow::Jump(labels.clone(), false)
-                }
-                Mir::Op(Op::Jcc { label, .. }) => {
-                    Flow::Jump(vec![*label], true)
-                }
-                Mir::Op(Op::Ret(..)) => Flow::Jump(Vec::new(), false),
-                _ => Flow::Next,
-            })
-            .collect()
-    }
 }
 
-#[derive(Clone, Copy)]
-enum Location {
-    Reg(Register),
-    Stack(i32),
-}
+// Chooses where to keep each pseudo register, making room on the stack for any
+// which need it, and finds the registers which have to be saved.
+pub fn allocate(func: &mut Function) {
+    let mut nodes = Nodes {
+        func,
+        pseudos: Vec::new(),
+        nodes: HashMap::new(),
+    };
+    let mut ops = Vec::with_capacity(func.code.len());
+    let mut flow = Vec::with_capacity(func.code.len());
 
-pub struct RegisterAllocator {
-    // Where each pseudo register ended up.
-    locations: HashMap<usize, Location>,
-}
-
-impl RegisterAllocator {
-    pub fn run(stage: &mut MirStage) {
-        let mut allocator = Self {
-            locations: HashMap::new(),
-        };
-        for root in stage.mir.top_level.clone() {
-            allocator.function(stage, root);
-        }
-        allocator.replace_pseudos(stage);
-    }
-
-    // Returns the registers to save, and how much stack is needed in total.
-    fn allocate(
-        &mut self,
-        stage: &MirStage,
-        body: &[MirId],
-        mut stack: usize,
-        alignment: usize,
-    ) -> (Vec<Register>, usize) {
-        let func = Function::new(stage, body);
-        let flow = func.flow(body);
-        let is_fp = func
-            .pseudos
-            .iter()
-            .map(|id| stage.pseudos[*id].is_fp)
-            .collect();
-        let places = regalloc::allocate(REGISTERS, func.ops, &flow, is_fp);
-
-        let mut saved: Vec<Register> = Vec::new();
-        let mut slots: HashMap<usize, i32> = HashMap::new();
-
-        for (pseudo, place) in func.pseudos.iter().zip(places) {
-            let location = match place {
-                regalloc::Location::Reg(node) => {
-                    let reg = node_reg(node).unwrap();
-                    if is_callee_saved(reg) && !saved.contains(&reg) {
-                        saved.push(reg);
-                    }
-                    Location::Reg(reg)
-                }
-                regalloc::Location::Stack(slot) => {
-                    Location::Stack(*slots.entry(slot).or_insert_with(|| {
-                        stack = stack.next_multiple_of(8) + 8;
-                        -(stack as i32)
-                    }))
-                }
-            };
-            self.locations.insert(*pseudo, location);
-        }
-
-        // The saved registers are pushed after making space for the rest.
-        let saved_size = saved.len() * 8;
-        let stack =
-            (stack + saved_size).next_multiple_of(alignment) - saved_size;
-
-        (saved, stack)
-    }
-
-    fn replace_pseudos(&self, stage: &mut MirStage) {
-        let arena = &mut stage.mir.arena;
-        let rbp =
-            alloc_mir(arena, Mir::Operand(Operand::Reg(Register::Rbp), 8));
-
-        for node in arena {
-            if let Mir::Operand(operand, _) = node
-                && let Operand::Pseudo(id) = operand
-                && let Some(location) = self.locations.get(id)
-            {
-                *operand = match location {
-                    Location::Reg(reg) => Operand::Reg(*reg),
-                    Location::Stack(off) => Operand::Mem(rbp, *off),
-                };
+    for inst in &func.code {
+        ops.push(match inst {
+            Inst::Op(op) => nodes.op_info(op),
+            _ => OpInfo::default(),
+        });
+        flow.push(match inst {
+            Inst::Label(label) => Flow::Label(*label),
+            Inst::Op(Op::Jmp(label)) => Flow::Jump(vec![*label], false),
+            Inst::Op(Op::JmpIndirect(_, labels)) => {
+                Flow::Jump(labels.clone(), false)
             }
-        }
+            Inst::Op(Op::Jcc(_, label)) => Flow::Jump(vec![*label], true),
+            Inst::Op(Op::Ret(_)) => Flow::Jump(Vec::new(), false),
+            _ => Flow::Next,
+        });
     }
 
-    fn function(&mut self, stage: &mut MirStage, id: MirId) {
-        let Mir::Object(Object::Function {
-            mir,
-            stack,
-            alignment,
-            ..
-        }) = &stage.mir[id]
-        else {
-            return;
+    let pseudos = nodes.pseudos;
+    let is_fp = pseudos.iter().map(|id| func.pseudos[*id].is_fp).collect();
+    let locations = regalloc::allocate(REGISTERS, ops, &flow, is_fp);
+
+    let rbp = func.operands.reg(Register::Rbp, 8);
+    let mut slots: HashMap<usize, i32> = HashMap::new();
+    let mut places: HashMap<usize, Operand> = HashMap::new();
+    for (pseudo, location) in pseudos.into_iter().zip(locations) {
+        let place = match location {
+            Location::Reg(node) => {
+                let reg = node_reg(node).unwrap();
+                if is_callee_saved(reg) && !func.saved.contains(&reg) {
+                    func.saved.push(reg);
+                }
+                Operand::Reg(reg)
+            }
+            Location::Stack(slot) => {
+                let off = *slots.entry(slot).or_insert_with(|| {
+                    func.stack = func.stack.next_multiple_of(8) + 8;
+                    -(func.stack as i32)
+                });
+                Operand::Mem(rbp, off)
+            }
         };
+        places.insert(pseudo, place);
+    }
 
-        let (new_saved, new_stack) =
-            self.allocate(stage, mir, *stack, *alignment);
+    // The saved registers are pushed after making space for the rest.
+    let saved_size = func.saved.len() * 8;
+    func.stack =
+        (func.stack + saved_size).next_multiple_of(func.alignment) - saved_size;
 
-        if let Mir::Object(Object::Function { saved, stack, .. }) =
-            &mut stage.mir.arena[id.0]
+    for operand in func.operands.iter_mut() {
+        if let Operand::Pseudo(id) = operand
+            && let Some(place) = places.get(id)
         {
-            *saved = new_saved;
-            *stack = new_stack;
+            *operand = place.clone();
         }
     }
 }
