@@ -37,7 +37,6 @@ pub struct Start {
     nr_cases: usize,
     braces: usize,
     parens: usize,
-    fn_param: bool,
     without_symbols: bool,
 }
 
@@ -51,7 +50,6 @@ impl Parser<'_, '_> {
             nr_cases: self.state.cases.len(),
             braces: self.state.braces,
             parens: self.state.parens,
-            fn_param: self.state.fn_param,
             without_symbols: self.state.without_symbols,
         }
     }
@@ -204,7 +202,6 @@ impl Parser<'_, '_> {
     fn report(&mut self, mut error: Error, start: &Start) {
         self.state.scope = start.scope;
         self.state.cases.truncate(start.nr_cases);
-        self.state.fn_param = start.fn_param;
         self.state.without_symbols = start.without_symbols;
 
         // The same missing name is likely to be used again.

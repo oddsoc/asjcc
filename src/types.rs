@@ -646,65 +646,47 @@ fn composite_type(ty0: &TypeRef, ty1: &TypeRef) -> Option<TypeRef> {
             TypeKind::Function {
                 param_tys: params0,
                 is_variadic: variadic0,
-                has_prototype: true,
+                has_prototype: prototype0,
                 return_ty: return0,
             },
             TypeKind::Function {
                 param_tys: params1,
                 is_variadic: variadic1,
-                has_prototype: true,
-                return_ty: return1,
-            },
-        ) if params0.len() == params1.len() && variadic0 == variadic1 => {
-            let param_tys = params0
-                .iter()
-                .zip(params1)
-                .map(|(ty0, ty1)| composite_type(ty0, ty1))
-                .collect::<Option<_>>()?;
-            let return_ty = composite_type(return0, return1)?;
-            Rc::new(Type {
-                kind: TypeKind::Function {
-                    param_tys,
-                    is_variadic: *variadic0,
-                    has_prototype: true,
-                    return_ty,
-                },
-                ..Type::clone(ty0)
-            })
-        }
-        // At least one of these doesn't have a prototype. It can only be called
-        // with arguments of the types they're promoted to.
-        (
-            TypeKind::Function {
-                has_prototype: prototype0,
-                return_ty: return0,
-                ..
-            },
-            TypeKind::Function {
                 has_prototype: prototype1,
                 return_ty: return1,
-                ..
             },
-        ) if !prototype0 || !prototype1 => {
-            let mut ty = Type::clone(if *prototype0 { ty0 } else { ty1 });
-            let TypeKind::Function {
-                param_tys,
-                is_variadic,
-                return_ty,
-                ..
-            } = &mut ty.kind
-            else {
-                unreachable!()
+        ) => {
+            let param_tys = if *prototype0 && *prototype1 {
+                if params0.len() != params1.len() || variadic0 != variadic1 {
+                    return None;
+                }
+                params0
+                    .iter()
+                    .zip(params1)
+                    .map(|(ty0, ty1)| composite_type(ty0, ty1))
+                    .collect::<Option<_>>()?
+            } else {
+                // Without a prototype, it can only be called with arguments of
+                // the types they're promoted to.
+                let params = if *prototype0 { params0 } else { params1 };
+                let is_promoted = params.iter().all(|ty| {
+                    is_unqualified_match(ty, &promoted_param_type(ty))
+                });
+                if *variadic0 || *variadic1 || !is_promoted {
+                    return None;
+                }
+                params.clone()
             };
-
-            let is_promoted = param_tys
-                .iter()
-                .all(|ty| is_unqualified_match(ty, &promoted_param_type(ty)));
-            if *is_variadic || !is_promoted {
-                return None;
-            }
-            *return_ty = composite_type(return0, return1)?;
-            Rc::new(ty)
+            let kind = TypeKind::Function {
+                param_tys,
+                is_variadic: *variadic0,
+                has_prototype: *prototype0 || *prototype1,
+                return_ty: composite_type(return0, return1)?,
+            };
+            Rc::new(Type {
+                kind,
+                ..Type::clone(ty0)
+            })
         }
         _ => return None,
     };
@@ -1216,22 +1198,21 @@ fn converted_type(ty: &TypeRef) -> TypeRef {
 pub struct TypeAnnotator {
     decls: HashSet<String>,
     current_fn: Option<SymId>,
-    // Whether this is for a constant expression in a file which is still being
-    // parsed. Everything it does then has to be undone, as it's too early.
-    is_parsing: bool,
-    annotated: Vec<AstId>,
+    // What's been given a type, if this is for a constant expression in a file
+    // which is still being parsed. It has to be undone, as it's too early.
+    to_undo: Option<Vec<AstId>>,
 }
 
 impl TypeAnnotator {
     pub fn while_parsing() -> TypeAnnotator {
         TypeAnnotator {
-            is_parsing: true,
+            to_undo: Some(Vec::new()),
             ..Self::default()
         }
     }
 
     pub fn undo(self, arena: &mut AstArena) {
-        for id in self.annotated {
+        for id in self.to_undo.into_iter().flatten() {
             arena[id].ty = undefined_type();
         }
     }
@@ -1322,8 +1303,8 @@ impl TypeAnnotator {
         let ty = qualified_type(&ty, arena[id].qualifiers);
         arena[id].ty = ty.clone();
 
-        if self.is_parsing {
-            self.annotated.push(id);
+        if let Some(to_undo) = &mut self.to_undo {
+            to_undo.push(id);
         }
 
         Ok(ty)
@@ -1373,7 +1354,7 @@ impl TypeAnnotator {
                 self.decls.insert(arena.token_str(name).to_string());
 
                 if let Some(init) = init
-                    && !self.is_parsing
+                    && self.to_undo.is_none()
                 {
                     self.annotate(arena, symtab, *init)?;
                 }
@@ -1934,7 +1915,7 @@ impl TypeAnnotator {
         }
 
         if let Some(body) = block
-            && !self.is_parsing
+            && self.to_undo.is_none()
         {
             self.current_fn = *sym;
             self.annotate(arena, symtab, *body)?;
@@ -1993,7 +1974,7 @@ impl TypeAnnotator {
         symtab: &SymTab,
         sym: SymId,
     ) -> Result<TypeRef, Error> {
-        if self.is_parsing {
+        if self.to_undo.is_some() {
             let decls = symtab.decls(sym);
             for node in decls.iter().filter_map(|&d| sym_as_node(symtab, d)) {
                 self.annotate(arena, symtab, node)?;

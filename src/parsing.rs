@@ -82,7 +82,6 @@ mod recovery;
 struct ParserState<'buf> {
     tokeniser: Tokeniser<'buf>,
     tokens: [Option<Token>; 3],
-    fn_param: bool,
     // For a declarator which is only being looked past, or is of a member, neither
     // of which declares a symbol.
     without_symbols: bool,
@@ -128,6 +127,31 @@ const UNSUPPORTED_ATTRIBUTES: [&str; 17] = [
     "visibility",
     "weakref",
 ];
+
+// What a declarator is for.
+#[derive(Clone, Copy, PartialEq)]
+enum Declares {
+    Object(Option<StorageClass>),
+    Parameter(Option<StorageClass>),
+    Member,
+    // Nothing, as it only gives a type.
+    TypeName,
+}
+
+impl Declares {
+    const TYPEDEF: Self = Self::Object(Some(StorageClass::Typedef));
+
+    fn is_parameter(self) -> bool {
+        matches!(self, Self::Parameter(_))
+    }
+
+    fn storage_class(self) -> Option<StorageClass> {
+        match self {
+            Self::Object(class) | Self::Parameter(class) => class,
+            Self::Member | Self::TypeName => None,
+        }
+    }
+}
 
 struct DeclSpecs {
     type_spec: AstId,
@@ -319,7 +343,6 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             state: ParserState {
                 tokeniser: Tokeniser::new(buf).with_standard(standard),
                 tokens: [None, None, None],
-                fn_param: false,
                 without_symbols: false,
                 scope: ScopeId(0),
                 cases: vec![],
@@ -496,13 +519,17 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-    fn array(&mut self, type_spec: AstId) -> Result<AstId, Error> {
+    fn array(
+        &mut self,
+        type_spec: AstId,
+        declares: Declares,
+    ) -> Result<AstId, Error> {
         let mut dimensions = Vec::new();
         let mut qualifiers = 0;
 
         while accept!(self, Tag::LeftBracket) {
             // A parameter is really a pointer, which these are about.
-            if self.state.fn_param && dimensions.is_empty() {
+            if declares.is_parameter() && dimensions.is_empty() {
                 let mut is_static = false;
                 loop {
                     if accept!(self, Tag::Static) {
@@ -559,49 +586,46 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     fn type_suffix(
         &mut self,
         type_spec: AstId,
-        storage_class: Option<StorageClass>,
+        declares: Declares,
         name: Option<Token>,
     ) -> Result<AstId, Error> {
         if peek!(self, Tag::LeftParen) {
-            self.function(type_spec, storage_class, name)
-        } else if peek!(self, Tag::LeftBracket) {
-            let array = self.array(type_spec)?;
-            match name {
-                Some(name) => self.variable(array, storage_class, name),
-                None => Ok(array),
-            }
-        } else if let Some(ident) = name {
-            let is_function = self.is_function(type_spec);
-
-            if is_function && self.state.fn_param {
-                return self.function_parameter(
-                    type_spec,
-                    storage_class,
-                    ident,
-                );
-            }
-            if !is_function || storage_class == Some(StorageClass::Typedef) {
-                return self.variable(type_spec, storage_class, ident);
-            }
-
-            // A typedef can be used to declare more than one function.
-            let type_spec = self.arena.alloc_clone(type_spec);
-            let declared = self.declare(
-                ident,
-                SymKind::Function,
-                storage_class,
-                Some(type_spec),
-            )?;
-            if let AstKind::Function { name, sym, .. } =
-                &mut self.arena[type_spec].kind
-            {
-                *name = Some(ident);
-                *sym = declared;
-            }
-            Ok(type_spec)
-        } else {
-            Ok(type_spec)
+            return self.function(type_spec, declares, name);
         }
+
+        let is_array = peek!(self, Tag::LeftBracket);
+        let type_spec = if is_array {
+            self.array(type_spec, declares)?
+        } else {
+            type_spec
+        };
+        let Some(ident) = name else {
+            return Ok(type_spec);
+        };
+
+        let is_function = !is_array && self.is_function(type_spec);
+        if is_function && declares.is_parameter() {
+            return self.function_parameter(type_spec, declares, ident);
+        }
+        if !is_function || declares == Declares::TYPEDEF {
+            return self.variable(type_spec, declares, ident);
+        }
+
+        // A typedef can be used to declare more than one function.
+        let type_spec = self.arena.alloc_clone(type_spec);
+        let declared = self.declare(
+            ident,
+            SymKind::Function,
+            declares.storage_class(),
+            Some(type_spec),
+        )?;
+        if let AstKind::Function { name, sym, .. } =
+            &mut self.arena[type_spec].kind
+        {
+            *name = Some(ident);
+            *sym = declared;
+        }
+        Ok(type_spec)
     }
 
     // Declares a symbol in this scope, unless what's being parsed doesn't.
@@ -630,13 +654,13 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         self.symtab.declare_sym(decl).map(Some)
     }
 
-    fn skip_declarator(&mut self, allow_name: bool) -> Result<(), Error> {
+    fn skip_declarator(&mut self, declares: Declares) -> Result<(), Error> {
         let scope = self.state.scope;
         self.open_scope(ScopeKind::Block);
         let tmp_type_spec = self.alloc(AstKind::Void);
         let without_symbols = self.state.without_symbols;
         self.state.without_symbols = true;
-        self.declarator(tmp_type_spec, None, allow_name)?;
+        self.declarator(tmp_type_spec, declares)?;
         self.state.without_symbols = without_symbols;
         self.state.scope = scope;
 
@@ -658,27 +682,26 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     fn direct_declarator(
         &mut self,
         type_spec: AstId,
-        storage_class: Option<StorageClass>,
-        allow_name: bool,
+        declares: Declares,
     ) -> Result<AstId, Error> {
         // Without a name, these can be the parameters of a function.
-        let is_params = (self.state.fn_param || !allow_name)
-            && peek!(self, Tag::LeftParen)
-            && (peek2!(self, Tag::RightParen) || self.is_type_after(2));
+        let is_params =
+            !matches!(declares, Declares::Object(_) | Declares::Member)
+                && peek!(self, Tag::LeftParen)
+                && (peek2!(self, Tag::RightParen) || self.is_type_after(2));
 
         if !is_params && accept!(self, Tag::LeftParen) {
             let start = self.snapshot();
-            self.skip_declarator(allow_name)?;
+            self.skip_declarator(declares)?;
 
             expect!(self, Tag::RightParen);
 
             let inner_type_spec =
-                self.type_suffix(type_spec, storage_class, None)?;
+                self.type_suffix(type_spec, declares, None)?;
 
             let end = self.snapshot();
             self.restore_state(start);
-            let decl =
-                self.declarator(inner_type_spec, storage_class, allow_name)?;
+            let decl = self.declarator(inner_type_spec, declares)?;
             self.restore_state(end);
 
             return Ok(decl);
@@ -686,7 +709,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
         let name = if peek!(self, Tag::Identifier) {
             let name = self.advance()?;
-            if !allow_name {
+            if declares == Declares::TypeName {
                 return Err(error(AbstractDeclaratorCannotHaveIdentifier));
             }
             Some(name)
@@ -694,15 +717,14 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             None
         };
 
-        self.type_suffix(type_spec, storage_class, name)
+        self.type_suffix(type_spec, declares, name)
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
     fn declarator(
         &mut self,
         mut type_spec: AstId,
-        storage_class: Option<StorageClass>,
-        allow_name: bool,
+        declares: Declares,
     ) -> Result<AstId, Error> {
         self.ignored_attributes()?;
 
@@ -710,7 +732,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             type_spec = self.pointer(type_spec)?;
         }
 
-        self.direct_declarator(type_spec, storage_class, allow_name)
+        self.direct_declarator(type_spec, declares)
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
@@ -729,7 +751,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             return Err(error(TypeNamesCannotHaveStorageClass));
         }
 
-        let type_spec = self.declarator(specs.type_spec, None, false)?;
+        let type_spec = self.declarator(specs.type_spec, Declares::TypeName)?;
         Ok((type_spec, specs))
     }
 
@@ -879,7 +901,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             is_inline,
             ..
         } = *specs;
-        let decl = self.declarator(type_spec, storage_class, true)?;
+        let decl =
+            self.declarator(type_spec, Declares::Object(storage_class))?;
 
         if peek!(self, Tag::Attribute) {
             self.declaration_attributes(decl)?;
@@ -1011,16 +1034,13 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
         if is_definition {
             let scope = self.state.scope;
-            let fn_param = self.state.fn_param;
             self.state.scope = self.arena[decl].scope;
-            self.state.fn_param = true;
 
             while !peek!(self, Tag::LeftBrace) {
                 self.parameter_declaration(&mut params)?;
             }
 
             self.state.scope = scope;
-            self.state.fn_param = fn_param;
         }
 
         for &param in &params {
@@ -1054,7 +1074,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
         loop {
             let token = self.state.tokens[1];
-            let decl = self.parameter_declarator(&specs)?;
+            let decl = self.parameter(&specs)?;
             let AstKind::Parameter { name, .. } = self.arena[decl].kind else {
                 return Err(self.error_at_next(MissingName));
             };
@@ -2038,16 +2058,13 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
     fn member_declarator(&mut self, type_spec: AstId) -> Result<AstId, Error> {
         let scope = self.state.scope;
-        let fn_param = self.state.fn_param;
         let without_symbols = self.state.without_symbols;
 
         // Members aren't symbols, so the declarator mustn't declare any.
-        self.state.fn_param = false;
         self.state.without_symbols = true;
-        let decl = self.declarator(type_spec, None, true);
+        let decl = self.declarator(type_spec, Declares::Member);
 
         self.state.scope = scope;
-        self.state.fn_param = fn_param;
         self.state.without_symbols = without_symbols;
 
         let decl = decl?;
@@ -2108,9 +2125,6 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             }
         }
 
-        let fn_param = self.state.fn_param;
-        self.state.fn_param = true;
-
         if peek!(self, Tag::Void) && peek2!(self, Tag::RightParen) {
             self.advance()?;
         }
@@ -2124,7 +2138,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 }
             }
             let specs = self.parameter_specifiers()?;
-            params.push(self.parameter_declarator(&specs)?);
+            params.push(self.parameter(&specs)?);
         }
 
         // The void can also come from a typedef.
@@ -2134,8 +2148,6 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         {
             params.clear();
         }
-
-        self.state.fn_param = fn_param;
 
         Ok(ParameterList {
             params,
@@ -2176,6 +2188,13 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         })
     }
 
+    fn parameter(&mut self, specs: &DeclSpecs) -> Result<AstId, Error> {
+        let declares = Declares::Parameter(specs.storage_class);
+        let param = self.declarator(specs.type_spec, declares)?;
+        self.ignored_attributes()?;
+        Ok(param)
+    }
+
     fn parameter_specifiers(&mut self) -> Result<DeclSpecs, Error> {
         let specs = self.object_specifiers()?;
 
@@ -2187,22 +2206,11 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         Ok(specs)
     }
 
-    fn parameter_declarator(
-        &mut self,
-        specs: &DeclSpecs,
-    ) -> Result<AstId, Error> {
-        let param =
-            self.declarator(specs.type_spec, specs.storage_class, true)?;
-        self.ignored_attributes()?;
-
-        Ok(param)
-    }
-
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
     fn function(
         &mut self,
         type_spec: AstId,
-        storage_class: Option<StorageClass>,
+        declares: Declares,
         name: Option<Token>,
     ) -> Result<AstId, Error> {
         // The parameters are also in scope in the body, which goes back to this
@@ -2215,15 +2223,18 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             has_prototype,
         } = self.parameter_list()?;
         self.close_scope();
-        let is_typedef = storage_class == Some(StorageClass::Typedef);
-        let is_param = self.state.fn_param;
+        let is_typedef = declares == Declares::TYPEDEF;
+        let is_param = declares.is_parameter();
         // Neither of those declares a function.
         let fn_name = name.filter(|_| !is_typedef && !is_param);
 
         let sym = match fn_name {
-            Some(name) => {
-                self.declare(name, SymKind::Function, storage_class, None)?
-            }
+            Some(name) => self.declare(
+                name,
+                SymKind::Function,
+                declares.storage_class(),
+                None,
+            )?,
             None => None,
         };
 
@@ -2245,7 +2256,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         }
 
         if is_param && let Some(name) = name {
-            return self.function_parameter(decl, storage_class, name);
+            return self.function_parameter(decl, declares, name);
         }
 
         if let Some(sym) = sym {
@@ -2259,13 +2270,13 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     fn function_parameter(
         &mut self,
         type_spec: AstId,
-        storage_class: Option<StorageClass>,
+        declares: Declares,
         name: Token,
     ) -> Result<AstId, Error> {
         let pointer = self.alloc(AstKind::Pointer {
             base_type_spec: type_spec,
         });
-        self.variable(pointer, storage_class, name)
+        self.variable(pointer, declares, name)
     }
 
     fn determine_definition_type(
@@ -2718,18 +2729,23 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     fn variable(
         &mut self,
         type_spec: AstId,
-        storage_class: Option<StorageClass>,
+        declares: Declares,
         name: Token,
     ) -> Result<AstId, Error> {
-        if storage_class == Some(StorageClass::Typedef) {
+        if declares == Declares::TYPEDEF {
             return self.typedef(type_spec, name);
         }
 
         let type_spec = self.own_type_spec(type_spec);
 
-        let sym = self.declare(name, SymKind::Variable, storage_class, None)?;
+        let sym = self.declare(
+            name,
+            SymKind::Variable,
+            declares.storage_class(),
+            None,
+        )?;
 
-        let var = if self.state.fn_param {
+        let var = if declares.is_parameter() {
             self.alloc(AstKind::Parameter {
                 name,
                 sym,

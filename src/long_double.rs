@@ -84,13 +84,33 @@ fn multiply(a: u128, b: u128) -> (u128, bool) {
     (top, low(bottom) | low(middle) != 0)
 }
 
+// A mantissa, the power of two it's multiplied by, and whether it's inexact,
+// which means that the value is slightly more than it seems.
+type Scaled = (u128, i32, bool);
+
+// How a format smaller than a long double is stored.
+struct Narrow {
+    precision: i32,
+    min_low_bit: i32,
+    infinity: u64,
+}
+
+const F32: Narrow = Narrow {
+    precision: 24,
+    min_low_bit: -149,
+    infinity: f32::INFINITY.to_bits() as u64,
+};
+
+const F64: Narrow = Narrow {
+    precision: 53,
+    min_low_bit: -1074,
+    infinity: f64::INFINITY.to_bits(),
+};
+
 // Rounds to the nearest number with some precision, or the even one if there
-// are two. Some of the value being inexact means that it's slightly more than
-// it seems. Returns the new mantissa and exponent.
+// are two. Returns the new mantissa and exponent.
 fn round(
-    mantissa: u128,
-    exponent: i32,
-    is_inexact: bool,
+    (mantissa, exponent, is_inexact): Scaled,
     precision: i32,
     min_low_bit: i32,
 ) -> (u128, i32) {
@@ -118,25 +138,17 @@ fn round(
 }
 
 // The bits of the nearest number in a format smaller than a long double.
-fn round_to_bits(
-    mantissa: u128,
-    exponent: i32,
-    is_inexact: bool,
-    precision: i32,
-    min_low_bit: i32,
-    infinity: u64,
-) -> u64 {
+fn round_to_bits(value: Scaled, format: &Narrow) -> u64 {
     let (mantissa, low_bit) =
-        round(mantissa, exponent, is_inexact, precision, min_low_bit);
+        round(value, format.precision, format.min_low_bit);
     // The top bit of the mantissa adds one to the exponent.
-    let exponent = (low_bit - min_low_bit) as u128;
-    let bits = (exponent << (precision - 1)) + mantissa;
-    bits.min(infinity as u128) as u64
+    let exponent = (low_bit - format.min_low_bit) as u128;
+    let bits = (exponent << (format.precision - 1)) + mantissa;
+    bits.min(format.infinity as u128) as u64
 }
 
-// Reads a hexadecimal number, which has already been checked. Returns an integer,
-// the power of two it's multiplied by, and whether it's slightly too small.
-fn parse_hex(text: &str) -> (u128, i32, bool) {
+// Reads a hexadecimal number, which has already been checked.
+fn parse_hex(text: &str) -> Scaled {
     let text = &text[2..];
     let (number, exponent) = text.split_once(['p', 'P']).unwrap_or((text, "0"));
     let (whole, fraction) = number.split_once('.').unwrap_or((number, ""));
@@ -173,19 +185,11 @@ fn parse_exponent(exponent: &str) -> i64 {
 }
 
 pub fn parse_hex_f64(text: &str) -> f64 {
-    let (mantissa, exponent, is_inexact) = parse_hex(text);
-    let infinity = f64::INFINITY.to_bits();
-    let bits =
-        round_to_bits(mantissa, exponent, is_inexact, 53, -1074, infinity);
-    f64::from_bits(bits)
+    f64::from_bits(round_to_bits(parse_hex(text), &F64))
 }
 
 pub fn parse_hex_f32(text: &str) -> f32 {
-    let (mantissa, exponent, is_inexact) = parse_hex(text);
-    let infinity = f32::INFINITY.to_bits() as u64;
-    let bits =
-        round_to_bits(mantissa, exponent, is_inexact, 24, -149, infinity);
-    f32::from_bits(bits as u32)
+    f32::from_bits(round_to_bits(parse_hex(text), &F32) as u32)
 }
 
 impl LongDouble {
@@ -208,20 +212,10 @@ impl LongDouble {
         }
     }
 
-    fn rounded(
-        is_negative: bool,
-        mantissa: u128,
-        exponent: i32,
-        is_inexact: bool,
-    ) -> Self {
+    fn rounded(is_negative: bool, value: Scaled) -> Self {
         let format = abi().long_double_format;
-        let (mantissa, exponent) = round(
-            mantissa,
-            exponent,
-            is_inexact,
-            format.precision(),
-            format.min_low_bit(),
-        );
+        let (mantissa, exponent) =
+            round(value, format.precision(), format.min_low_bit());
         if mantissa == 0 {
             return Self::zero(is_negative);
         }
@@ -239,11 +233,6 @@ impl LongDouble {
 
     pub fn is_zero(self) -> bool {
         matches!(self.magnitude, Magnitude::Finite(0, _))
-    }
-
-    // Whether all of the bits are zero, which they aren't for negative zero.
-    pub fn is_all_zeros(self) -> bool {
-        self.is_zero() && !self.is_negative
     }
 
     // The exponent as it's stored, and as much of the mantissa as there's room
@@ -289,8 +278,7 @@ impl LongDouble {
     // Reads a number, which has already been checked.
     pub fn parse(text: &str) -> Self {
         if text.starts_with("0x") || text.starts_with("0X") {
-            let (mantissa, exponent, is_inexact) = parse_hex(text);
-            return Self::rounded(false, mantissa, exponent, is_inexact);
+            return Self::rounded(false, parse_hex(text));
         }
 
         let (number, exponent) =
@@ -322,8 +310,7 @@ impl LongDouble {
             scaled.multiply_add(10, 0);
         }
 
-        let (mantissa, exponent, is_inexact) = digits.divide(divisor);
-        Self::rounded(false, mantissa, exponent, is_inexact)
+        Self::rounded(false, digits.divide(divisor))
     }
 
     pub fn from_f64(value: f64) -> Self {
@@ -342,37 +329,35 @@ impl LongDouble {
         } else {
             let implicit = ((exponent != 0) as u64) << 52;
             let mantissa = (fraction | implicit) as u128;
-            Self::rounded(is_negative, mantissa, exponent.max(1) - 1075, false)
+            Self::rounded(
+                is_negative,
+                (mantissa, exponent.max(1) - 1075, false),
+            )
         }
     }
 
     pub fn from_integer(value: i128) -> Self {
-        Self::rounded(value < 0, value.unsigned_abs(), 0, false)
+        Self::rounded(value < 0, (value.unsigned_abs(), 0, false))
     }
 
     // The bits of the nearest number in a smaller format, apart from its sign.
-    fn narrow(self, precision: i32, min_low_bit: i32, infinity: u64) -> u64 {
+    fn narrow(self, format: &Narrow) -> u64 {
         match self.magnitude {
-            Magnitude::Nan => infinity | infinity >> 1,
-            Magnitude::Infinite => infinity,
-            Magnitude::Finite(mantissa, exponent) => round_to_bits(
-                mantissa,
-                exponent,
-                false,
-                precision,
-                min_low_bit,
-                infinity,
-            ),
+            Magnitude::Nan => format.infinity | format.infinity >> 1,
+            Magnitude::Infinite => format.infinity,
+            Magnitude::Finite(mantissa, exponent) => {
+                round_to_bits((mantissa, exponent, false), format)
+            }
         }
     }
 
     pub fn to_f64(self) -> f64 {
-        let bits = self.narrow(53, -1074, f64::INFINITY.to_bits());
+        let bits = self.narrow(&F64);
         f64::from_bits(bits | (self.is_negative as u64) << 63)
     }
 
     pub fn to_f32(self) -> f32 {
-        let bits = self.narrow(24, -149, f32::INFINITY.to_bits() as u64);
+        let bits = self.narrow(&F32);
         f32::from_bits(bits as u32 | (self.is_negative as u32) << 31)
     }
 
@@ -445,7 +430,7 @@ impl std::ops::Add for LongDouble {
         if sum == 0 {
             return Self::zero(false);
         }
-        Self::rounded(negative, sum, e0 + 2, is_inexact)
+        Self::rounded(negative, (sum, e0 + 2, is_inexact))
     }
 }
 
@@ -466,7 +451,7 @@ impl std::ops::Mul for LongDouble {
         match (self.magnitude, other.magnitude) {
             (Magnitude::Finite(m0, e0), Magnitude::Finite(m1, e1)) => {
                 let (product, is_inexact) = multiply(m0, m1);
-                Self::rounded(negative, product, e0 + e1 + 128, is_inexact)
+                Self::rounded(negative, (product, e0 + e1 + 128, is_inexact))
             }
             (Magnitude::Nan, _) | (_, Magnitude::Nan) => Self::NAN,
             _ if self.is_zero() || other.is_zero() => Self::NAN,
@@ -494,7 +479,7 @@ impl std::ops::Div for LongDouble {
                 let (quotient, exponent, is_inexact) =
                     Big::from_u128(m0).divide(Big::from_u128(m1));
                 let exponent = exponent + e0 - e1;
-                Self::rounded(negative, quotient, exponent, is_inexact)
+                Self::rounded(negative, (quotient, exponent, is_inexact))
             }
         }
     }
@@ -589,7 +574,7 @@ impl Big {
 
     // The first 128 bits of the quotient, the power of two which the last of
     // them is worth, and whether there are any more.
-    fn divide(mut self, mut divisor: Self) -> (u128, i32, bool) {
+    fn divide(mut self, mut divisor: Self) -> Scaled {
         let mut exponent = self.nr_bits() - divisor.nr_bits();
         if exponent > 0 {
             divisor.shift_left(exponent);
