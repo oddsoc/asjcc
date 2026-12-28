@@ -15,6 +15,24 @@ static int sum(int rows, int columns, int a[rows][columns]) {
     return total;
 }
 int unspecified(int n, int a[*][*]);
+
+/* A type in a length can have an unspecified length of its own. */
+int unspecified_pointer(int n, int (*a)[sizeof(int (*)[*])]);
+int unspecified_size(int n, int (*a)[sizeof(int[*])]);
+int unspecified_pointer(int n, int (*a)[sizeof(void *)]) {
+    return sizeof *a == sizeof(int) * sizeof(void *) ? n : 0;
+}
+int unspecified_size(int n, int (*a)[n]) { return sizeof *a / sizeof(int); }
+
+/* These are the same type, whatever the lengths are. */
+int repeated(int n, int m) {
+    typedef int Function(int, int (*)[n]);
+    typedef int Function(int, int (*)[m]);
+    typedef int Function(int, int (*)[*]);
+    Function *function = unspecified_size;
+    int list[n];
+    return function(n, &list);
+}
 int unspecified(int n, int a[n][n]) { return a[1][n - 1]; }
 static int old_style(a, n) int n; int (*a)[n]; { return a[1][0] + sizeof *a; }
 static int counted(int n, int a[next(n)]) { return a[n - 1]; }
@@ -221,5 +239,8 @@ int main(void) {
     }
     if ((line = scopes(100)) || (line = scopes(5000))) return line;
     if (recursive(20) != 2870) return __LINE__;
+    if (repeated(5, 6) != 5) return __LINE__;
+    int pointers[sizeof(void *)];
+    if (unspecified_pointer(7, &pointers) != 7) return __LINE__;
     return large(4099) ? __LINE__ : large(10007);
 }

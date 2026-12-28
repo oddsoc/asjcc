@@ -1,0 +1,5 @@
+tests/diagnostics/variable_length_typedef.c:5:18: error: mismatching types
+ 3 │      typedef void Same(int (*)[n]);
+ 4 │      typedef void Same(int (*)[*]);
+ 5 │      typedef void Same(int (*)[1]);
+   │                   ~~~^

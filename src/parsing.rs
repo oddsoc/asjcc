@@ -85,6 +85,7 @@ struct ParserState<'buf> {
     // For a declarator which is only being looked past, or is of a member, neither
     // of which declares a symbol.
     without_symbols: bool,
+    in_parameters: bool,
     scope: ScopeId,
     cases: Vec<Vec<AstId>>,
     // How many of these have been opened but not closed.
@@ -105,6 +106,8 @@ pub struct Parser<'buf, 'sym> {
     // The undeclared names which don't need to be reported again, and whether that's
     // so for the rest of the file rather than only for this declaration.
     undeclared: HashMap<String, bool>,
+    // How many lengths have been given as *.
+    nr_unspecified: usize,
 }
 
 // Attributes which change what a program does.
@@ -336,6 +339,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 tokeniser: Tokeniser::new(buf).with_standard(standard),
                 tokens: [None, None, None],
                 without_symbols: false,
+                in_parameters: false,
                 scope: ScopeId(0),
                 cases: vec![],
                 braces: 0,
@@ -346,6 +350,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             symtab,
             errors: vec![],
             undeclared: HashMap::new(),
+            nr_unspecified: 0,
         };
 
         parser.preload().map_err(|mut e| {
@@ -541,7 +546,11 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 }
             }
 
-            let is_unspecified = declares.is_parameter()
+            // This can also be in the type name of a cast or sizeof, if that's
+            // in the length of a parameter.
+            let is_unspecified = (declares.is_parameter()
+                || (declares == Declares::TypeName
+                    && self.state.in_parameters))
                 && peek!(self, Tag::Asterisk)
                 && peek2!(self, Tag::RightBracket);
 
@@ -550,9 +559,14 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             } else if is_unspecified {
                 expect!(self, Tag::Asterisk);
                 expect!(self, Tag::RightBracket);
+                self.nr_unspecified += 1;
                 (None, None)
             } else {
+                let nr_unspecified = self.nr_unspecified;
                 let (dimension, len) = self.dimension(declares)?;
+                if self.nr_unspecified != nr_unspecified {
+                    self.arena.unspecified_dimensions.insert(dimension);
+                }
                 expect!(self, Tag::RightBracket);
                 (Some(dimension), len)
             });
@@ -2335,7 +2349,10 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         // is for a member of a struct.
         let without_symbols =
             std::mem::replace(&mut self.state.without_symbols, false);
+        let in_parameters =
+            std::mem::replace(&mut self.state.in_parameters, true);
         let list = self.parameter_list();
+        self.state.in_parameters = in_parameters;
         self.state.without_symbols = without_symbols;
         let ParameterList {
             params,
@@ -2680,7 +2697,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             return None;
         };
         let elem = &self.arena[*type_spec];
-        matches!(elem.kind, AstKind::Char | AstKind::Int)
+        matches!(elem.kind, AstKind::Char | AstKind::Int | AstKind::Enum)
             .then(|| elem.ty.clone())
     }
 

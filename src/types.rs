@@ -815,6 +815,46 @@ pub fn declared_type(
         .reduce(|ty0, ty1| composite_type(&ty0, &ty1).unwrap_or(ty0))
 }
 
+// Whether a typedef can be repeated with another type. The lengths of variable
+// arrays in the parameters of a function don't matter, as they're never used.
+fn is_same_typedef(ty0: &TypeRef, ty1: &TypeRef) -> bool {
+    match (&ty0.kind, &ty1.kind) {
+        (TypeKind::VariableArray(_), TypeKind::VariableArray(_))
+        | (TypeKind::Pointer, TypeKind::Pointer) => {
+            qualifiers_of(ty0) == qualifiers_of(ty1)
+                && is_same_typedef(&as_base_type(ty0), &as_base_type(ty1))
+        }
+        (TypeKind::Array(len0), TypeKind::Array(len1)) => {
+            len0 == len1
+                && is_same_typedef(&as_base_type(ty0), &as_base_type(ty1))
+        }
+        (
+            TypeKind::Function {
+                param_tys: params0,
+                is_variadic: variadic0,
+                has_prototype: prototype0,
+                return_ty: return0,
+            },
+            TypeKind::Function {
+                param_tys: params1,
+                is_variadic: variadic1,
+                has_prototype: prototype1,
+                return_ty: return1,
+            },
+        ) => {
+            variadic0 == variadic1
+                && prototype0 == prototype1
+                && params0.len() == params1.len()
+                && params0
+                    .iter()
+                    .zip(params1)
+                    .all(|(ty0, ty1)| is_same_typedef(ty0, ty1))
+                && is_same_typedef(return0, return1)
+        }
+        _ => is_match(ty0, ty1),
+    }
+}
+
 pub fn is_match(ty0: &TypeRef, ty1: &TypeRef) -> bool {
     *ty0 == *ty1
 }
@@ -1566,7 +1606,8 @@ impl TypeAnnotator {
                 if let Some(previous) = previous {
                     let previous_ty =
                         self.annotate(arena, symtab, *previous)?;
-                    check(arena, id, ty == previous_ty, TypeMismatch)?;
+                    let is_same = is_same_typedef(&ty, &previous_ty);
+                    check(arena, id, is_same, TypeMismatch)?;
                     let is_fixed = !is_variable_type(&ty);
                     check(arena, id, is_fixed, VariableLengthTypedef)?;
                 }

@@ -46,6 +46,11 @@ static int classify(char32_t c) {
     }
 }
 
+/* An enum with a negative value is the same type as int, and so wchar_t. */
+enum letter { NONE = -1, LETTER_C = 'c' };
+enum letter letters[] = L"abc";
+enum letter letter_rows[2][3] = {L"ab", {L"c"}};
+
 int main(void) {
     if (sizeof wide != 16 || wcscmp(wide, L"foo")) return 1;
     if (exact[2] != L'c' || longer[1] != 'b' || longer[2] || longer[5]) return 2;
@@ -78,6 +83,9 @@ int main(void) {
     if (narrow[4] != L"ab"[1] || (void *)narrow == (void *)L"ab") return 17;
     if ((size_t)L"q" % sizeof(wchar_t) || (size_t)u"q" % sizeof(char16_t))
         return 18;
+
+    if (sizeof letters != 16 || letters[2] != LETTER_C) return 22;
+    if (letter_rows[0][1] != 'b' || letter_rows[1][0] != LETTER_C) return 22;
 
     if (L"a" "\xff"[0] != 'a' || JOIN("", L"\xffff")[0] != 0xFFFF) return 19;
     if (L != 5 || sizeof L"" != 4 || sizeof u'a' != 2 || u'a' - 98 > 0) return 20;

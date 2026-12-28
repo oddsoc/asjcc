@@ -1,0 +1,5 @@
+tests/diagnostics/variable_length_type_star.c:3:13: error: the length can only be * where a function isn't being defined
+ 1 │  /* This also applies to a type inside the length of a parameter. */
+ 2 │  int sum(int list[sizeof(int[*])]);
+ 3 │  int sum(int list[sizeof(int (*)[*])]) { return list[0]; }
+   │              ~~~^

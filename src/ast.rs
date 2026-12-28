@@ -403,6 +403,8 @@ pub struct AstArena<'src> {
     stmt_locs: HashMap<usize, SourceLoc>,
     // Where each number is, including those which expressions were folded to.
     number_locs: HashMap<usize, SourceLoc>,
+    // The lengths with a type in them which has its own length given as *.
+    pub unspecified_dimensions: HashSet<AstId>,
     // What offsetof takes the address of a member with.
     pub offsets: HashSet<AstId>,
     // The parts of an expression which overflowed when it was folded. Those in
@@ -430,6 +432,7 @@ impl<'src> AstArena<'src> {
             source,
             stmt_locs: HashMap::new(),
             number_locs: HashMap::new(),
+            unspecified_dimensions: HashSet::new(),
             offsets: HashSet::new(),
             overflows: HashMap::new(),
             warnings: Vec::new(),
@@ -516,6 +519,10 @@ impl<'src> AstArena<'src> {
                 is_variable: true,
                 ..
             } => true,
+            AstKind::Array {
+                dimension: Some(dimension),
+                ..
+            } if self.unspecified_dimensions.contains(dimension) => true,
             AstKind::Array { type_spec, .. }
             | AstKind::Pointer {
                 base_type_spec: type_spec,
