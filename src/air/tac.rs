@@ -343,6 +343,24 @@ impl Op {
         target!(self)
     }
 
+    // Everything this uses in any way, including what GetAddr points at.
+    pub fn operands(&self) -> Vec<TacId> {
+        let mut operands = self.sources();
+        operands.extend(self.target());
+        if let Self::GetAddr { src, .. } = self {
+            operands.push(*src);
+        }
+        operands
+    }
+
+    pub fn update_operands(&mut self, mut update: impl FnMut(&mut TacId)) {
+        self.sources_mut().into_iter().for_each(&mut update);
+        self.target_mut().into_iter().for_each(&mut update);
+        if let Self::GetAddr { src, .. } = self {
+            update(src);
+        }
+    }
+
     // Everywhere this could jump to.
     pub fn jump_labels(&self) -> Vec<TacId> {
         let labels: Vec<&TacId> = jump_labels!(self);
@@ -406,6 +424,11 @@ pub enum Object {
     Function {
         name: String,
         global: bool,
+        // Whether it was declared with inline.
+        is_inline: bool,
+        // Whether another file has to define it as well, so that this can only
+        // be inlined.
+        is_inline_definition: bool,
         return_ty: TypeRef,
         // The most which anything it keeps on the stack needs.
         alignment: usize,
@@ -595,13 +618,16 @@ struct TacGenerator<'a> {
     untagged: HashSet<TacId>,
     // What the complex numbers which have been worked out were made from.
     complex_parts: HashMap<TacId, [TacId; 2]>,
+    keep_inline_definitions: bool,
 }
 
 // Also collects what a debugger needs if it's given the preprocessor, which
-// knows where the code came from.
+// knows where the code came from. The functions which can only be inlined are
+// left out unless they're asked for.
 pub fn generate(
     stage: &AstStage<'_>,
     preprocessor: Option<&Preprocessor>,
+    keep_inline_definitions: bool,
 ) -> AirStage {
     let mut generator = TacGenerator {
         ast: &stage.arena,
@@ -618,6 +644,7 @@ pub fn generate(
         debug: preprocessor.map(DebugBuilder::new),
         untagged: HashSet::new(),
         complex_parts: HashMap::new(),
+        keep_inline_definitions,
     };
     for &id in &stage.root {
         generator.stmt_or_decl(id);
@@ -2099,7 +2126,8 @@ impl<'a> TacGenerator<'a> {
         params: &[AstId],
         body: AstId,
     ) {
-        if self.symtab.is_inline_definition(sym) {
+        let is_inline_definition = self.symtab.is_inline_definition(sym);
+        if is_inline_definition && !self.keep_inline_definitions {
             return;
         }
 
@@ -2177,6 +2205,8 @@ impl<'a> TacGenerator<'a> {
         let func = self.alloc(Tac::Object(Object::Function {
             name: self.ast.token_str(name).to_string(),
             global: is_global,
+            is_inline: self.symtab.is_inline(sym),
+            is_inline_definition,
             return_ty: return_ty.clone(),
             alignment: self.stack_alignment(arena_start),
             params: tac_params,

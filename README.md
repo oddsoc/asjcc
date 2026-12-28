@@ -208,6 +208,7 @@ gdb ./prog
 | `--target=<target>` | What to compile for: `x86_64-linux-gnu`, the default, `riscv64-linux-gnu`, `riscv64y-none-elf` or `riscv64y-unknown-freebsd`. |
 | `--sysroot=<dir>` | Use the headers and libraries in `<dir>`. |
 | `--optimize` | Enable all of the optimisations below. None are enabled by default. |
+| `--inline-functions` | Put short functions where they're called, and remove any `static` ones which aren't needed. This does nothing with `-g`. |
 | `--fold-constants` | Evaluate constant expressions at compile time. |
 | `--eliminate-unreachable-code` | Remove code which can never run, along with useless jumps and labels. |
 | `--propagate-copies` | Replace variables with the values last copied to them. |

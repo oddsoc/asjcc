@@ -36,7 +36,7 @@ becomes something like this once it's in SSA form. This is a tidied up version w
 
 ## Instructions
 
-`Op` has the instructions. They're typed, and an operand carries its own type too. `sources()`, `target()` and `jump_labels()` list an instruction's operands whatever it is, and most passes use them instead of matching on every kind. If you add an instruction, update those first.
+`Op` has the instructions. They're typed, and an operand carries its own type too. `sources()`, `target()`, `operands()` and `jump_labels()` list an instruction's operands whatever it is, and most passes use them instead of matching on every kind. If you add an instruction, update those first.
 
 Operands are constants, variables, temporaries or symbols. Names that the compiler made up start with a dot: `.tmp.3` for a temporary, `.LS0` for a string.
 

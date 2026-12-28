@@ -484,6 +484,8 @@ mod tests {
             let func = Object::Function {
                 name: "f".to_string(),
                 global: true,
+                is_inline: false,
+                is_inline_definition: false,
                 return_ty: int_type(true),
                 alignment: 1,
                 params: self.params.clone(),

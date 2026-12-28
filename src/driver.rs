@@ -29,7 +29,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::abi::set_abi;
-use crate::air::{optimise::Optimisations, optimise::optimise, ssa, tac};
+use crate::air::optimise::{Optimisations, optimise};
+use crate::air::{inline, ssa, tac};
 use crate::errors::Error;
 use crate::expr::Folder;
 use crate::jumps::check_jumps;
@@ -85,6 +86,8 @@ Options:
                      riscv64y-unknown-freebsd
   --sysroot=<dir>    Use the headers and libraries in <dir>
   --optimize         Enable all of the optimisations below
+  --inline-functions Put short functions where they're called, unless -g is
+                     used
   --fold-constants   Evaluate constant expressions
   --eliminate-unreachable-code
                      Remove code which can never run
@@ -144,6 +147,7 @@ pub fn parse_args(args: &[String]) -> (Vec<PathBuf>, Config) {
             "-c" => config.no_link = true,
             "-g" => config.debug = true,
             "--optimize" => config.optimise = Optimisations::all(),
+            "--inline-functions" => config.optimise.inline_functions = true,
             "--fold-constants" => config.optimise.fold_constants = true,
             "--eliminate-unreachable-code" => {
                 config.optimise.eliminate_unreachable_code = true
@@ -208,6 +212,10 @@ pub fn parse_args(args: &[String]) -> (Vec<PathBuf>, Config) {
     }
     if config.debug && !config.target.has_debug_info() {
         fail("-g isn't supported for this target yet");
+    }
+    if config.debug {
+        // A debugger couldn't find the variables of what was inlined.
+        config.optimise.inline_functions = false;
     }
 
     if config.output_dir.is_none()
@@ -381,7 +389,11 @@ fn codegen(files: &[PathBuf], config: &Config) {
         verify(&mut stage, &source);
 
         let preprocessor = config.debug.then_some(&source.preprocessor);
-        let mut ir = tac::generate(&stage, preprocessor);
+        let inlines = config.optimise.inline_functions;
+        let mut ir = tac::generate(&stage, preprocessor, inlines);
+        if inlines {
+            inline::run(&mut ir);
+        }
         ssa::build(&mut ir);
         optimise(&mut ir, &config.optimise);
         if debug {

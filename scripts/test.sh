@@ -54,10 +54,36 @@ check_programs() {
 # Each optimisation has to work without the others.
 check_each_optimisation() {
     local option
-    for option in --fold-constants --eliminate-unreachable-code \
+    for option in --inline-functions --fold-constants --eliminate-unreachable-code \
         --propagate-copies --eliminate-dead-stores; do
         check tests/portable/values.c $option
     done
+}
+
+# Checks which functions a file has after optimising it, and what it still calls:
+# check_functions <option> <functions and calls>
+check_functions() {
+    local found
+    cat > $OUT/functions.c <<'END'
+extern int other(int x);
+static int unused(int x) { return x; }
+static int uses_unused(int x) { return unused(x); }
+static int half(int x) { return x / 2; }
+int third(int x) { return x / 3; }
+inline int only_inline(int x) { return x + 1; }
+inline int too_long(int x) {
+    x = other(x + 1) * other(x + 2) * other(x + 3) * other(x + 4);
+    x = other(x + 5) * other(x + 6) * other(x + 7) * other(x + 8);
+    x = other(x + 9) * other(x + 10) * other(x + 11) * other(x + 12);
+    return x;
+}
+int main(void) {
+    return half(2) + half(4) + third(3) + only_inline(1) + too_long(1);
+}
+END
+    $cc $1 -S $OUT/functions.c || fail "functions.c with $1"
+    found=$(sed -nE 's/^([a-z_]+):.*/\1:/p; s/^\tcall +//p' $OUT/functions.s)
+    [ "$(echo $found)" == "$2" ] || fail "functions.c with $1 has $(echo $found)"
 }
 
 # Structs have to be passed in the same way as they are by another compiler.
@@ -87,6 +113,9 @@ test_x86_64() {
     check_struct_args gcc
 
     check_each_optimisation
+    check_functions --inline-functions "third: main: too_long"
+    check_functions "-g --inline-functions" "unused: uses_unused: unused half: \
+third: main: half half third only_inline too_long"
 
     # Naming the default target shouldn't change anything.
     check tests/portable/values.c --target=x86_64-linux-gnu

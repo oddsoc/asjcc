@@ -35,6 +35,8 @@ use crate::types::*;
 
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Optimisations {
+    // This is done before the others, by air::inline.
+    pub inline_functions: bool,
     pub fold_constants: bool,
     pub eliminate_unreachable_code: bool,
     pub propagate_copies: bool,
@@ -44,6 +46,7 @@ pub struct Optimisations {
 impl Optimisations {
     pub fn all() -> Self {
         Self {
+            inline_functions: true,
             fold_constants: true,
             eliminate_unreachable_code: true,
             propagate_copies: true,
@@ -110,12 +113,7 @@ impl Vars {
 
         add(params);
         for op in tac.ops(body) {
-            let mut operands = op.sources();
-            operands.extend(op.target());
-            if let Op::GetAddr { src, .. } = op {
-                operands.push(*src);
-            }
-            add(&operands);
+            add(&op.operands());
         }
 
         vars.find_aliased(tac, body);

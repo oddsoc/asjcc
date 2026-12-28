@@ -1729,6 +1729,7 @@ impl MirGenerator<'_> {
                 alignment,
                 params,
                 tac,
+                ..
             }) => {
                 self.function(name, *global, return_ty, *alignment, params, tac)
             }

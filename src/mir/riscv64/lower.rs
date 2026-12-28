@@ -1444,6 +1444,7 @@ impl<'a> MirGenerator<'a> {
                 alignment,
                 params,
                 tac,
+                ..
             }) => self.function(
                 name.clone(),
                 *global,

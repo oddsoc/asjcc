@@ -22,6 +22,8 @@
  */
 
 mod cfg;
+pub mod inline;
 pub mod optimise;
 pub mod ssa;
 pub mod tac;
+mod unused;

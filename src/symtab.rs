@@ -525,6 +525,10 @@ impl SymTab {
             .unwrap_or(0)
     }
 
+    pub fn is_inline(&self, sym: SymId) -> bool {
+        self.decls(sym).iter().any(|&decl| self[decl].is_inline)
+    }
+
     // Whether a function is only defined for use in this file, so another file
     // has to provide the definition with external linkage.
     pub fn is_inline_definition(&self, sym: SymId) -> bool {

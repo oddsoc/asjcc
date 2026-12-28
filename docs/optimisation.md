@@ -1,6 +1,8 @@
 # Optimisation
 
-The optimiser works on [AIR](air.md) in SSA form and leaves it in SSA form. It's off by default. `--optimize` turns on all four passes, and each has an option of its own, which the book's tests use.
+The optimiser works on [AIR](air.md) in SSA form and leaves it in SSA form. It's off by default. `--optimize` turns on everything here, and each pass has an option of its own, which the book's tests use.
+
+[Inlining](#inlining) is done once, before SSA is built. The rest are done afterwards.
 
 `optimise_function` in `src/air/optimise.rs` runs them in this order until none of them change anything:
 
@@ -13,7 +15,28 @@ They feed each other. Copy propagation puts a constant into a comparison, foldin
 
 After the second step there's a check on which variables still have their address taken. If the last use of `&x` has gone, `x` no longer has to be in memory, so SSA is built again and `x` is split into values like any other variable.
 
-There's no inlining, no moving code out of loops, and no strength reduction beyond what the backends do for themselves.
+There's no moving code out of loops, and no strength reduction beyond what the backends do for themselves.
+
+## Inlining
+
+`src/air/inline.rs` (`--inline-functions`) puts a copy of a function where it's called. The copy has variables and labels of its own. The arguments are copied to its parameters, and each `return` becomes a copy to the result and a jump to the end. As SSA hasn't been built yet, it doesn't matter that these can be set more than once, and there are no phis to look after. The later passes remove the copies.
+
+Functions are done after those they call, so a short function which only calls other short functions ends up as one piece of code. This also deals with recursion, as a function can only be inlined once it's been done itself.
+
+How large a function can be is at the top of the file. There's one limit for most functions, a higher one for those declared `inline`, and another for a `static` function which is only used once, as the original isn't needed any more. The sizes are from before anything is optimised, so copies and jumps aren't counted. The limits come from measuring SQLite, which got larger with higher ones but no faster.
+
+These aren't inlined, whatever their size:
+
+- functions which call themselves
+- those which use `va_start`, or have a variable-length array, as both depend on the function having a stack frame of its own
+- those with large variables, which would be on the caller's stack for as long as the caller runs
+- calls with arguments which don't match the function, which is possible without a prototype
+
+A function which is only declared `inline` isn't usually generated, because another file has to define it. With this it is, but only to be inlined.
+
+At the end, `src/air/unused.rs` removes any `static` functions and data which nothing refers to.
+
+With `-g` there's no inlining, as there's no way yet to tell the debugger where the variables went.
 
 ## Constant folding
 
