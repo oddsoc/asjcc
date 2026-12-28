@@ -90,7 +90,7 @@ pub enum AtomicOp {
 }
 
 // The types are those of the operands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum UnaryOp {
     FpToInt,
     // Between the floating point types.

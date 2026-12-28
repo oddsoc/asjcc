@@ -21,6 +21,7 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
+mod common_subexpressions;
 mod constant_folding;
 mod copy_propagation;
 mod dead_stores;
@@ -41,6 +42,7 @@ pub struct Optimisations {
     pub fold_constants: bool,
     pub simplify_arithmetic: bool,
     pub eliminate_unreachable_code: bool,
+    pub eliminate_common_subexpressions: bool,
     pub propagate_copies: bool,
     pub eliminate_dead_stores: bool,
 }
@@ -52,6 +54,7 @@ impl Optimisations {
             fold_constants: true,
             simplify_arithmetic: true,
             eliminate_unreachable_code: true,
+            eliminate_common_subexpressions: true,
             propagate_copies: true,
             eliminate_dead_stores: true,
         }
@@ -239,6 +242,9 @@ fn optimise_function(
         }
         if can_split || has_new_vars {
             vars = Vars::new(tac, params, body);
+        }
+        if options.eliminate_common_subexpressions {
+            changed |= common_subexpressions::run(tac, body, &vars);
         }
         if options.propagate_copies {
             changed |= copy_propagation::run(tac, body, &vars);

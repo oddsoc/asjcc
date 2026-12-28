@@ -94,6 +94,8 @@ Options:
                      possible
   --eliminate-unreachable-code
                      Remove code which can never run
+  --eliminate-common-subexpressions
+                     Don't work out the same value more than once
   --propagate-copies Use the source of a copy in its place
   --eliminate-dead-stores
                      Remove writes which are never read
@@ -157,6 +159,9 @@ pub fn parse_args(args: &[String]) -> (Vec<PathBuf>, Config) {
             }
             "--eliminate-unreachable-code" => {
                 config.optimise.eliminate_unreachable_code = true
+            }
+            "--eliminate-common-subexpressions" => {
+                config.optimise.eliminate_common_subexpressions = true
             }
             "--propagate-copies" => config.optimise.propagate_copies = true,
             "--eliminate-dead-stores" => {

@@ -212,6 +212,7 @@ gdb ./prog
 | `--fold-constants` | Evaluate constant expressions at compile time. |
 | `--simplify-arithmetic` | Use shifts and masks instead of multiplying or dividing by a power of two, and remove arithmetic which does nothing. |
 | `--eliminate-unreachable-code` | Remove code which can never run, along with useless jumps and labels. |
+| `--eliminate-common-subexpressions` | Work out a value once if it's needed again soon after. |
 | `--propagate-copies` | Replace variables with the values last copied to them. |
 | `--eliminate-dead-stores` | Remove instructions whose results are never used. |
 | `--help` | Print usage information and exit. |

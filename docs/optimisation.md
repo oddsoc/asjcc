@@ -9,8 +9,9 @@ The optimiser works on [AIR](air.md) in SSA form and leaves it in SSA form. It's
 1. constant folding (`--fold-constants`)
 2. simpler arithmetic (`--simplify-arithmetic`)
 3. unreachable code (`--eliminate-unreachable-code`)
-4. copy propagation (`--propagate-copies`)
-5. dead stores (`--eliminate-dead-stores`)
+4. common subexpressions (`--eliminate-common-subexpressions`)
+5. copy propagation (`--propagate-copies`)
+6. dead stores (`--eliminate-dead-stores`)
 
 They feed each other. Copy propagation puts a constant into a comparison, folding decides a jump with it, the code that can't be reached goes away, and then the stores it was reading are dead.
 
@@ -50,7 +51,7 @@ When a jump goes away, the block it went to loses a predecessor, and its phis ha
 
 ## Simpler arithmetic
 
-This is for an operation where only one side is constant. Dividing is the slowest thing which an ordinary instruction does, so dividing by a power of two becomes a shift, and a remainder becomes a mask. Multiplying by one becomes a shift too. Adding zero or dividing by one does nothing, which is more common than it sounds: subtracting two `char` pointers divides by the size of a `char`.
+This is for an operation where only one side is constant. Dividing is the slowest thing which an ordinary instruction does, so dividing by a power of two becomes a shift, and a remainder becomes a mask. Multiplying by a power of two becomes a shift too. Adding zero or dividing by one does nothing, which is more common than it sounds: subtracting two `char` pointers divides by the size of a `char`.
 
 Division of a negative number rounds towards zero, but a shift rounds down. So for a signed type, one less than the divisor is added first if the number is negative. That's still much quicker than dividing.
 
@@ -61,6 +62,14 @@ Dividing by any other constant is left alone.
 ## Unreachable code
 
 This removes blocks that nothing leads to, jumps to the instruction straight after, and labels nothing jumps to.
+
+## Common subexpressions
+
+If an instruction does the same thing to the same values as an earlier one in its block, it becomes a copy of that one's result, and copy propagation then removes the copy. Programs rarely repeat themselves on purpose, but `a[i] += a[j]` hides several additions and multiplications, and so does a short function which is inlined twice.
+
+Values never change once they're set, so there's no need to check whether anything in between did. Variables in memory do change, so expressions which use them are left alone.
+
+It doesn't look beyond one block. Doing that finds slightly more, but the results have to be kept in registers for longer, and code came out slower. Comparisons are left alone too, because they're usually part of a jump, which is quicker than keeping the answer.
 
 ## Copy propagation
 

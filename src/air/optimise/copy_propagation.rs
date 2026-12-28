@@ -30,7 +30,7 @@ use crate::bitset::BitSet;
 use crate::types::*;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Value {
+pub(super) enum Value {
     Var(VarId),
     Const(u64),
 }
@@ -47,7 +47,11 @@ struct Copies {
     aliased: BitSet,
 }
 
-fn value_of(tac: &TacArena, vars: &Vars, id: TacId) -> Option<Value> {
+pub(super) fn value_of(
+    tac: &TacArena,
+    vars: &Vars,
+    id: TacId,
+) -> Option<Value> {
     match &tac[id] {
         Tac::Operand(Operand::Integer { value, .. }) => {
             Some(Value::Const(*value))
