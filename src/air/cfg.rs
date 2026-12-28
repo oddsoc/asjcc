@@ -28,26 +28,13 @@ use crate::flow::{self, Flow};
 
 pub use crate::flow::Block;
 
-pub fn label_idx(tac: &TacArena, id: TacId) -> Option<usize> {
-    match &tac[id] {
-        Tac::Meta(Meta::Label(idx)) => Some(*idx),
-        _ => None,
-    }
-}
-
 pub fn jump_targets(tac: &TacArena, id: TacId) -> Vec<usize> {
-    match &tac[id] {
-        Tac::Op(op) => op
-            .jump_labels()
-            .into_iter()
-            .filter_map(|id| label_idx(tac, id))
-            .collect(),
-        _ => Vec::new(),
-    }
+    let labels = tac.op(id).map(|op| op.jump_labels()).unwrap_or_default();
+    labels.into_iter().filter_map(|id| tac.label(id)).collect()
 }
 
 pub fn build(tac: &TacArena, body: &[TacId]) -> Vec<Block> {
-    let flow: Vec<Flow<usize>> = body
+    let flow: Vec<Flow> = body
         .iter()
         .map(|id| match &tac[*id] {
             Tac::Meta(Meta::Label(idx)) => Flow::Label(*idx),
@@ -109,18 +96,15 @@ pub fn prune_phis(tac: &mut TacArena, body: &[TacId]) {
         let preds: Vec<Option<usize>> = block
             .preds
             .iter()
-            .map(|pred| label_idx(tac, body[blocks[*pred].ops.start]))
+            .map(|pred| tac.label(body[blocks[*pred].ops.start]))
             .collect();
         for id in ops {
             let Tac::Op(Op::Phi { srcs, .. }) = &tac[*id] else {
                 continue;
             };
             let mut srcs = srcs.clone();
-            srcs.retain(|(label, _)| {
-                let label = label_idx(tac, *label);
-                preds.contains(&label)
-            });
-            if let Tac::Op(Op::Phi { srcs: old, .. }) = &mut tac.arena[id.0] {
+            srcs.retain(|(label, _)| preds.contains(&tac.label(*label)));
+            if let Some(Op::Phi { srcs: old, .. }) = tac.op_mut(*id) {
                 *old = srcs;
             }
         }
@@ -133,7 +117,7 @@ pub fn remove_useless_labels(tac: &TacArena, body: &mut Vec<TacId>) {
         .flat_map(|id| match &tac[*id] {
             Tac::Op(Op::Phi { srcs, .. }) => srcs
                 .iter()
-                .filter_map(|(label, _)| label_idx(tac, *label))
+                .filter_map(|(label, _)| tac.label(*label))
                 .collect(),
             _ => jump_targets(tac, *id),
         })
@@ -141,7 +125,7 @@ pub fn remove_useless_labels(tac: &TacArena, body: &mut Vec<TacId>) {
 
     // A phi needs the label of its own block as well.
     let is_useless = |pos: usize| {
-        label_idx(tac, body[pos]).is_some_and(|label| {
+        tac.label(body[pos]).is_some_and(|label| {
             !targets.contains(&label) && !has_phis(tac, next_op(body, pos))
         })
     };
@@ -161,7 +145,7 @@ pub fn label_blocks(
         .iter()
         .enumerate()
         .filter_map(|(idx, block)| {
-            Some((label_idx(tac, body[block.ops.start])?, idx))
+            Some((tac.label(body[block.ops.start])?, idx))
         })
         .collect()
 }
@@ -270,7 +254,7 @@ pub fn are_phis_valid(tac: &TacArena, body: &[TacId]) -> bool {
 
     blocks.iter().all(|block| {
         let ops = &body[block.ops.clone()];
-        let is_labelled = label_idx(tac, ops[0]).is_some();
+        let is_labelled = tac.label(ops[0]).is_some();
         let nr_phis = ops[1..]
             .iter()
             .take_while(|id| has_phis(tac, &[**id]))
@@ -283,9 +267,9 @@ pub fn are_phis_valid(tac: &TacArena, body: &[TacId]) -> bool {
             is_labelled
                 && (1..=nr_phis).contains(&pos)
                 && srcs.iter().all(|(label, _)| {
-                    let label = label_idx(tac, *label);
+                    let label = tac.label(*label);
                     block.preds.iter().any(|pred| {
-                        label_idx(tac, body[blocks[*pred].ops.start]) == label
+                        tac.label(body[blocks[*pred].ops.start]) == label
                     })
                 })
         })

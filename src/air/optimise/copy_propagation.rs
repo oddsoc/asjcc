@@ -89,10 +89,7 @@ impl Copies {
         let mut by_var = vec![Vec::new(); vars.len()];
         let mut aliased = Vec::new();
 
-        for id in body {
-            let Tac::Op(op) = &tac[*id] else {
-                continue;
-            };
+        for op in tac.ops(body) {
             let Some((dst, value, src)) = copy_of(tac, vars, op) else {
                 continue;
             };
@@ -213,10 +210,8 @@ fn find_reaching(
             }
 
             let mut reaching = starts[idx].clone();
-            for id in &body[block.ops.clone()] {
-                if let Tac::Op(op) = &tac[*id] {
-                    copies.update(tac, vars, op, &mut reaching);
-                }
+            for op in tac.ops(&body[block.ops.clone()]) {
+                copies.update(tac, vars, op, &mut reaching);
             }
 
             if reaching != ends[idx] {
@@ -240,12 +235,7 @@ enum Same {
 // Finds what each value is the same as, for those which are set by copies and
 // phis. Phis can depend on what comes after them in a loop, so to begin with
 // anything which hasn't been seen is taken to be whatever's needed.
-fn find_same(
-    tac: &TacArena,
-    body: &[TacId],
-    vars: &Vars,
-    values: &BitSet,
-) -> Vec<Same> {
+fn find_same(tac: &TacArena, body: &[TacId], vars: &Vars) -> Vec<Same> {
     let mut same = vec![Same::Nothing; vars.len()];
     let mut to_check: Vec<(VarId, Vec<TacId>, TacId)> = Vec::new();
 
@@ -253,18 +243,16 @@ fn find_same(
         // The first block can also be reached by calling the function.
         let nr_preds = block.preds.len() + (idx == 0) as usize;
 
-        for id in &body[block.ops.clone()] {
-            let (srcs, dst) = match &tac[*id] {
-                Tac::Op(Op::Copy { src, dst, .. }) => (vec![*src], *dst),
+        for op in tac.ops(&body[block.ops.clone()]) {
+            let (srcs, dst) = match op {
+                Op::Copy { src, dst, .. } => (vec![*src], *dst),
                 // One of the blocks before this might not have a value for it.
-                Tac::Op(Op::Phi { srcs, dst }) if srcs.len() == nr_preds => {
+                Op::Phi { srcs, dst } if srcs.len() == nr_preds => {
                     (srcs.iter().map(|(_, src)| *src).collect(), *dst)
                 }
                 _ => continue,
             };
-            if let Some(var) = vars.get(dst)
-                && values.contains(var)
-            {
+            if let Some(var) = vars.value(dst) {
                 same[var] = Same::Unknown;
                 to_check.push((var, srcs, dst));
             }
@@ -289,7 +277,7 @@ fn find_same(
                 };
                 let value = value_of(tac, vars, src);
                 let is_value = match value {
-                    Some(Value::Var(src)) => values.contains(src),
+                    Some(Value::Var(src)) => vars.values.contains(src),
                     Some(Value::Const(_)) => true,
                     None => false,
                 };
@@ -344,9 +332,8 @@ fn replace_values(
     tac: &mut TacArena,
     body: &mut Vec<TacId>,
     vars: &Vars,
-    values: &BitSet,
 ) -> bool {
-    let new_srcs: Vec<Option<TacId>> = find_same(tac, body, vars, values)
+    let new_srcs: Vec<Option<TacId>> = find_same(tac, body, vars)
         .into_iter()
         .map(|same| match same {
             Same::As(src) => Some(src),
@@ -364,7 +351,7 @@ fn replace_values(
     let mut replaced: HashMap<TacId, VarId> = HashMap::new();
     let mut copies = BitSet::empty(vars.len());
     for id in body.iter() {
-        if let Tac::Op(op) = &tac[*id]
+        if let Some(op) = tac.op(*id)
             && let Some(var) = op.target().and_then(|dst| vars.get(dst))
             && new_srcs[var].is_some()
         {
@@ -384,7 +371,7 @@ fn replace_values(
     let mut kept = HashSet::new();
     let mut changed = false;
     for id in body.iter().filter(|id| !replaced.contains_key(id)) {
-        let Tac::Op(op) = &mut tac.arena[id.0] else {
+        let Some(op) = tac.op_mut(*id) else {
             continue;
         };
         let is_phi = matches!(op, Op::Phi { .. });
@@ -408,7 +395,7 @@ fn replace_values(
     body.retain(|id| replaced.get(id).is_none_or(|var| kept.contains(var)));
     for (id, var) in replaced {
         if kept.contains(&var)
-            && let Tac::Op(Op::Copy { src, .. }) = &mut tac.arena[id.0]
+            && let Some(Op::Copy { src, .. }) = tac.op_mut(id)
         {
             let new_src = latest(*src);
             changed |= new_src != *src;
@@ -419,13 +406,8 @@ fn replace_values(
     changed || body.len() != len
 }
 
-pub fn run(
-    tac: &mut TacArena,
-    body: &mut Vec<TacId>,
-    vars: &Vars,
-    values: &BitSet,
-) -> bool {
-    let changed = replace_values(tac, body, vars, values);
+pub fn run(tac: &mut TacArena, body: &mut Vec<TacId>, vars: &Vars) -> bool {
+    let changed = replace_values(tac, body, vars);
     replace_in_memory(tac, body, vars) || changed
 }
 
@@ -449,7 +431,7 @@ fn replace_in_memory(
 
     for (block, mut reaching) in blocks.iter().zip(starts) {
         for id in &body[block.ops.clone()] {
-            let Tac::Op(op) = &tac[*id] else {
+            let Some(op) = tac.op(*id) else {
                 new_body.push(*id);
                 continue;
             };
@@ -475,7 +457,7 @@ fn replace_in_memory(
             copies.update(tac, vars, op, &mut reaching);
 
             if new_srcs.iter().any(|src| src.is_some())
-                && let Tac::Op(op) = &mut tac.arena[id.0]
+                && let Some(op) = tac.op_mut(*id)
             {
                 for (src, new_src) in op.sources_mut().into_iter().zip(new_srcs)
                 {

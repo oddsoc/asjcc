@@ -58,8 +58,7 @@ impl Variables {
 }
 
 pub fn uses_va_start(tac: &TacArena, body: &[TacId]) -> bool {
-    body.iter()
-        .any(|id| matches!(tac[*id], Tac::Op(Op::VaStart { .. })))
+    tac.ops(body).any(|op| matches!(op, Op::VaStart { .. }))
 }
 
 pub fn pseudo_name(tac: &TacArena, id: TacId) -> Option<&str> {
@@ -77,9 +76,8 @@ pub fn as_compare_and_jump<'a>(
     next: Option<TacId>,
     variables: &Variables,
 ) -> Option<(&'a Op, bool, TacId)> {
-    let (Tac::Op(op), Tac::Op(Op::JumpIf { expr, when, label })) =
-        (&tac[id], &tac[next?])
-    else {
+    let op = tac.op(id)?;
+    let Op::JumpIf { expr, when, label } = tac.op(next?)? else {
         return None;
     };
     let result = pseudo_name(tac, op.target()?)?;
@@ -113,21 +111,14 @@ fn find_foldable(
     let mut addresses: HashMap<&str, Address> = HashMap::new();
     let mut nr_address_uses: HashMap<&str, usize> = HashMap::new();
 
-    let ops = || {
-        body.iter().map(|id| match &tac[*id] {
-            Tac::Op(op) => Some(op),
-            _ => None,
-        })
-    };
-
-    for op in ops().flatten() {
+    for op in tac.ops(body) {
         if let Some(name) = address_used(op).and_then(|p| pseudo_name(tac, p)) {
             *nr_address_uses.entry(name).or_insert(0) += 1;
         }
     }
 
-    for op in ops() {
-        let Some(op) = op else {
+    for id in body {
+        let Some(op) = tac.op(*id) else {
             // This is a label, so could be reached from somewhere else.
             addresses.clear();
             continue;
@@ -179,10 +170,7 @@ fn find_foldable(
 // How many times each variable is read.
 fn count_uses(tac: &TacArena, body: &[TacId]) -> HashMap<String, usize> {
     let mut nr_uses = HashMap::new();
-    for id in body {
-        let Tac::Op(op) = &tac[*id] else {
-            continue;
-        };
+    for op in tac.ops(body) {
         for src in op.sources() {
             if let Some(name) = pseudo_name(tac, src) {
                 *nr_uses.entry(name.to_string()).or_insert(0) += 1;
@@ -198,29 +186,28 @@ fn aliased_variables(
     params: &[TacId],
     body: &[TacId],
 ) -> HashSet<String> {
-    let mut aliased: HashSet<String> = body
-        .iter()
-        .filter_map(|id| match &tac[*id] {
-            Tac::Op(Op::GetAddr { src, .. }) => Some(*src),
+    let mut aliased: Vec<TacId> = tac
+        .ops(body)
+        .filter_map(|op| match op {
+            Op::GetAddr { src, .. } => Some(*src),
             _ => None,
         })
-        .filter_map(|src| pseudo_name(tac, src))
-        .map(str::to_string)
         .collect();
 
     if tac.keep_variables {
-        let set = body.iter().filter_map(|id| match &tac[*id] {
-            Tac::Op(op) => Some(op),
-            _ => None,
-        });
+        let is_kept =
+            |id: &TacId| pseudo_name(tac, *id).is_some_and(|n| tac.is_kept(n));
         aliased.extend(
-            set.flat_map(|op| op.sources().into_iter().chain(op.target()))
+            tac.ops(body)
+                .flat_map(|op| op.sources().into_iter().chain(op.target()))
                 .chain(params.iter().copied())
-                .filter_map(|id| pseudo_name(tac, id))
-                .filter(|name| tac.is_kept(name))
-                .map(str::to_string),
+                .filter(is_kept),
         );
     }
 
     aliased
+        .into_iter()
+        .filter_map(|id| pseudo_name(tac, id))
+        .map(str::to_string)
+        .collect()
 }

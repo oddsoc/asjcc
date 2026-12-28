@@ -159,10 +159,7 @@ impl MirGenerator<'_> {
     }
 
     fn label(&self, id: TacId) -> usize {
-        match &self.tac[id] {
-            Tac::Meta(tac::Meta::Label(idx)) => *idx,
-            _ => unreachable!(),
-        }
+        self.tac.label(id).unwrap()
     }
 
     fn pseudo(&mut self, size: usize, is_fp: bool) -> OperandId {
@@ -1657,7 +1654,7 @@ pub fn lower(mut stage: AirStage) -> Program {
         function: FunctionState::default(),
         operands: Operands::default(),
         objects: Vec::new(),
-        next_label: stage.tac.next_label(),
+        next_label: stage.tac.next_label,
         tables: Tables::default(),
         debug: stage.debug,
     };

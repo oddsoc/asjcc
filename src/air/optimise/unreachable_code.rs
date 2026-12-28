@@ -30,7 +30,7 @@ fn remove_useless_jumps(tac: &TacArena, body: &mut Vec<TacId>) {
         let is_next = |target: &usize| {
             let nr_skipped = body[pos + 1..]
                 .iter()
-                .map_while(|id| cfg::label_idx(tac, *id))
+                .map_while(|id| tac.label(*id))
                 .position(|label| label == *target);
 
             // Going through another block would change what a phi gets.

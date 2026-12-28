@@ -37,102 +37,52 @@ use crate::air::optimise::{VarId, Vars};
 use crate::air::tac::*;
 use crate::bitset::BitSet;
 use crate::flow::{self, Live};
-use crate::types::fits_in_register;
 
 pub use phis::remove_phis;
 
-// Which variables are values, rather than being in memory. Before SSA form is
-// built, these are the ones which can be split.
-pub(super) fn find_values(
+// Finds which values are live at each end of each block. A phi reads its values
+// at the end of the blocks which they come from.
+fn find_live(
     tac: &TacArena,
     body: &[TacId],
     vars: &Vars,
-) -> BitSet {
-    let mut is_value: Vec<bool> =
-        vars.aliased.iter().map(|aliased| !aliased).collect();
+    blocks: &[Block],
+) -> Live {
+    let none = vec![BitSet::empty(vars.len()); blocks.len()];
+    let labels = cfg::label_blocks(tac, body, blocks);
 
-    for (id, var) in &vars.ids {
-        if let Tac::Operand(Operand::Pseudo { ty, .. }) = &tac[*id]
-            && !fits_in_register(ty)
-        {
-            is_value[*var] = false;
-        }
-    }
+    let mut reads = none.clone();
+    let mut writes = none.clone();
+    let mut ends = none;
 
-    // Setting part of something isn't the same as setting all of it.
-    for id in body {
-        if let Tac::Op(
-            Op::CopyToOffset { dst: object, .. }
-            | Op::CopyFromOffset { src: object, .. },
-        ) = &tac[*id]
-            && let Some(var) = vars.get(*object)
-        {
-            is_value[var] = false;
-        }
-    }
-
-    BitSet::from_flags(&is_value)
-}
-
-// The variables which are values, and which of them are live at each end of each block. A phi
-// reads its values at the end of the blocks which they come from.
-struct Liveness {
-    values: BitSet,
-    blocks: Live,
-}
-
-impl Liveness {
-    fn new(
-        tac: &TacArena,
-        body: &[TacId],
-        vars: &Vars,
-        blocks: &[Block],
-        values: BitSet,
-    ) -> Self {
-        let none = vec![BitSet::empty(vars.len()); blocks.len()];
-        let labels = cfg::label_blocks(tac, body, blocks);
-        let get = |id| vars.get(id).filter(|var| values.contains(*var));
-
-        let mut reads = none.clone();
-        let mut writes = none.clone();
-        let mut ends = none;
-
-        for (idx, block) in blocks.iter().enumerate() {
-            for id in &body[block.ops.clone()] {
-                let Tac::Op(op) = &tac[*id] else {
-                    continue;
-                };
-                if let Op::Phi { srcs, .. } = op {
-                    for (label, src) in srcs {
-                        let pred =
-                            labels[&cfg::label_idx(tac, *label).unwrap()];
-                        if let Some(var) = get(*src) {
-                            ends[pred].insert(var);
-                        }
-                    }
-                } else {
-                    for var in op.sources().into_iter().filter_map(get) {
-                        if !writes[idx].contains(var) {
-                            reads[idx].insert(var);
-                        }
+    for (idx, block) in blocks.iter().enumerate() {
+        for op in tac.ops(&body[block.ops.clone()]) {
+            if let Op::Phi { srcs, .. } = op {
+                for (label, src) in srcs {
+                    let pred = labels[&tac.label(*label).unwrap()];
+                    if let Some(var) = vars.value(*src) {
+                        ends[pred].insert(var);
                     }
                 }
-                if let Some(var) = op.target().and_then(get) {
-                    writes[idx].insert(var);
+            } else {
+                for src in op.sources() {
+                    if let Some(var) = vars.value(src)
+                        && !writes[idx].contains(var)
+                    {
+                        reads[idx].insert(var);
+                    }
                 }
             }
-        }
-
-        let live = flow::find_live(blocks, ends, |idx, live| {
-            live.subtract(&writes[idx]);
-            live.union(&reads[idx]);
-        });
-
-        Self {
-            values,
-            blocks: live,
+            if let Some(var) = op.target().and_then(|id| vars.value(id)) {
+                writes[idx].insert(var);
+            }
         }
     }
+
+    flow::find_live(blocks, ends, |idx, live| {
+        live.subtract(&writes[idx]);
+        live.union(&reads[idx]);
+    })
 }
 
 struct Phi {
@@ -178,12 +128,7 @@ impl Builder<'_> {
 
     // Phis go wherever different values of a variable could meet, if it's still
     // going to be used.
-    fn place_phis(
-        &mut self,
-        params: &[TacId],
-        body: &[TacId],
-        live: &Liveness,
-    ) {
+    fn place_phis(&mut self, params: &[TacId], body: &[TacId], live: &Live) {
         let idoms = cfg::immediate_dominators(&self.blocks);
         let frontiers = cfg::dominance_frontiers(&self.blocks, &idoms);
 
@@ -192,10 +137,8 @@ impl Builder<'_> {
             set_in[var].push(0);
         }
         for (idx, block) in self.blocks.iter().enumerate() {
-            for id in &body[block.ops.clone()] {
-                if let Tac::Op(op) = &self.tac[*id]
-                    && let Some(var) =
-                        op.target().and_then(|id| self.vars.get(id))
+            for op in self.tac.ops(&body[block.ops.clone()]) {
+                if let Some(var) = op.target().and_then(|id| self.vars.get(id))
                 {
                     set_in[var].push(idx);
                 }
@@ -209,8 +152,7 @@ impl Builder<'_> {
             let mut placed = HashSet::new();
             while let Some(idx) = pending.pop() {
                 for meet in &frontiers[idx] {
-                    if live.blocks.starts[*meet].contains(var)
-                        && placed.insert(*meet)
+                    if live.starts[*meet].contains(var) && placed.insert(*meet)
                     {
                         let phi = self.alloc_phi(var);
                         self.phis[*meet].push(phi);
@@ -221,7 +163,7 @@ impl Builder<'_> {
         }
     }
 
-    fn label_sources(&mut self, body: &[TacId], next_label: &mut usize) {
+    fn label_sources(&mut self, body: &[TacId]) {
         for idx in 0..self.blocks.len() {
             if self.phis[idx].is_empty() {
                 continue;
@@ -231,13 +173,10 @@ impl Builder<'_> {
                     continue;
                 }
                 let first = body[self.blocks[pred].ops.start];
-                let label = if cfg::label_idx(self.tac, first).is_some() {
-                    first
-                } else {
-                    *next_label += 1;
-                    self.tac.alloc(Tac::Meta(Meta::Label(*next_label - 1)))
-                };
-                self.labels[pred] = Some(label);
+                self.labels[pred] = Some(match self.tac.label(first) {
+                    Some(_) => first,
+                    None => self.tac.new_label(),
+                });
             }
         }
     }
@@ -286,7 +225,7 @@ impl Builder<'_> {
         }
 
         for id in &body[self.blocks[idx].ops.clone()] {
-            let Tac::Op(op) = &self.tac[*id] else {
+            let Some(op) = self.tac.op(*id) else {
                 continue;
             };
             let is_split = |id| self.split_var(id).is_some();
@@ -353,7 +292,7 @@ impl Builder<'_> {
             self.blocks.iter().zip(self.labels).zip(self.phis)
         {
             let mut ops = &body[block.ops.clone()];
-            if cfg::label_idx(self.tac, ops[0]).is_some() {
+            if self.tac.label(ops[0]).is_some() {
                 new_body.push(ops[0]);
                 ops = &ops[1..];
             } else {
@@ -373,21 +312,18 @@ pub(super) fn build_function(
     tac: &mut TacArena,
     params: &[TacId],
     body: &mut Vec<TacId>,
-    next_label: &mut usize,
 ) {
     cfg::remove_unreachable_blocks(tac, body);
     let mut blocks = cfg::build(tac, body);
 
     // Nothing can jump to where the parameters are set.
     if !blocks[0].preds.is_empty() {
-        body.insert(0, tac.alloc(Tac::Meta(Meta::Label(*next_label))));
-        *next_label += 1;
+        body.insert(0, tac.new_label());
         blocks = cfg::build(tac, body);
     }
 
     let vars = Vars::new(tac, params, body);
-    let values = find_values(tac, body, &vars);
-    let live = Liveness::new(tac, body, &vars, &blocks, values);
+    let live = find_live(tac, body, &vars, &blocks);
 
     let mut nr_sets = vec![0; vars.len()];
     let mut is_param = vec![false; vars.len()];
@@ -395,19 +331,16 @@ pub(super) fn build_function(
         nr_sets[var] += 1;
         is_param[var] = true;
     }
-    for id in body.iter() {
-        if let Tac::Op(op) = &tac[*id]
-            && let Some(var) = op.target().and_then(|id| vars.get(id))
-        {
+    for dst in tac.ops(body).filter_map(|op| op.target()) {
+        if let Some(var) = vars.get(dst) {
             nr_sets[var] += 1;
         }
     }
 
     let to_split: Vec<bool> = (0..vars.len())
         .map(|var| {
-            let is_maybe_unset =
-                live.blocks.starts[0].contains(var) && !is_param[var];
-            live.values.contains(var)
+            let is_maybe_unset = live.starts[0].contains(var) && !is_param[var];
+            vars.values.contains(var)
                 && (nr_sets[var] > 1 || (nr_sets[var] == 1 && is_maybe_unset))
         })
         .collect();
@@ -433,7 +366,7 @@ pub(super) fn build_function(
         to_split,
     };
     builder.place_phis(params, body, &live);
-    builder.label_sources(body, next_label);
+    builder.label_sources(body);
     builder.rename_values(body);
     *body = builder.finish(body);
 }
@@ -449,36 +382,23 @@ pub(super) fn is_valid(
     }
 
     let vars = Vars::new(tac, params, body);
-    let values = find_values(tac, body, &vars);
     let blocks = cfg::build(tac, body);
-    let live = Liveness::new(tac, body, &vars, &blocks, values);
+    let live = find_live(tac, body, &vars, &blocks);
     let mut is_set = vec![false; vars.len()];
 
     for var in params.iter().filter_map(|id| vars.get(*id)) {
         is_set[var] = true;
     }
-    body.iter().all(|id| {
-        let Tac::Op(op) = &tac[*id] else {
-            return true;
-        };
-        let Some(var) = op
-            .target()
-            .and_then(|id| vars.get(id))
-            .filter(|var| live.values.contains(*var))
-        else {
-            return true;
-        };
-        !std::mem::replace(&mut is_set[var], true)
-            && !live.blocks.starts[0].contains(var)
-    })
+    tac.ops(body)
+        .filter_map(|op| vars.value(op.target()?))
+        .all(|var| {
+            !std::mem::replace(&mut is_set[var], true)
+                && !live.starts[0].contains(var)
+        })
 }
 
 // Splits variables which are set more than once. It can be used again when more
 // of them no longer have to be in memory.
 pub fn build(stage: &mut AirStage) {
-    let mut next_label = stage.tac.next_label();
-
-    stage.tac.update_functions(|tac, params, body| {
-        build_function(tac, params, body, &mut next_label)
-    });
+    stage.tac.update_functions(build_function);
 }

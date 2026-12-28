@@ -23,11 +23,12 @@
 
 use std::collections::HashMap;
 
-use super::{Liveness, find_values};
+use super::find_live;
 use crate::air::cfg::{self, Block};
 use crate::air::optimise::{VarId, Vars, is_interchangeable};
 use crate::air::tac::*;
 use crate::bitset::BitSet;
+use crate::flow::Live;
 
 // Sets of values which can share a name, as they're never needed at once.
 struct Names {
@@ -85,46 +86,41 @@ impl Names {
         body: &[TacId],
         vars: &Vars,
         blocks: &[Block],
-        live: &Liveness,
+        live: &Live,
     ) {
-        let get = |id| vars.get(id).filter(|var| live.values.contains(*var));
-
         for (idx, block) in blocks.iter().enumerate() {
-            let mut live = live.blocks.ends[idx].clone();
+            let mut live = live.ends[idx].clone();
             let mut phis = Vec::new();
 
             for id in body[block.ops.clone()].iter().rev() {
-                let Tac::Op(op) = &tac[*id] else {
+                let Some(op) = tac.op(*id) else {
                     continue;
                 };
-                let dst = op.target().and_then(get);
+                let dst = op.target().and_then(|id| vars.value(id));
                 if let Op::Phi { .. } = op {
                     phis.extend(dst);
                     continue;
                 }
 
-                let srcs: Vec<VarId> =
-                    op.sources().into_iter().filter_map(get).collect();
+                let srcs: Vec<Option<VarId>> =
+                    op.sources().into_iter().map(|id| vars.value(id)).collect();
 
                 if let Some(dst) = dst {
                     live.remove(dst);
                     // What an instruction reads can still be needed after it
                     // has started to write its result.
                     let mut needed = live.clone();
-                    let nr_done = nr_read_first(op);
-                    for src in op.sources().into_iter().skip(nr_done) {
-                        if let Some(src) = get(src) {
-                            needed.insert(src);
-                        }
+                    for src in srcs.iter().skip(nr_read_first(op)).flatten() {
+                        needed.insert(*src);
                     }
                     self.add_conflicts(dst, &needed);
                 }
-                srcs.iter().for_each(|src| live.insert(*src));
+                srcs.iter().flatten().for_each(|src| live.insert(*src));
             }
 
             // These are all set at the same time, as are the parameters.
             if idx == 0 {
-                phis.extend(params.iter().filter_map(|id| get(*id)));
+                phis.extend(params.iter().filter_map(|id| vars.value(*id)));
             }
             phis.iter().for_each(|var| live.insert(*var));
             for var in phis {
@@ -169,7 +165,6 @@ struct PhiRemover<'a> {
     tac: &'a mut TacArena,
     vars: Vars,
     names: Names,
-    next_label: &'a mut usize,
     next_tmp: usize,
 }
 
@@ -223,7 +218,7 @@ impl PhiRemover<'_> {
         from: &Block,
         to: &Block,
     ) -> Vec<TacId> {
-        let from = cfg::label_idx(self.tac, body[from.ops.start]);
+        let from = self.tac.label(body[from.ops.start]);
         let mut copies = Vec::new();
 
         for id in &body[to.ops.clone()] {
@@ -232,7 +227,7 @@ impl PhiRemover<'_> {
             };
             let src = srcs
                 .iter()
-                .find(|(label, _)| cfg::label_idx(self.tac, *label) == from);
+                .find(|(label, _)| self.tac.label(*label) == from);
             if let Some((_, src)) = src
                 && self.name(*src) != self.name(*dst)
             {
@@ -293,13 +288,9 @@ impl PhiRemover<'_> {
                     continue;
                 }
 
-                let target =
-                    cfg::label_idx(self.tac, body[blocks[succ].ops.start]);
+                let target = self.tac.label(body[blocks[succ].ops.start]);
                 if target.is_some_and(|label| targets.contains(&label)) {
-                    let label = self
-                        .tac
-                        .alloc(Tac::Meta(Meta::Label(*self.next_label)));
-                    *self.next_label += 1;
+                    let label = self.tac.new_label();
                     let jump = self
                         .tac
                         .alloc(Tac::Op(Op::Jump(body[blocks[succ].ops.start])));
@@ -323,12 +314,9 @@ impl PhiRemover<'_> {
     }
 
     fn redirect(&mut self, jump: TacId, from: Option<usize>, to: TacId) {
-        let Tac::Op(op) = &self.tac[jump] else {
-            unreachable!()
-        };
-        let mut op = op.clone();
+        let mut op = self.tac.op(jump).unwrap().clone();
         for label in op.jump_labels_mut() {
-            if cfg::label_idx(self.tac, *label) == from {
+            if self.tac.label(*label) == from {
                 *label = to;
             }
         }
@@ -340,7 +328,6 @@ fn remove_from_function(
     tac: &mut TacArena,
     params: &[TacId],
     body: &mut Vec<TacId>,
-    next_label: &mut usize,
 ) {
     let is_phi = |id: &TacId| tac[*id].is_phi();
     if !body.iter().any(is_phi) {
@@ -348,12 +335,11 @@ fn remove_from_function(
     }
 
     let vars = Vars::new(tac, params, body);
-    let values = find_values(tac, body, &vars);
     let mut in_phis = BitSet::empty(vars.len());
     let mut pairs = Vec::new();
 
-    let phis = body.iter().filter_map(|id| match &tac[*id] {
-        Tac::Op(Op::Phi { srcs, dst }) => Some((srcs, *dst)),
+    let phis = tac.ops(body).filter_map(|op| match op {
+        Op::Phi { srcs, dst } => Some((srcs, *dst)),
         _ => None,
     });
     for (srcs, dst) in phis {
@@ -361,8 +347,7 @@ fn remove_from_function(
         let dst = vars.get(dst).unwrap();
         in_phis.insert(dst);
         for (_, src) in srcs {
-            if let Some(var) = vars.get(*src)
-                && values.contains(var)
+            if let Some(var) = vars.value(*src)
                 && is_interchangeable(&tac.operand_type(*src), &dst_ty)
             {
                 in_phis.insert(var);
@@ -372,7 +357,7 @@ fn remove_from_function(
     }
 
     let blocks = cfg::build(tac, body);
-    let live = Liveness::new(tac, body, &vars, &blocks, values);
+    let live = find_live(tac, body, &vars, &blocks);
     let mut names = Names::new(vars.len(), in_phis);
     names.find_conflicts(tac, params, body, &vars, &blocks, &live);
     for (dst, src) in pairs {
@@ -383,7 +368,6 @@ fn remove_from_function(
         tac,
         vars,
         names,
-        next_label,
         next_tmp: 0,
     };
     *body = remover.replace_phis(body, &blocks);
@@ -393,11 +377,7 @@ fn remove_from_function(
 // Replaces phis with copies, for when generating code. Most of the copies
 // aren't needed, as the values can share a name.
 pub fn remove_phis(stage: &mut AirStage) {
-    let mut next_label = stage.tac.next_label();
-
-    stage.tac.update_functions(|tac, params, body| {
-        remove_from_function(tac, params, body, &mut next_label)
-    });
+    stage.tac.update_functions(remove_from_function);
 }
 
 #[cfg(test)]
@@ -421,11 +401,7 @@ mod tests {
             set_abi(Target::default().abi());
             let mut code = Self {
                 stage: AirStage {
-                    tac: TacArena {
-                        arena: Vec::new(),
-                        top_level: Vec::new(),
-                        keep_variables: false,
-                    },
+                    tac: TacArena::default(),
                     debug: None,
                 },
                 params: Vec::new(),
@@ -448,7 +424,9 @@ mod tests {
         }
 
         fn label(&mut self, idx: usize) -> TacId {
-            self.stage.tac.alloc(Tac::Meta(Meta::Label(idx)))
+            let tac = &mut self.stage.tac;
+            tac.next_label = tac.next_label.max(idx + 1);
+            tac.alloc(Tac::Meta(Meta::Label(idx)))
         }
 
         fn start(&mut self, idx: usize) {
@@ -552,7 +530,7 @@ mod tests {
 
             let ops = self.ops();
             let jump = |label: TacId| {
-                let label = cfg::label_idx(tac, label);
+                let label = tac.label(label);
                 ops.iter()
                     .position(|op| {
                         matches!(op, Tac::Meta(Meta::Label(idx))

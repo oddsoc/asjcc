@@ -278,7 +278,7 @@ pub fn run(tac: &mut TacArena, body: &mut Vec<TacId>) -> bool {
     let mut has_new_jumps = false;
 
     body.retain(|id| {
-        let Tac::Op(op) = &tac[*id] else {
+        let Some(op) = tac.op(*id) else {
             return true;
         };
 

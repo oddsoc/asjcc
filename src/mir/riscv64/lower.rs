@@ -120,10 +120,7 @@ impl<'a> MirGenerator<'a> {
     }
 
     fn label(&self, id: TacId) -> usize {
-        match &self.tac[id] {
-            Tac::Meta(tac::Meta::Label(idx)) => *idx,
-            _ => unreachable!(),
-        }
+        self.tac.label(id).unwrap()
     }
 
     fn pseudo(&mut self, size: usize, is_fp: bool) -> Reg {
@@ -1387,13 +1384,7 @@ fn largest_object(tac: &TacArena, body: &[TacId]) -> usize {
             .map(|id| size_of(&tac.operand_type(id)))
             .fold(result, usize::max)
     };
-    body.iter()
-        .filter_map(|id| match &tac[*id] {
-            Tac::Op(op) => Some(size_of_objects(op)),
-            _ => None,
-        })
-        .max()
-        .unwrap_or(0)
+    tac.ops(body).map(size_of_objects).max().unwrap_or(0)
 }
 
 // Finds the pointers to variables which are only ever used at a known offset
@@ -1415,10 +1406,7 @@ fn find_contained(
     let foldable_name =
         |id| pseudo_name(tac, id).filter(|name| foldable.contains(*name));
 
-    for id in body {
-        let Tac::Op(op) = &tac[*id] else {
-            continue;
-        };
+    for op in tac.ops(body) {
         let (ptr, size) = match op {
             tac::Op::GetAddr { src, dst, .. } => {
                 if let Some(origin) = foldable_name(*dst) {
@@ -1506,7 +1494,7 @@ pub fn lower(mut stage: AirStage) -> Program {
         tac: &stage.tac,
         function: FunctionState::default(),
         objects: Vec::new(),
-        next_label: stage.tac.next_label(),
+        next_label: stage.tac.next_label,
         tables: Tables::default(),
     };
     for id in &stage.tac.top_level {

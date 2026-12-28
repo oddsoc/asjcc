@@ -78,10 +78,10 @@ struct Function {
 
 // Finds where to keep each pseudo register of a function, given whether they're
 // for floating point.
-pub fn allocate<L: Eq + std::hash::Hash>(
+pub fn allocate(
     regs: Registers,
     ops: Vec<OpInfo>,
-    flow: &[Flow<L>],
+    flow: &[Flow],
     pseudos: Vec<bool>,
 ) -> Vec<Location> {
     let mut func = Function {

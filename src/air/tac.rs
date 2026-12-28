@@ -388,10 +388,12 @@ impl Tac {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct TacArena {
     pub arena: Vec<Tac>,
     pub top_level: Vec<TacId>,
+    // The first number which isn't used by a label.
+    pub next_label: usize,
     // Whether variables have to stay in memory, for a debugger to find.
     pub keep_variables: bool,
 }
@@ -421,16 +423,34 @@ impl TacArena {
         self.keep_variables && !name.starts_with('.')
     }
 
-    // The first number which isn't used by a label.
-    pub fn next_label(&self) -> usize {
-        self.arena
-            .iter()
-            .filter_map(|node| match node {
-                Tac::Meta(Meta::Label(idx)) => Some(idx + 1),
-                _ => None,
-            })
-            .max()
-            .unwrap_or(0)
+    pub fn new_label(&mut self) -> TacId {
+        self.next_label += 1;
+        self.alloc(Tac::Meta(Meta::Label(self.next_label - 1)))
+    }
+
+    pub fn label(&self, id: TacId) -> Option<usize> {
+        match &self[id] {
+            Tac::Meta(Meta::Label(idx)) => Some(*idx),
+            _ => None,
+        }
+    }
+
+    pub fn op(&self, id: TacId) -> Option<&Op> {
+        match &self[id] {
+            Tac::Op(op) => Some(op),
+            _ => None,
+        }
+    }
+
+    pub fn op_mut(&mut self, id: TacId) -> Option<&mut Op> {
+        match &mut self.arena[id.0] {
+            Tac::Op(op) => Some(op),
+            _ => None,
+        }
+    }
+
+    pub fn ops(&self, body: &[TacId]) -> impl Iterator<Item = &Op> {
+        body.iter().filter_map(|id| self.op(*id))
     }
 
     // Changes the body of each function, given its parameters.
@@ -489,14 +509,12 @@ impl From<Base> for Place {
 struct TacGenerator<'a> {
     ast: &'a AstArena<'a>,
     symtab: &'a SymTab,
-    label_idx: usize,
+    tac: TacArena,
     tmp_idx: usize,
     label_map: HashMap<String, usize>,
     str_consts: HashMap<(Encoding, Vec<u8>), usize>,
     // The compound literals with static storage which have been used.
     literals: Vec<AstId>,
-    arena: Vec<Tac>,
-    tac_code: Vec<TacId>,
     debug: Option<DebugBuilder<'a>>,
     // What's been made from an integer which can't hold a pointer.
     untagged: HashSet<TacId>,
@@ -511,13 +529,14 @@ pub fn generate(
     let mut generator = TacGenerator {
         ast: &stage.arena,
         symtab: &stage.symtab,
-        label_idx: 0,
+        tac: TacArena {
+            keep_variables: preprocessor.is_some(),
+            ..TacArena::default()
+        },
         tmp_idx: 0,
         label_map: HashMap::new(),
         str_consts: HashMap::new(),
         literals: Vec::new(),
-        arena: Vec::new(),
-        tac_code: Vec::new(),
         debug: preprocessor.map(DebugBuilder::new),
         untagged: HashSet::new(),
     };
@@ -539,11 +558,7 @@ pub fn generate(
         info
     });
     AirStage {
-        tac: TacArena {
-            arena: generator.arena,
-            top_level: generator.tac_code,
-            keep_variables: debug.is_some(),
-        },
+        tac: generator.tac,
         debug,
     }
 }
@@ -590,12 +605,12 @@ impl<'a> TacGenerator<'a> {
             .iter()
             .find_map(|stmt| self.first_code(*stmt))
             .or_else(|| Some(self.ast.stmt_loc(body)?.end - 1));
-        let start = self.tac_code.len();
+        let start = self.tac.top_level.len();
         if let Some(offset) = offset {
             self.emit_line(offset, scope);
         }
-        for id in &self.tac_code[start..] {
-            if let Tac::Meta(Meta::Line(line)) = &mut self.arena[id.0] {
+        for id in &self.tac.top_level[start..] {
+            if let Tac::Meta(Meta::Line(line)) = &mut self.tac.arena[id.0] {
                 line.is_body_start = true;
             }
         }
@@ -669,9 +684,7 @@ impl<'a> TacGenerator<'a> {
     }
 
     fn alloc(&mut self, tac: Tac) -> TacId {
-        let id = TacId(self.arena.len());
-        self.arena.push(tac);
-        id
+        self.tac.alloc(tac)
     }
 
     fn emit_op(&mut self, op: Op) {
@@ -756,7 +769,7 @@ impl<'a> TacGenerator<'a> {
     }
 
     fn operand_type(&self, id: TacId) -> TypeRef {
-        self.arena[id.0].operand_type()
+        self.tac.arena[id.0].operand_type()
     }
 
     fn add_ptr(&mut self, lhs: TacId, rhs: TacId, scale: usize, dst: TacId) {
@@ -781,24 +794,19 @@ impl<'a> TacGenerator<'a> {
 
     fn const_string(&mut self, encoding: Encoding, bytes: &[u8]) -> TacId {
         let key = (encoding, bytes.to_vec());
-        let next = self.label_idx;
+        let next = self.tac.next_label;
         let idx = *self.str_consts.entry(key).or_insert(next);
-        self.label_idx = next.max(idx + 1);
+        self.tac.next_label = next.max(idx + 1);
 
         let name = format!(".LS{idx}");
         self.operand(Operand::Sym(string_type(encoding, bytes), name))
     }
 
     fn named_label(&mut self, name: &str) -> TacId {
-        let next = self.label_idx;
+        let next = self.tac.next_label;
         let idx = *self.label_map.entry(name.to_string()).or_insert(next);
-        self.label_idx = next.max(idx + 1);
+        self.tac.next_label = next.max(idx + 1);
         self.alloc(Tac::Meta(Meta::Label(idx)))
-    }
-
-    fn label(&mut self) -> TacId {
-        self.label_idx += 1;
-        self.alloc(Tac::Meta(Meta::Label(self.label_idx - 1)))
     }
 
     fn continue_label(&mut self, scope: ScopeId) -> TacId {
@@ -821,14 +829,14 @@ impl<'a> TacGenerator<'a> {
     // The most which is needed by the variables used since this point, and the
     // arguments passed.
     fn stack_alignment(&self, start: usize) -> usize {
-        let of_operand = |id: &TacId| match &self.arena[id.0] {
+        let of_operand = |id: &TacId| match &self.tac.arena[id.0] {
             Tac::Operand(Operand::Sym(ty, _) | Operand::ThreadLocal(ty, _)) => {
                 alignment_of(ty)
             }
             _ => 1,
         };
 
-        self.arena[start..]
+        self.tac.arena[start..]
             .iter()
             .map(|node| match node {
                 Tac::Operand(Operand::Pseudo { alignment, .. }) => *alignment,
@@ -1170,7 +1178,7 @@ impl<'a> TacGenerator<'a> {
             self.jump_if(lhs, when, label);
             self.jump_if(rhs, when, label);
         } else {
-            let end_label = self.label();
+            let end_label = self.tac.new_label();
             self.jump_if(lhs, deciding, end_label);
             self.jump_if(rhs, when, label);
             self.emit(end_label);
@@ -1184,8 +1192,8 @@ impl<'a> TacGenerator<'a> {
         rhs: AstId,
         deciding: bool,
     ) -> TacId {
-        let decided_label = self.label();
-        let end_label = self.label();
+        let decided_label = self.tac.new_label();
+        let end_label = self.tac.new_label();
         let result = self.tmp_var(ty.clone());
         self.jump_if(lhs, deciding, decided_label);
         self.jump_if(rhs, deciding, decided_label);
@@ -1240,14 +1248,14 @@ impl<'a> TacGenerator<'a> {
         middle: AstId,
         rhs: AstId,
     ) -> TacId {
-        let else_label = self.label();
+        let else_label = self.tac.new_label();
         self.jump_if(lhs, false, else_label);
         let then_val = self.expr_and_convert(middle);
         let result = self.tmp_var(ty.clone());
         if !is_void_type(ty) {
             self.emit_copy(then_val, result);
         }
-        let end_label = self.label();
+        let end_label = self.tac.new_label();
         self.emit_op(Op::Jump(end_label));
         self.emit(else_label);
         let else_val = self.expr_and_convert(rhs);
@@ -1356,7 +1364,7 @@ impl<'a> TacGenerator<'a> {
         let is_untagged = |id: &TacId| {
             self.untagged.contains(id)
                 || matches!(
-                    self.arena[id.0],
+                    self.tac.arena[id.0],
                     Tac::Operand(Operand::Integer { .. })
                 )
         };
@@ -1503,8 +1511,8 @@ impl<'a> TacGenerator<'a> {
         lhs: TacId,
         dst: TacId,
     ) {
-        let out_of_range = self.label();
-        let end = self.label();
+        let out_of_range = self.tac.new_label();
+        let end = self.tac.new_label();
         let limit = self.const_fp(from_ty, (i64::MAX as u64 + 1) as f64);
 
         let too_large = self.binary(BinaryOp::GreaterOrEq, from_ty, lhs, limit);
@@ -1523,8 +1531,8 @@ impl<'a> TacGenerator<'a> {
 
     fn cast_ulong_to_fp(&mut self, ty: &TypeRef, lhs: TacId, dst: TacId) {
         let long_ty = long_type(false);
-        let out_of_range = self.label();
-        let end = self.label();
+        let out_of_range = self.tac.new_label();
+        let end = self.tac.new_label();
 
         let zero = self.integer(&long_ty, 0);
         let is_neg = self.binary(BinaryOp::Less, &long_type(true), lhs, zero);
@@ -1890,8 +1898,8 @@ impl<'a> TacGenerator<'a> {
         }
 
         let saved_label_map = std::mem::take(&mut self.label_map);
-        let body_start = self.tac_code.len();
-        let arena_start = self.arena.len();
+        let body_start = self.tac.top_level.len();
+        let arena_start = self.tac.arena.len();
 
         let TypeKind::Function {
             param_tys,
@@ -1949,7 +1957,8 @@ impl<'a> TacGenerator<'a> {
         };
         self.emit_op(ret);
 
-        let body_tac: Vec<TacId> = self.tac_code.drain(body_start..).collect();
+        let body_tac: Vec<TacId> =
+            self.tac.top_level.drain(body_start..).collect();
 
         self.label_map = saved_label_map;
 
@@ -1966,8 +1975,8 @@ impl<'a> TacGenerator<'a> {
     }
 
     fn if_stmt(&mut self, cond: AstId, then: AstId, otherwise: Option<AstId>) {
-        let else_label = otherwise.map(|_| self.label());
-        let end_label = self.label();
+        let else_label = otherwise.map(|_| self.tac.new_label());
+        let end_label = self.tac.new_label();
         self.jump_if(cond, false, else_label.unwrap_or(end_label));
         self.stmt_or_decl(then);
         if let (Some(otherwise), Some(else_label)) = (otherwise, else_label) {
@@ -2008,7 +2017,7 @@ impl<'a> TacGenerator<'a> {
     }
 
     fn do_while_stmt(&mut self, stmt: AstId, cond: AstId, body: AstId) {
-        let start_label = self.label();
+        let start_label = self.tac.new_label();
         self.emit(start_label);
         self.stmt_or_decl(body);
         let continue_label = self.continue_label(self.ast[body].scope);
@@ -2042,7 +2051,7 @@ impl<'a> TacGenerator<'a> {
         if let Some(init_id) = init {
             self.stmt_or_decl(*init_id);
         }
-        let start_label = self.label();
+        let start_label = self.tac.new_label();
         self.emit(start_label);
         let break_label = self.break_label(self.ast[body].scope);
         if let Some(cond_id) = cond {
@@ -2365,7 +2374,7 @@ impl<'a> TacGenerator<'a> {
     }
 
     fn emit(&mut self, ir: TacId) {
-        self.tac_code.push(ir);
+        self.tac.top_level.push(ir);
     }
 
     // Emits the data for something with static storage, given the values which
@@ -2498,9 +2507,10 @@ impl<'a> TacGenerator<'a> {
     }
 
     fn static_integer_value(&self, init: TacId) -> u64 {
-        if let Tac::Object(Object::StaticInit(_, value)) = &self.arena[init.0]
+        if let Tac::Object(Object::StaticInit(_, value)) =
+            &self.tac.arena[init.0]
             && let Tac::Operand(Operand::Integer { value, .. }) =
-                &self.arena[value.0]
+                &self.tac.arena[value.0]
         {
             *value
         } else {

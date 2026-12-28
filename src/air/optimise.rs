@@ -30,6 +30,7 @@ use std::collections::HashMap;
 
 use crate::air::ssa;
 use crate::air::tac::*;
+use crate::bitset::BitSet;
 use crate::types::*;
 
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -64,6 +65,9 @@ pub(super) struct Vars {
     is_static: Vec<bool>,
     // Whether a debugger could look at a variable at any time.
     is_kept: Vec<bool>,
+    // Which are values, rather than being in memory. Before SSA form is built,
+    // these are the ones which can be split.
+    pub values: BitSet,
 }
 
 impl Vars {
@@ -76,6 +80,7 @@ impl Vars {
             aliased: Vec::new(),
             is_static: Vec::new(),
             is_kept: Vec::new(),
+            values: BitSet::empty(0),
         };
         let mut names: HashMap<(&str, bool), VarId> = HashMap::new();
 
@@ -104,11 +109,7 @@ impl Vars {
         };
 
         add(params);
-        for id in body {
-            let Tac::Op(op) = &tac[*id] else {
-                continue;
-            };
-
+        for op in tac.ops(body) {
             let mut operands = op.sources();
             operands.extend(op.target());
             if let Op::GetAddr { src, .. } = op {
@@ -118,6 +119,7 @@ impl Vars {
         }
 
         vars.find_aliased(tac, body);
+        vars.find_values(tac, body);
         vars
     }
 
@@ -129,15 +131,38 @@ impl Vars {
             .map(|(is_static, is_kept)| *is_static || *is_kept)
             .collect();
 
-        for id in body {
-            if let Tac::Op(Op::GetAddr { src, .. }) = &tac[*id] {
+        for op in tac.ops(body) {
+            if let Op::GetAddr { src, .. } = op {
                 self.aliased[self.ids[src]] = true;
             }
         }
     }
 
+    fn find_values(&mut self, tac: &TacArena, body: &[TacId]) {
+        let mut is_value: Vec<bool> = (0..self.len())
+            .map(|var| !self.aliased[var] && fits_in_register(&self.types[var]))
+            .collect();
+
+        // Setting part of something isn't the same as setting all of it.
+        for op in tac.ops(body) {
+            if let Op::CopyToOffset { dst: object, .. }
+            | Op::CopyFromOffset { src: object, .. } = op
+                && let Some(var) = self.get(*object)
+            {
+                is_value[var] = false;
+            }
+        }
+
+        self.values = BitSet::from_flags(&is_value);
+    }
+
     pub fn get(&self, operand: TacId) -> Option<VarId> {
         self.ids.get(&operand).copied()
+    }
+
+    // The variable which an operand is, if that's a value.
+    pub fn value(&self, operand: TacId) -> Option<VarId> {
+        self.get(operand).filter(|var| self.values.contains(*var))
     }
 
     pub fn len(&self) -> usize {
@@ -189,10 +214,8 @@ fn optimise_function(
     params: &[TacId],
     body: &mut Vec<TacId>,
     options: &Optimisations,
-    next_label: &mut usize,
 ) {
     let mut vars = Vars::new(tac, params, body);
-    let mut values = ssa::find_values(tac, body, &vars);
 
     loop {
         let mut changed = false;
@@ -207,15 +230,14 @@ fn optimise_function(
         let old_aliased = std::mem::take(&mut vars.aliased);
         vars.find_aliased(tac, body);
         if vars.aliased != old_aliased {
-            ssa::build_function(tac, params, body, next_label);
+            ssa::build_function(tac, params, body);
             vars = Vars::new(tac, params, body);
-            values = ssa::find_values(tac, body, &vars);
         }
         if options.propagate_copies {
-            changed |= copy_propagation::run(tac, body, &vars, &values);
+            changed |= copy_propagation::run(tac, body, &vars);
         }
         if options.eliminate_dead_stores {
-            changed |= dead_stores::run(tac, body, &vars, &values);
+            changed |= dead_stores::run(tac, body, &vars);
         }
 
         if !changed {
@@ -232,8 +254,7 @@ pub fn optimise(stage: &mut AirStage, options: &Optimisations) {
         return;
     }
 
-    let mut next_label = stage.tac.next_label();
     stage.tac.update_functions(|tac, params, body| {
-        optimise_function(tac, params, body, options, &mut next_label)
+        optimise_function(tac, params, body, options)
     });
 }

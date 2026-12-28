@@ -31,14 +31,15 @@ use crate::flow;
 // depend on where it's set.
 struct Liveness<'a> {
     vars: &'a Vars,
-    values: &'a BitSet,
     aliased: BitSet,
     statics: BitSet,
 }
 
 impl Liveness<'_> {
     fn get(&self, id: TacId) -> Option<VarId> {
-        self.vars.get(id).filter(|var| !self.values.contains(*var))
+        self.vars
+            .get(id)
+            .filter(|var| !self.vars.values.contains(*var))
     }
 
     // Updates which variables are live from those after an instruction to
@@ -81,16 +82,10 @@ fn can_remove(tac: &TacArena, op: &Op) -> bool {
 
 // Starts from what has to be kept and finds the values it needs, so that phis
 // which are only used by each other are removed.
-fn remove_unused_values(
-    tac: &TacArena,
-    body: &mut Vec<TacId>,
-    vars: &Vars,
-    values: &BitSet,
-) {
-    let value = |id: TacId| vars.get(id).filter(|var| values.contains(*var));
-    let removable = |id: TacId| match &tac[id] {
-        Tac::Op(op) if can_remove(tac, op) => op.target().and_then(value),
-        _ => None,
+fn remove_unused_values(tac: &TacArena, body: &mut Vec<TacId>, vars: &Vars) {
+    let removable = |id: TacId| {
+        let op = tac.op(id).filter(|op| can_remove(tac, op))?;
+        vars.value(op.target()?)
     };
 
     let mut set_by: Vec<Option<TacId>> = vec![None; vars.len()];
@@ -104,10 +99,8 @@ fn remove_unused_values(
 
     let mut is_used = vec![false; vars.len()];
     while let Some(id) = pending.pop() {
-        let Tac::Op(op) = &tac[id] else {
-            continue;
-        };
-        for var in op.sources().into_iter().filter_map(value) {
+        let srcs = tac.op(id).map(|op| op.sources()).unwrap_or_default();
+        for var in srcs.into_iter().filter_map(|src| vars.value(src)) {
             if !is_used[var] {
                 is_used[var] = true;
                 pending.extend(set_by[var]);
@@ -118,15 +111,9 @@ fn remove_unused_values(
     body.retain(|id| removable(*id).is_none_or(|var| is_used[var]));
 }
 
-pub fn run(
-    tac: &TacArena,
-    body: &mut Vec<TacId>,
-    vars: &Vars,
-    values: &BitSet,
-) -> bool {
+pub fn run(tac: &TacArena, body: &mut Vec<TacId>, vars: &Vars) -> bool {
     let liveness = Liveness {
         vars,
-        values,
         aliased: BitSet::from_flags(&vars.aliased),
         statics: BitSet::from_flags(&vars.is_static),
     };
@@ -134,7 +121,7 @@ pub fn run(
     let none = vec![BitSet::empty(vars.len()); blocks.len()];
     let live = flow::find_live(&blocks, none, |idx, live| {
         for id in body[blocks[idx].ops.clone()].iter().rev() {
-            if let Tac::Op(op) = &tac[*id] {
+            if let Some(op) = tac.op(*id) {
                 liveness.update(op, live);
             }
         }
@@ -144,7 +131,7 @@ pub fn run(
 
     for (block, mut live) in blocks.iter().zip(live.ends) {
         for pos in block.ops.clone().rev() {
-            if let Tac::Op(op) = &tac[body[pos]] {
+            if let Some(op) = tac.op(body[pos]) {
                 keep[pos] = !liveness.is_dead(tac, op, &live);
                 liveness.update(op, &mut live);
             }
@@ -154,7 +141,7 @@ pub fn run(
     let len = body.len();
     let mut keep = keep.into_iter();
     body.retain(|_| keep.next().unwrap());
-    remove_unused_values(tac, body, vars, values);
+    remove_unused_values(tac, body, vars);
 
     body.len() != len
 }

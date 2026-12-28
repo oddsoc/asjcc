@@ -24,7 +24,6 @@
 // Basic blocks, which are the same whatever kind of instruction is in them.
 
 use std::collections::HashMap;
-use std::hash::Hash;
 use std::ops::Range;
 
 use crate::bitset::BitSet;
@@ -37,18 +36,18 @@ pub struct Block {
 }
 
 // What an instruction means for the blocks around it.
-pub enum Flow<L> {
+pub enum Flow {
     Next,
-    Label(L),
+    Label(usize),
     // Ends a block, with everywhere it can jump to and whether it can also
     // carry on with what comes next.
-    Jump(Vec<L>, bool),
+    Jump(Vec<usize>, bool),
 }
 
 // Splits a function into blocks, the first of which is where it starts.
-pub fn find_blocks<L: Eq + Hash>(ops: &[Flow<L>]) -> Vec<Block> {
+pub fn find_blocks(ops: &[Flow]) -> Vec<Block> {
     let mut blocks: Vec<Block> = Vec::new();
-    let mut labels: HashMap<&L, usize> = HashMap::new();
+    let mut labels: HashMap<usize, usize> = HashMap::new();
     let mut start = 0;
 
     for (pos, op) in ops.iter().enumerate() {
@@ -66,7 +65,7 @@ pub fn find_blocks<L: Eq + Hash>(ops: &[Flow<L>]) -> Vec<Block> {
             start = end;
         }
         if let Flow::Label(label) = op {
-            labels.insert(label, blocks.len());
+            labels.insert(*label, blocks.len());
         }
     }
     if start < ops.len() {
