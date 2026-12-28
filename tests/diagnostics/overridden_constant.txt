@@ -1,0 +1,5 @@
+tests/diagnostics/overridden_constant.c:3:5: error: not a const expression
+ 1 │  /* An initialiser which is replaced still has to be valid. */
+ 2 │  int f(void);
+ 3 │  int list[] = {f(), [0] = 2};
+   │      ~~~^

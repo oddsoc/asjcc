@@ -1021,10 +1021,10 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
     fn build_initialiser_for(&mut self, type_spec: AstId) -> AstId {
         self.alloc(if self.is_aggregate(type_spec) {
-            AstKind::CompoundInitialiser(CompoundInitialiser {
+            AstKind::CompoundInitialiser(CompoundInitialiser::new(
                 type_spec,
-                initialisers: Vec::new(),
-            })
+                Rest::Zero,
+            ))
         } else {
             AstKind::Initialiser {
                 type_spec,
@@ -2654,8 +2654,12 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             {
                 (*encoding, bytes.clone())
             }
-            // Only some of an expression's value can't be used.
-            _ => return Ok(self.build_initialiser_for(type_spec)),
+            // The rest of the expression's value is still used.
+            _ => {
+                let rest = Rest::Value(existing);
+                let ci = CompoundInitialiser::new(type_spec, rest);
+                return Ok(self.alloc(AstKind::CompoundInitialiser(ci)));
+            }
         };
 
         // Each character of a string can be replaced.
@@ -2679,8 +2683,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
         Ok(
             self.alloc(AstKind::CompoundInitialiser(CompoundInitialiser {
-                type_spec,
                 initialisers,
+                ..CompoundInitialiser::new(type_spec, Rest::Zero)
             })),
         )
     }
@@ -2722,17 +2726,32 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             AstKind::Struct { def, .. } if def.is_union
         );
         if is_union {
-            ci.initialisers.retain(|elem| elem.index == index);
+            let others = ci.initialisers.extract_if(.., |e| e.index != index);
+            ci.overridden.extend(others.map(|elem| elem.value));
         }
 
         let elem_type_spec = self.elem_type_spec(type_spec, index);
 
-        let elem = match ci.get(index) {
-            Some(existing) if self.is_aggregate(elem_type_spec) => {
+        let is_aggregate = self.is_aggregate(elem_type_spec);
+        let existing = ci.get(index);
+        let elem = match existing {
+            Some(existing) if is_aggregate => {
                 self.partial_initialiser(existing, elem_type_spec)?
+            }
+            None if is_aggregate && ci.rest != Rest::Zero => {
+                let ci = CompoundInitialiser::new(elem_type_spec, Rest::Kept);
+                self.alloc(AstKind::CompoundInitialiser(ci))
             }
             _ => self.build_initialiser_for(elem_type_spec),
         };
+        // An expression could replace all of it.
+        let replaced = existing.map(|existing| {
+            if is_aggregate {
+                self.arena.alloc_clone(elem)
+            } else {
+                existing
+            }
+        });
         ci.set(index, elem);
 
         if is_designated && self.peek_designator() {
@@ -2745,6 +2764,12 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 expect!(self, Tag::Assign);
             }
             self.initialiser(elem, elem_type_spec)?;
+        }
+
+        let is_compound =
+            matches!(self.arena[elem].kind, AstKind::CompoundInitialiser(_));
+        if !(is_compound && is_aggregate) {
+            ci.overridden.extend(replaced);
         }
 
         Ok(if is_union { 1 } else { index + 1 })
@@ -2764,7 +2789,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     ) -> Result<(), Error> {
         let mut ci = self.compound_initialiser(initialiser);
         // This replaces all of whatever there was before.
-        ci.initialisers.clear();
+        ci.clear();
 
         expect!(self, Tag::LeftBrace);
 
@@ -2936,8 +2961,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 self.arena[value].kind.clone()
             }
             _ => AstKind::CompoundInitialiser(CompoundInitialiser {
-                type_spec,
                 initialisers,
+                ..CompoundInitialiser::new(type_spec, Rest::Zero)
             }),
         };
 

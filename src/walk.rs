@@ -91,7 +91,7 @@ impl AstArena<'_> {
     pub fn child(&self, id: AstId, index: usize) -> Option<AstId> {
         let children = match &self[id].kind {
             AstKind::CompoundInitialiser(ci) => {
-                return ci.initialisers.get(index).map(|elem| elem.value);
+                return ci.value(index);
             }
             AstKind::Function {
                 params,

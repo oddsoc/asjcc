@@ -85,11 +85,64 @@ pub struct ElementInitialiser {
 #[derive(Debug, Clone)]
 pub struct CompoundInitialiser {
     pub type_spec: AstId,
-    // These are in order. Anything which isn't here is zero.
+    // These are in order.
     pub initialisers: Vec<ElementInitialiser>,
+    pub rest: Rest,
+    // Those which later ones replaced. They aren't used, but still have to be valid.
+    pub overridden: Vec<AstId>,
+}
+
+// What anything without an initialiser of its own gets.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Rest {
+    Zero,
+    // Its part of an expression for the whole struct or union.
+    Value(AstId),
+    // The same, but for an expression from further out.
+    Kept,
 }
 
 impl CompoundInitialiser {
+    pub fn new(type_spec: AstId, rest: Rest) -> Self {
+        Self {
+            type_spec,
+            initialisers: Vec::new(),
+            rest,
+            overridden: Vec::new(),
+        }
+    }
+
+    // Forgets all of what there is so far, when something replaces it.
+    pub fn clear(&mut self) {
+        if let Rest::Value(value) = self.rest {
+            self.overridden.push(value);
+        }
+        self.rest = Rest::Zero;
+        let values = self.initialisers.drain(..).map(|elem| elem.value);
+        self.overridden.extend(values);
+    }
+
+    // Everything in it, whether or not it's used. There can be a lot of them, so
+    // this doesn't go through those before the one which is wanted.
+    pub fn value(&self, index: usize) -> Option<AstId> {
+        let index = match self.rest {
+            Rest::Value(value) if index == 0 => return Some(value),
+            Rest::Value(_) => index - 1,
+            _ => index,
+        };
+        match self.initialisers.get(index) {
+            Some(elem) => Some(elem.value),
+            None => {
+                let index = index - self.initialisers.len();
+                self.overridden.get(index).copied()
+            }
+        }
+    }
+
+    pub fn values(&self) -> impl Iterator<Item = AstId> {
+        (0..).map_while(|index| self.value(index))
+    }
+
     pub fn get(&self, index: usize) -> Option<AstId> {
         let pos = self.initialisers.binary_search_by_key(&index, |e| e.index);
         pos.ok().map(|pos| self.initialisers[pos].value)

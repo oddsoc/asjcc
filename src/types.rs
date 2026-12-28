@@ -2160,6 +2160,9 @@ impl TypeAnnotator {
                 let is_aggregate = is_array_type(&ty) || is_struct_type(&ty);
                 check(arena, id, is_aggregate, CompoundInitialiserForScalar)?;
 
+                for value in initialiser.values() {
+                    self.annotate(arena, symtab, value)?;
+                }
                 for elem in &initialiser.initialisers {
                     let elem_ty = self.annotate(arena, symtab, elem.value)?;
 

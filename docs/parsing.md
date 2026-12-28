@@ -32,7 +32,9 @@ Struct, union and enum tags have their own namespace, as do labels, which belong
 
 ## Initialisers
 
-An initialiser for an array or a struct becomes a `CompoundInitialiser`: a list of values with the index of the element that each is for, sorted by index. Anything not in the list is zero. Designators, missing inner braces and later values replacing earlier ones are all dealt with here, and nothing later has to think about them.
+An initialiser for an array or a struct becomes a `CompoundInitialiser`: a list of values with the index of the element that each is for, sorted by index. Anything not in the list is zero. Designators, missing inner braces and later values replacing earlier ones are all dealt with here.
+
+The values which were replaced are kept in a separate list. They're never used, but they still have to be checked, as `static int a[] = { f(), [0] = 2 };` isn't valid. An expression for a whole struct can also be replaced in part, as in `{ .t = x, .t.l = 41 }`. The other members of `t` then come from `x` and not from zero, so `Rest` says which it is. GCC makes them zero, but the answer to defect report 413 says that they should be kept.
 
 Missing braces are the awkward part. In `struct outer x = { a, 1 }`, `a` might be a whole struct for the first member, or the first scalar inside it. The type of the expression decides, so it's parsed and type checked to find out, and then the parser goes back.
 

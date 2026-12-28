@@ -51,11 +51,11 @@ int main(void) {
     if (a.text[3] != 't' || a.kind != 2 || a.size != 4 || a.call) return 16;
     if (a.to[0].x || a.to[2].y) return 17;
 
-    /* but not if it came from an expression */
+    /* and that's so even if it came from an expression */
     struct point p = { 8, 9 };
     struct shape b = { .from = p, .to[0] = p, p, .to[0].y = 7, .number = 5 };
     if (b.from.y != 9 || b.to[1].x != 8 || b.number != 5) return 18;
-    if (b.to[0].x || b.to[0].y != 7 || b.name[0]) return 19;
+    if (b.to[0].x != 8 || b.to[0].y != 7 || b.name[0]) return 19;
 
     union value v = { .d = 1, .p.x = 6, .p.y = 7 };
     if (v.p.x != 6 || v.p.y != 7) return 20;

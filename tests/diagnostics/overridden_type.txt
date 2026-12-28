@@ -1,0 +1,5 @@
+tests/diagnostics/overridden_type.c:5:27: error: cannot convert type for assignment
+ 3 │  /* The types are checked too, even though only the last one is used. */
+ 4 │  void function(struct pair p) {
+ 5 │      struct pair q = {.a = p, .a = 2};
+   │                            ^

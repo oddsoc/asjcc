@@ -2345,7 +2345,7 @@ impl<'a> TacGenerator<'a> {
         }
     }
 
-    // Anything without an initialiser is zeroed.
+    // Anything without an initialiser is zeroed, unless it's part of an expression.
     fn initialise(&mut self, init: AstId, dst: TacId, offset: usize) {
         let ty = self.ast[init].ty.clone();
         let size = size_of(&ty);
@@ -2353,11 +2353,15 @@ impl<'a> TacGenerator<'a> {
         if let AstKind::CompoundInitialiser(ci) = &self.ast[init].kind {
             let mut pos = 0;
             let mut next = 0;
+            let is_zeroed = ci.rest == Rest::Zero;
+            if let Rest::Value(value) = ci.rest {
+                self.initialise(value, dst, offset);
+            }
             let has_bit_fields = matches!(&ty.kind, TypeKind::Struct(def)
                 if def.members().iter().any(|m| m.bits.is_some()));
 
             // The first bit-field to be stored keeps the bits around it.
-            if has_bit_fields {
+            if has_bit_fields && is_zeroed {
                 self.copy_string(&[], dst, offset, size);
             }
 
@@ -2365,7 +2369,7 @@ impl<'a> TacGenerator<'a> {
                 let (elem_ty, elem_off, bits) =
                     Self::init_elem_layout(&ty, index);
 
-                if index > next && !has_bit_fields {
+                if index > next && !has_bit_fields && is_zeroed {
                     let gap = elem_off - pos;
                     self.copy_string(&[], dst, offset + pos, gap);
                 }
@@ -2384,7 +2388,7 @@ impl<'a> TacGenerator<'a> {
             // Padding is left as it is if every member had an initialiser.
             let is_whole = matches!(&ty.kind, TypeKind::Struct(def)
                 if ci.initialisers.len() == def.members().len());
-            if !is_whole && !has_bit_fields {
+            if !is_whole && !has_bit_fields && is_zeroed {
                 self.copy_string(&[], dst, offset + pos, size - pos);
             }
         } else if let Some(bytes) = self.array_string_init(init) {
