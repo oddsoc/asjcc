@@ -85,7 +85,7 @@ pub fn as_compare_and_jump<'a>(
     (op.is_comparison()
         && pseudo_name(tac, *expr) == Some(result)
         && variables.nr_uses.get(result) == Some(&1))
-    .then(|| (op, *when, *label))
+    .then_some((op, *when, *label))
 }
 
 // The pointer which an instruction reads or writes through, or adds to.

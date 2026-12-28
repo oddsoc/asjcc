@@ -57,14 +57,20 @@ pub struct SymDecl<'a> {
     pub token: Token,
 }
 
-impl SymTab {
-    pub fn new() -> Self {
-        SymTab {
+impl Default for SymTab {
+    fn default() -> Self {
+        Self {
             arena: Vec::new(),
             entries: HashMap::new(),
             scopes: vec![Scope::new(None, ScopeKind::File)],
             enums: Vec::new(),
         }
+    }
+}
+
+impl SymTab {
+    pub fn new() -> Self {
+        Self::default()
     }
 
     fn best_def_from(&self, syms: &[SymId]) -> Option<SymId> {
