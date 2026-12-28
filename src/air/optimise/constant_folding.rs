@@ -27,13 +27,13 @@ use crate::ast::BinaryOp;
 use crate::types::*;
 
 #[derive(Clone, Copy)]
-enum Const {
+pub(super) enum Const {
     Int { bits: u64, size: usize },
     Float(f32),
     Double(f64),
 }
 
-enum Folded {
+pub(super) enum Folded {
     No,
     Value(Const),
     // Where it always jumps to, or nothing if it never does.
@@ -66,7 +66,7 @@ impl Const {
 }
 
 // Extends a value of some size to 64 bits. Nothing larger has more than that.
-fn extend(bits: u64, size: usize, signed: bool) -> u64 {
+pub(super) fn extend(bits: u64, size: usize, signed: bool) -> u64 {
     let shift = 64 - size.min(8) as u32 * 8;
 
     if signed {
@@ -237,7 +237,7 @@ fn fold_copy(tac: &TacArena, src: TacId, dst: TacId) -> Option<Const> {
     .then_some(Const::Int { bits, size })
 }
 
-fn fold(tac: &TacArena, op: &Op) -> Folded {
+pub(super) fn fold(tac: &TacArena, op: &Op) -> Folded {
     let value = match op {
         Op::JumpIf { expr, when, label } => {
             return constant(tac, *expr).map_or(Folded::No, |c| {
@@ -283,6 +283,23 @@ fn fold(tac: &TacArena, op: &Op) -> Folded {
     value.map_or(Folded::No, Folded::Value)
 }
 
+// Makes an operand of some type for a constant.
+pub(super) fn new_operand(
+    tac: &mut TacArena,
+    value: Const,
+    ty: TypeRef,
+) -> TacId {
+    let operand = match value {
+        Const::Float(value) => Operand::Float(value),
+        Const::Double(value) => Operand::Double(value),
+        Const::Int { bits, .. } => Operand::Integer {
+            value: extend(bits, size_of(&ty), is_signed(&ty)),
+            ty,
+        },
+    };
+    tac.alloc(Tac::Operand(operand))
+}
+
 pub fn run(tac: &mut TacArena, body: &mut Vec<TacId>) -> bool {
     let mut changed = false;
     let mut has_new_jumps = false;
@@ -305,15 +322,7 @@ pub fn run(tac: &mut TacArena, body: &mut Vec<TacId>) -> bool {
             Folded::Value(value) => {
                 let dst = op.target().unwrap();
                 let ty = tac.operand_type(dst);
-                let operand = match value {
-                    Const::Float(value) => Operand::Float(value),
-                    Const::Double(value) => Operand::Double(value),
-                    Const::Int { bits, .. } => Operand::Integer {
-                        value: extend(bits, size_of(&ty), is_signed(&ty)),
-                        ty,
-                    },
-                };
-                let src = tac.alloc(Tac::Operand(operand));
+                let src = new_operand(tac, value, ty);
                 Op::Copy { src, dst }
             }
         };

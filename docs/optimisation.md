@@ -11,8 +11,9 @@ The optimiser works on [AIR](air.md) in SSA form and leaves it in SSA form. It's
 3. unreachable code (`--eliminate-unreachable-code`)
 4. common subexpressions (`--eliminate-common-subexpressions`)
 5. copy propagation (`--propagate-copies`)
-6. loop invariants (`--move-loop-invariants`)
-7. dead stores (`--eliminate-dead-stores`)
+6. known branches (`--follow-known-branches`)
+7. loop invariants (`--move-loop-invariants`)
+8. dead stores (`--eliminate-dead-stores`)
 
 They feed each other. Copy propagation puts a constant into a comparison, folding decides a jump with it, the code that can't be reached goes away, and then the stores it was reading are dead.
 
@@ -85,6 +86,16 @@ A pointer which is only ever set to `&x` is another way of writing `x`, so loadi
 A variable which has to be in memory can still change, so it needs a separate analysis which follows copies forwards through the blocks. A call or a store through a pointer ends any copy that involves a variable whose address was taken.
 
 Two operands are only swapped if they have the same size and signedness, and are both floating point or both not. The backends pick instructions based on an operand's type, so replacing an `int` with an `unsigned int` could turn a signed comparison into an unsigned one.
+
+## Known branches
+
+Careful code checks the same thing more than once, and inlining puts those checks next to each other. This removes them in two ways.
+
+The first is for a test which an earlier one has already answered. If a block can only be reached by one side of a jump, then whatever that jump tested is known there, and in everything which that block always comes before. Each fact says which of less, equal and greater are still possible between two values, so several can be put together: `x >= 5` and `x <= 5` leave only equal. A fact about one constant can answer a test of another, such as `x < 10` after `x < 5`. Only integers and pointers have facts, because with a NaN none of the three is true.
+
+The second is for a block that does nothing except test what the block before it decided. An inlined `return a && b;` gives a phi of 0 and 1, which the caller then tests. Each block that leads there with a constant can jump straight to where the test would have gone. A block that only jumps somewhere else is skipped in the same way.
+
+The first block of a loop is never skipped, since that would make another way into the loop. If a function already has a loop with two ways in, nothing in it is skipped, as otherwise this might never finish.
 
 ## Loop invariants
 

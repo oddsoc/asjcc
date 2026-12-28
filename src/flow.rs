@@ -233,6 +233,22 @@ pub fn find_loops(blocks: &[Block]) -> Vec<Loop> {
     loops
 }
 
+// Finds every loop, unless there's one which can be entered in more than one place.
+pub fn find_all_loops(blocks: &[Block]) -> Option<Vec<Loop>> {
+    let idoms = immediate_dominators(blocks);
+    let mut positions = vec![0; blocks.len()];
+    for (pos, idx) in reverse_postorder(blocks).into_iter().enumerate() {
+        positions[idx] = pos;
+    }
+
+    let is_entered_once = blocks.iter().enumerate().all(|(idx, block)| {
+        block.succs.iter().all(|succ| {
+            positions[*succ] > positions[idx] || dominates(&idoms, *succ, idx)
+        })
+    });
+    is_entered_once.then(|| find_loops(blocks))
+}
+
 // What's live at the start and end of each block.
 pub struct Live {
     pub starts: Vec<BitSet>,

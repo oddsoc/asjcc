@@ -25,6 +25,7 @@ mod common_subexpressions;
 mod constant_folding;
 mod copy_propagation;
 mod dead_stores;
+mod known_branches;
 mod loop_invariants;
 mod simpler_arithmetic;
 mod unreachable_code;
@@ -45,6 +46,7 @@ pub struct Optimisations {
     pub eliminate_unreachable_code: bool,
     pub eliminate_common_subexpressions: bool,
     pub propagate_copies: bool,
+    pub follow_known_branches: bool,
     pub move_loop_invariants: bool,
     pub eliminate_dead_stores: bool,
 }
@@ -58,6 +60,7 @@ impl Optimisations {
             eliminate_unreachable_code: true,
             eliminate_common_subexpressions: true,
             propagate_copies: true,
+            follow_known_branches: true,
             move_loop_invariants: true,
             eliminate_dead_stores: true,
         }
@@ -264,6 +267,9 @@ fn optimise_function(
         }
         if options.propagate_copies {
             changed |= copy_propagation::run(tac, body, &vars);
+        }
+        if options.follow_known_branches {
+            changed |= known_branches::run(tac, body, &vars);
         }
         if options.move_loop_invariants {
             changed |= loop_invariants::run(tac, body, &vars);

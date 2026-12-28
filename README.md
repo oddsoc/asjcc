@@ -214,6 +214,7 @@ gdb ./prog
 | `--eliminate-unreachable-code` | Remove code which can never run, along with useless jumps and labels. |
 | `--eliminate-common-subexpressions` | Work out a value once if it's needed again soon after. |
 | `--propagate-copies` | Replace variables with the values last copied to them. |
+| `--follow-known-branches` | Don't test what's already known. |
 | `--move-loop-invariants` | Do what's the same each time round a loop once, before it. |
 | `--eliminate-dead-stores` | Remove instructions whose results are never used. |
 | `--help` | Print usage information and exit. |

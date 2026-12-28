@@ -97,6 +97,8 @@ Options:
   --eliminate-common-subexpressions
                      Don't work out the same value more than once
   --propagate-copies Use the source of a copy in its place
+  --follow-known-branches
+                     Don't test what's already known
   --move-loop-invariants
                      Do what's the same each time round a loop only once
   --eliminate-dead-stores
@@ -164,6 +166,9 @@ pub fn parse_args(args: &[String]) -> (Vec<PathBuf>, Config) {
             }
             "--eliminate-common-subexpressions" => {
                 config.optimise.eliminate_common_subexpressions = true
+            }
+            "--follow-known-branches" => {
+                config.optimise.follow_known_branches = true
             }
             "--move-loop-invariants" => {
                 config.optimise.move_loop_invariants = true
