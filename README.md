@@ -53,6 +53,14 @@ To add a test, put it in the right directory in `tests` and it will be run:
 
 `scripts/test_gcc_dg.sh` downloads GCC's `gcc.dg` tests, and runs the ones for C99, C11 and C17. These go through the standard one feature at a time, and also check that mistakes are found. gcc decides what should happen in each. It needs gcc, git and perl. Tests for optional features which asjcc doesn't have are left out, unless `OPTIONAL=1` is set. Give it part of a name to only run some of them, for example `scripts/test_gcc_dg.sh c11-align`.
 
+## Clang's tests
+
+`scripts/test_clang.sh` does the same with Clang's tests, which include one for each defect report and for most of the papers which changed C. Tests of extensions and of other languages are left out. It needs gcc, git and perl. Give it part of a name to only run some of them, for example `scripts/test_clang.sh C/drs`.
+
+## Csmith
+
+`scripts/test_csmith.sh` compiles programs which [Csmith](https://github.com/csmith-project/csmith) makes up at random, and checks that they do the same as when they're compiled with gcc. It downloads and builds Csmith the first time, and needs cmake, curl, g++, m4 and perl. The same programs are used each time, unless you give it how many to try and which seed to start from, for example `scripts/test_csmith.sh 500 1000`. Any which fail are kept in `target/csmith/failed`.
+
 ## Tokeniser Performance
 
 I've measured the performance of the tokeniser (using Criterion) at **~945MiB/s (4.55 cpb)** on the sqlite3.c amalgamation* with SIMD enabled, and **~644MiB/s (6.68 cpb)** without. Tested on an AMD EPYC 9655, YMMV.
