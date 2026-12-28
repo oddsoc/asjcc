@@ -49,6 +49,10 @@ To add a test, put it in the right directory in `tests` and it will be run:
 
 `scripts/test_torture.sh` downloads GCC's torture tests, and runs the ones which are standard C17. It needs gcc, git and perl. Give it part of a name to only run some of them, for example `scripts/test_torture.sh execute/ieee`.
 
+## GCC's gcc.dg tests
+
+`scripts/test_gcc_dg.sh` downloads GCC's `gcc.dg` tests, and runs the ones for C99, C11 and C17. These go through the standard one feature at a time, and also check that mistakes are found. gcc decides what should happen in each. It needs gcc, git and perl. Tests for optional features which asjcc doesn't have are left out, unless `OPTIONAL=1` is set. Give it part of a name to only run some of them, for example `scripts/test_gcc_dg.sh c11-align`.
+
 ## Tokeniser Performance
 
 I've measured the performance of the tokeniser (using Criterion) at **~945MiB/s (4.55 cpb)** on the sqlite3.c amalgamation* with SIMD enabled, and **~644MiB/s (6.68 cpb)** without. Tested on an AMD EPYC 9655, YMMV.
