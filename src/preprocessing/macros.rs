@@ -234,7 +234,10 @@ impl Preprocessor {
             );
         };
         let name = self.text(token);
-        if token.kind != Kind::Name || name == "defined" {
+        // It's fine to ask about this one, but it can't be changed.
+        let is_reserved = name == "defined"
+            && matches!(self.text(directive), "define" | "undef");
+        if token.kind != Kind::Name || is_reserved {
             return Err(self.error(token, InvalidMacroName(name.to_string())));
         }
         self.check_va_args(token);

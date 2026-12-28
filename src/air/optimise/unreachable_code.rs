@@ -25,27 +25,31 @@ use crate::air::cfg;
 use crate::air::tac::*;
 
 fn remove_useless_jumps(tac: &TacArena, body: &mut Vec<TacId>) {
-    let is_useless = |pos: usize| {
-        let targets = cfg::jump_targets(tac, body[pos]);
+    // This starts from the end, as removing one can make those before it useless.
+    let mut kept: Vec<TacId> = Vec::with_capacity(body.len());
+
+    for id in body.iter().rev() {
+        let targets = cfg::jump_targets(tac, *id);
         let is_next = |target: &usize| {
-            let nr_skipped = body[pos + 1..]
+            let nr_skipped = kept
                 .iter()
+                .rev()
                 .map_while(|id| tac.label(*id))
                 .position(|label| label == *target);
 
             // Going through another block would change what a phi gets.
             nr_skipped.is_some_and(|nr_skipped| {
-                let after = body.get(pos + nr_skipped + 2);
+                let after = kept.iter().rev().nth(nr_skipped + 1);
                 nr_skipped == 0 || !after.is_some_and(|id| tac[*id].is_phi())
             })
         };
-        !targets.is_empty() && targets.iter().all(is_next)
-    };
+        if targets.is_empty() || !targets.iter().all(is_next) {
+            kept.push(*id);
+        }
+    }
 
-    *body = (0..body.len())
-        .filter(|pos| !is_useless(*pos))
-        .map(|pos| body[pos])
-        .collect();
+    kept.reverse();
+    *body = kept;
 }
 
 pub fn run(tac: &mut TacArena, body: &mut Vec<TacId>) -> bool {

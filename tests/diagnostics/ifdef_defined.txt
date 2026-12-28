@@ -1,0 +1,5 @@
+tests/diagnostics/ifdef_defined.c:6:9: error: 'defined' can't be the name of a macro
+ 4 │  #ifndef defined
+ 5 │  #endif
+ 6 │  #define defined 1
+   │          ~~~~~~^

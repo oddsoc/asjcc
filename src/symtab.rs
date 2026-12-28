@@ -541,6 +541,48 @@ impl SymTab {
         self.decl(self.unique_name(id, name)?)
     }
 
+    // The declarations of something with linkage which can be seen from a scope. Any
+    // in other functions can't, or any beyond something else with the same name.
+    pub fn visible_decls(
+        &self,
+        id: ScopeId,
+        sym: SymId,
+    ) -> impl Iterator<Item = SymId> {
+        let name = &self[sym].name;
+        let mut scopes: Vec<ScopeId> = Vec::new();
+        let mut inner: Option<SymId> = None;
+
+        for scope in self.enclosing(id) {
+            let Some(known_as) = self[scope].name_map.get(name) else {
+                continue;
+            };
+            if known_as == name {
+                scopes.push(scope);
+                inner = self
+                    .decls(sym)
+                    .iter()
+                    .copied()
+                    .find(|&decl| self[decl].at_scope == scope);
+            } else if let (Some(inner), Some(other)) =
+                (inner, self.decl(known_as))
+                && other.0 < inner.0
+            {
+                // Something else only hides those outside if it came first.
+                break;
+            }
+        }
+
+        self.decls(sym)
+            .iter()
+            .copied()
+            .filter(move |&decl| scopes.contains(&self[decl].at_scope))
+    }
+
+    // Every declaration of a name with linkage, wherever they are.
+    pub fn linked_decls(&self, name: &str) -> &[SymId] {
+        self.entries.get(name).map_or(&[], Vec::as_slice)
+    }
+
     // Every declaration of what a symbol is.
     pub fn decls(&self, sym: SymId) -> &[SymId] {
         &self.entries[&self[sym].name]

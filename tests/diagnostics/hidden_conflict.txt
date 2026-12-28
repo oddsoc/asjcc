@@ -1,0 +1,5 @@
+tests/diagnostics/hidden_conflict.c:3:34: error: mismatching types
+ 1 │  /* These are the same variable, although neither declaration can see the other. */
+ 2 │  void first(void) { extern int shared; }
+ 3 │  void second(void) { extern float shared; }
+   │                                   ~~~~~^

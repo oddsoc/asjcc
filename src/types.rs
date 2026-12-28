@@ -806,10 +806,16 @@ pub fn declared_type(
     symtab: &SymTab,
     sym: SymId,
 ) -> Option<TypeRef> {
-    symtab
-        .decls(sym)
-        .iter()
-        .filter_map(|&decl| sym_as_node(symtab, decl))
+    combined_type(arena, symtab, symtab.decls(sym).iter().copied())
+}
+
+fn combined_type(
+    arena: &AstArena,
+    symtab: &SymTab,
+    decls: impl Iterator<Item = SymId>,
+) -> Option<TypeRef> {
+    decls
+        .filter_map(|decl| sym_as_node(symtab, decl))
         .filter(|&node| has_type(arena, node))
         .map(|node| type_of(arena, node))
         .reduce(|ty0, ty1| composite_type(&ty0, &ty1).unwrap_or(ty0))
@@ -1756,7 +1762,8 @@ impl TypeAnnotator {
                 {
                     let ty = self.annotate(arena, symtab, sym_node)?;
                     if has_linkage(symtab, sym) {
-                        self.linked_type(arena, symtab, sym)?
+                        let scope = arena[id].scope;
+                        self.linked_type(arena, symtab, sym, scope)?
                     } else {
                         ty
                     }
@@ -2247,22 +2254,25 @@ impl TypeAnnotator {
         Ok(unqualified_type(return_ty))
     }
 
-    // The type which something with linkage has so far. The declarations before
-    // this point have already been annotated, except while parsing.
+    // The type which something with linkage has so far, as seen from a scope. The
+    // declarations before this point have already been annotated, except while
+    // parsing.
     fn linked_type(
         &mut self,
         arena: &mut AstArena,
         symtab: &SymTab,
         sym: SymId,
+        scope: ScopeId,
     ) -> Result<TypeRef, Error> {
+        let decls: Vec<SymId> = symtab.visible_decls(scope, sym).collect();
+
         if self.to_undo.is_some() {
-            let decls = symtab.decls(sym);
             for node in decls.iter().filter_map(|&d| sym_as_node(symtab, d)) {
                 self.annotate(arena, symtab, node)?;
             }
         }
 
-        Ok(declared_type(arena, symtab, sym).unwrap())
+        Ok(combined_type(arena, symtab, decls.into_iter()).unwrap())
     }
 
     // The members of a struct, once they've been checked.
@@ -2599,9 +2609,9 @@ impl TypeAnnotator {
         let first_error = self
             .decls
             .iter()
-            .filter_map(|name| symtab.get_sym(FILE_SCOPE, name))
-            .filter_map(|sym| {
-                self.check_decls(symtab.decls(sym), arena, symtab).err()
+            .filter_map(|name| {
+                let decls = symtab.linked_decls(name);
+                self.check_decls(decls, arena, symtab).err()
             })
             .min_by_key(|error| error.loc.map(|loc| loc.start));
 

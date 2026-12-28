@@ -1,0 +1,5 @@
+tests/diagnostics/hidden_length.c:4:19: error: cannot take the size of an incomplete or function type
+ 2 │  extern int list[];
+ 3 │  void function(void) { extern int list[3]; }
+ 4 │  int size = sizeof list;
+   │                    ~~~^

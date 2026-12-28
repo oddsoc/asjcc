@@ -893,6 +893,44 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         Ok(node)
     }
 
+    // Gives an array without a length the one from an earlier declaration.
+    fn declared_length(&mut self, type_spec: AstId, sym: SymId) -> AstId {
+        if !self.has_no_length(type_spec)
+            || self.symtab[sym].at_scope != FILE_SCOPE
+        {
+            return type_spec;
+        }
+
+        let length = self.symtab.visible_decls(FILE_SCOPE, sym).find_map(|s| {
+            let AstKind::Variable { type_spec, .. } =
+                self.arena[self.symtab[s].node?].kind
+            else {
+                return None;
+            };
+            match &self.arena[type_spec].kind {
+                AstKind::Array {
+                    dimension: Some(dimension),
+                    len,
+                    is_variable: false,
+                    ..
+                } => Some((*dimension, len.get())),
+                _ => None,
+            }
+        });
+        let Some((length, value)) = length else {
+            return type_spec;
+        };
+
+        let node = self.arena.alloc_clone(type_spec);
+        if let AstKind::Array { dimension, len, .. } =
+            &mut self.arena[node].kind
+        {
+            *dimension = Some(length);
+            len.set(value);
+        }
+        node
+    }
+
     // Gives an array a length if it wasn't declared with one.
     fn set_length(&self, type_spec: AstId, new_len: usize) {
         if let AstKind::Array {
@@ -1041,7 +1079,10 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             return Err(error_at(token.loc, InvalidNoReturn));
         }
 
-        let is_typedef_function = self.is_function(type_spec);
+        // A copy of a typedef has its scope, unlike something which only uses the
+        // typedef, such as a function returning a pointer to one.
+        let is_typedef_function = self.is_function(type_spec)
+            && self.arena[decl].scope == self.arena[type_spec].scope;
         if !is_typedef_function {
             self.old_style_parameters(decl)?;
         }
@@ -1096,6 +1137,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
                 if peek!(self, Tag::Assign) {
                     ts = self.fixed_type_spec(ts)?;
+                    ts = sym.map_or(ts, |sym| self.declared_length(ts, sym));
                     if let AstKind::Variable { type_spec, .. } =
                         &mut self.arena[decl].kind
                     {
