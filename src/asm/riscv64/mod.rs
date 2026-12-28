@@ -21,10 +21,12 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
+use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::fmt::{Display, Formatter, Result, Write};
 
 use crate::air::tac::CapabilityOp;
-use crate::asm::syntax::{fmt_symbol, write_data, write_insts};
+use crate::asm::syntax::{fmt_symbol, symbol_name, write_data, write_insts};
 use crate::mir::data::{Object, is_purecap};
 use crate::mir::riscv64::mir::*;
 use crate::target::Code;
@@ -213,14 +215,15 @@ fn fmt_op(op: &Op) -> String {
         }
         Op::ThreadOffset(dst, symbol) => {
             let c = if is_purecap { "c" } else { "" };
-            format!("{c}la.tls.ie {dst}, {symbol}")
+            format!("{c}la.tls.ie {dst}, {}", symbol_name(symbol))
         }
         // The assembler doesn't have a way to say what the second of these is
         // for, but the linker has no use for that.
         Op::ThreadPointer(dst, symbol) => format!(
             "lui {dst}, %tgot_tprel_hi({symbol})\n\
              yadd {dst}, tp, {dst}\n\
-             ly {dst}, %tgot_tprel_lo({symbol})({dst})"
+             ly {dst}, %tgot_tprel_lo({symbol})({dst})",
+            symbol = symbol_name(symbol)
         ),
         Op::FpMove(dst, src, size) => {
             format!("fmv.{} {dst}, {src}", fp_suffix(*size))
@@ -314,7 +317,7 @@ fn fmt_op(op: &Op) -> String {
         }
         Op::Call(callee, _, stack_args) => {
             let call = match callee {
-                Callee::Sym(symbol) => format!("call {symbol}"),
+                Callee::Sym(symbol) => format!("call {}", callee_name(symbol)),
                 Callee::Reg(reg) => format!("jalr {reg}"),
             };
             let ptr = STACK_ARGS_PTR;
@@ -345,8 +348,44 @@ fn fmt_op(op: &Op) -> String {
     }
 }
 
+// LLVM's assembler can't call a symbol which has quotes, so one which needs them
+// is called by another name.
+fn callee_name(symbol: &str) -> Cow<'_, str> {
+    if symbol.is_ascii() {
+        return symbol.into();
+    }
+    let mut name = ".Lcall".to_string();
+    for byte in symbol.bytes() {
+        name.push_str(&format!("{byte:02x}"));
+    }
+    name.into()
+}
+
+fn write_callee_names(out: &mut String, objects: &[Object<Function>]) {
+    let callees: BTreeSet<&str> = objects
+        .iter()
+        .filter_map(|object| match object {
+            Object::Function(func) => Some(&func.code),
+            Object::Data(_) => None,
+        })
+        .flatten()
+        .filter_map(|inst| match inst {
+            Inst::Op(Op::Call(Callee::Sym(symbol), ..)) => {
+                Some(symbol.as_ref())
+            }
+            _ => None,
+        })
+        .filter(|symbol: &&str| !symbol.is_ascii())
+        .collect();
+
+    for symbol in callees {
+        let name = callee_name(symbol);
+        writeln!(out, "\t.set {name}, {}", symbol_name(symbol)).unwrap();
+    }
+}
+
 fn write_function(out: &mut String, func: &Function) {
-    let symbol = &func.name;
+    let symbol = symbol_name(&func.name);
     writeln!(out, "\t.text").unwrap();
     if func.is_global {
         writeln!(out, "\t.globl {symbol}").unwrap();
@@ -366,6 +405,7 @@ fn write_function(out: &mut String, func: &Function) {
 impl Code for Program {
     fn emit(&self, filepath: &str) {
         let mut out = String::from("\t.option nopic\n\n");
+        write_callee_names(&mut out, &self.objects);
         for object in &self.objects {
             match object {
                 Object::Function(func) => write_function(&mut out, func),

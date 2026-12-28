@@ -25,7 +25,7 @@ use std::fmt::Write;
 use std::path::Path;
 
 use super::dwarf::{Dwarf, FunctionCode, fmt_cfi};
-use crate::asm::syntax::{fmt_symbol, write_data, write_insts};
+use crate::asm::syntax::{fmt_symbol, symbol_name, write_data, write_insts};
 use crate::debug::Line;
 use crate::mir::data::Object;
 use crate::mir::x86_64::sysv::mir::*;
@@ -61,7 +61,9 @@ fn fmt_operand(operands: &Operands, id: OperandId) -> String {
             format!("{}(%rip)", fmt_symbol(name, *off as i64))
         }
         Operand::ThreadPointer => "%fs:0".to_string(),
-        Operand::ThreadOffset(name) => format!("{name}@gottpoff(%rip)"),
+        Operand::ThreadOffset(name) => {
+            format!("{}@gottpoff(%rip)", symbol_name(name))
+        }
         Operand::Pseudo(_) => unreachable!(),
     }
 }
@@ -148,7 +150,7 @@ fn fmt_op(operands: &Operands, op: &Op) -> String {
         }
         .to_string(),
         Op::Call(func, _) => match &operands[*func] {
-            Operand::Sym(name, _) => format!("call {name}"),
+            Operand::Sym(name, _) => format!("call {}", symbol_name(name)),
             _ => format!("call *{}", fmt(func)),
         },
         Op::Ret(_) => "ret".to_string(),
@@ -215,12 +217,13 @@ fn write_function(
     dwarf: Option<&mut Dwarf>,
 ) {
     let name = &func.name;
+    let symbol = symbol_name(name);
     writeln!(out, "\t.text").unwrap();
     if func.is_global {
-        writeln!(out, "\t.globl {name}").unwrap();
+        writeln!(out, "\t.globl {symbol}").unwrap();
     }
-    writeln!(out, "\t.type {name}, @function").unwrap();
-    writeln!(out, "{name}:").unwrap();
+    writeln!(out, "\t.type {symbol}, @function").unwrap();
+    writeln!(out, "{symbol}:").unwrap();
     if let Some(debug) = dwarf.and_then(|dwarf| dwarf.function(name)) {
         writeln!(out, "\t.cfi_startproc").unwrap();
         out.push_str(&debug.start());
@@ -230,7 +233,7 @@ fn write_function(
     } else {
         write_code(out, func, None);
     }
-    writeln!(out, "\t.size {name}, .-{name}").unwrap();
+    writeln!(out, "\t.size {symbol}, .-{symbol}").unwrap();
 }
 
 impl Code for Program {

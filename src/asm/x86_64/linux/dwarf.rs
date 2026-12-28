@@ -29,6 +29,7 @@ use std::fmt::Write;
 use std::rc::Rc;
 
 use crate::asm::syntax::escape_ascii;
+use crate::asm::syntax::symbol_name;
 use crate::debug::{
     DebugInfo, Function, Line, Place, Storage, Typedef, Variable,
 };
@@ -715,7 +716,7 @@ fn variable_entry(variable: &Variable, types: &mut Types) -> Entry {
     } else {
         Tag::Variable
     };
-    let symbol = &variable.symbol;
+    let symbol = symbol_name(&variable.symbol);
     let location = match variable.storage {
         Storage::Stack(offset) => offset.map(|offset| {
             let mut expr = vec![OP_FBREG];

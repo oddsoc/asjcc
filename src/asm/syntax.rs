@@ -21,6 +21,7 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
+use std::borrow::Cow;
 use std::fmt::Write;
 
 use crate::air::tac::Section;
@@ -41,7 +42,17 @@ pub fn write_insts(out: &mut String, text: &str) {
     }
 }
 
+// Some assemblers need quotes around a symbol which isn't ASCII.
+pub fn symbol_name(name: &str) -> Cow<'_, str> {
+    if name.is_ascii() {
+        name.into()
+    } else {
+        format!("\"{name}\"").into()
+    }
+}
+
 pub fn fmt_symbol(name: &str, off: i64) -> String {
+    let name = symbol_name(name);
     if off == 0 {
         name.to_string()
     } else {
@@ -125,15 +136,16 @@ pub fn write_data(out: &mut String, data: &Data) {
     };
 
     writeln!(out, "\t{section}").unwrap();
+    let symbol = symbol_name(name);
     if data.is_global {
-        writeln!(out, "\t.globl {name}").unwrap();
+        writeln!(out, "\t.globl {symbol}").unwrap();
     }
     if !name.starts_with(".L") {
-        writeln!(out, "\t.type {name}, @object").unwrap();
-        writeln!(out, "\t.size {name}, {size}").unwrap();
+        writeln!(out, "\t.type {symbol}, @object").unwrap();
+        writeln!(out, "\t.size {symbol}, {size}").unwrap();
     }
     writeln!(out, "\t.balign {}", data.alignment).unwrap();
-    writeln!(out, "{name}:").unwrap();
+    writeln!(out, "{symbol}:").unwrap();
     let mut written = 0;
     for init in &inits[..nr_inits] {
         write_init(out, init, name);
