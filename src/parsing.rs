@@ -588,17 +588,27 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     ) -> Result<(AstId, Option<usize>), Error> {
         let start = self.snapshot();
         let expr = self.assignment_expr()?;
-        eval_while_parsing(&mut self.arena, self.symtab, expr)?;
-        if let Some(len) = Self::array_dimension(&self.arena, expr)? {
-            return Ok((expr, Some(len)));
-        }
+        let is_standard =
+            eval_while_parsing(&mut self.arena, self.symtab, expr)?;
+        let len = Self::array_dimension(&self.arena, expr)?;
 
+        let is_static = matches!(
+            declares.storage_class(),
+            Some(StorageClass::Static | StorageClass::Extern)
+        );
         let can_vary = match declares {
             Declares::Member => false,
             // The size of one of these might not be used.
             Declares::TypeName => true,
             _ => self.symtab.has_parent(self.state.scope),
         };
+        if len.is_some() {
+            // Otherwise it could be the length of a variable-length array.
+            if !is_standard && (!can_vary || is_static) {
+                self.warn_not_standard(expr);
+            }
+            return Ok((expr, len));
+        }
         if !can_vary {
             return Err(error(ArrayDimensionMustBeConstantIntegerExpression));
         }
@@ -1726,16 +1736,46 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         self.constant_value(expr, token)
     }
 
+    fn warn_not_standard(&mut self, expr: AstId) {
+        let class = SemanticError::NotAnIntegerConstant.into();
+        let warning = self.arena.node_error(expr, class);
+        self.arena.warnings.push(warning);
+    }
+
+    // The expression after a case. What's wrong with one is reported later.
+    fn case_value(&mut self) -> Result<AstId, Error> {
+        let start = self.snapshot();
+        let expr = self.assignment_expr()?;
+        let evaluated = eval_while_parsing(&mut self.arena, self.symtab, expr);
+
+        if let Ok(is_standard) = evaluated
+            && const_int_value(&self.arena, expr).is_some()
+        {
+            if !is_standard && is_int_type(&self.arena[expr].ty) {
+                self.warn_not_standard(expr);
+            }
+            return Ok(expr);
+        }
+
+        // Trying to evaluate it has changed it.
+        self.restore_state(start);
+        self.assignment_expr()
+    }
+
     fn constant_value(
         &mut self,
         expr: AstId,
         token: &Token,
     ) -> Result<i64, Error> {
-        eval_while_parsing(&mut self.arena, self.symtab, expr)?;
+        let is_standard =
+            eval_while_parsing(&mut self.arena, self.symtab, expr)?;
 
         if is_int_type(&self.arena[expr].ty)
             && let Some(value) = const_int_value(&self.arena, expr)
         {
+            if !is_standard {
+                self.warn_not_standard(expr);
+            }
             return Ok(value.min(i64::MAX as i128) as i64);
         }
 
@@ -3165,7 +3205,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         }
 
         let expr = if accept!(self, Tag::Case) {
-            Some(self.assignment_expr()?)
+            Some(self.case_value()?)
         } else {
             expect!(self, Tag::Default);
             None
@@ -3559,6 +3599,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         }
 
         let address = self.alloc(AstKind::AddrOf { expr: member });
+        self.arena.offsets.insert(address);
         let type_spec = self.alloc_typed(AstKind::Int, long_type(false));
 
         Ok(AstKind::Cast {

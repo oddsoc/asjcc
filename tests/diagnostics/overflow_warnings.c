@@ -13,5 +13,9 @@ int chosen = 1 ? 0 : 2147483647 + 1;
 int skipped = 0 && (2147483647 + 1) * 0;
 int size = sizeof(2147483647 + 1);
 
+/* These are shifted by a negative amount, or by all of their bits. */
+int shifts[] = {1 << 31 >> 31, 0 << 32, 0 >> -1, 1 ? 2 : 1 << 40};
+long wide_shifts[] = {1L << 62, 1L << 64};
+
 /* An overflow isn't a null pointer. */
 void *pointer = 0 * (2147483647 + 1);

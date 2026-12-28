@@ -27,7 +27,7 @@ use std::cmp::Ordering;
 use std::ops::{Add, Div, Mul, Sub};
 
 use crate::ast::*;
-use crate::errors::Error;
+use crate::errors::{Error, SemanticError};
 use crate::long_double::LongDouble;
 use crate::symtab::*;
 use crate::types::*;
@@ -421,10 +421,28 @@ fn is_overflow(arena: &AstArena, id: AstId) -> bool {
     value.is_some_and(|value| value < min || value > max)
 }
 
+// Whether something is shifted by a negative amount, or by all of its bits.
+fn is_shift_out_of_range(arena: &AstArena, id: AstId) -> bool {
+    let AstKind::Binary {
+        op: BinaryOp::LeftShift | BinaryOp::RightShift,
+        right,
+        ..
+    } = arena[id].kind
+    else {
+        return false;
+    };
+    let nr_bits = size_of(&arena[id].ty).min(8) as i128 * 8;
+    const_int_value(arena, right)
+        .is_some_and(|count| !(0..nr_bits).contains(&count))
+}
+
 // Keeps track of what has overflowed in a node which is about to be folded.
 fn note_overflows(arena: &mut AstArena, id: AstId) {
     if is_overflow(arena, id) {
-        arena.add_overflow(id);
+        arena.add_overflow(id, SemanticError::Overflow);
+    }
+    if is_shift_out_of_range(arena, id) {
+        arena.add_overflow(id, SemanticError::ShiftOutOfRange);
     }
 
     let unused = match arena[id].kind {
@@ -539,19 +557,21 @@ pub fn type_while_parsing(
 }
 
 // Replaces an expression with its value while its file is still being parsed.
-// It's left as an expression if it isn't constant.
+// It's left as an expression if it isn't constant. Returns whether standard C
+// allows it as an integer constant, which not everything with a value is.
 pub fn eval_while_parsing(
     arena: &mut AstArena,
     symtab: &SymTab,
     id: AstId,
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     if Value::of(arena, id).is_some() {
-        return Ok(());
+        return Ok(is_int_type(&arena[id].ty));
     }
 
     let mut annotator = TypeAnnotator::while_parsing();
     let annotated = annotator.annotate(arena, symtab, id);
 
+    let is_standard = annotated.is_ok() && is_int_const_expr(arena, id);
     if annotated.is_ok() {
         fold_tree(arena, symtab, id);
     }
@@ -560,7 +580,7 @@ pub fn eval_while_parsing(
     annotated?;
 
     arena[id] = folded;
-    Ok(())
+    Ok(is_standard)
 }
 
 pub fn is_lvalue(arena: &AstArena, id: AstId) -> bool {
@@ -793,7 +813,9 @@ fn is_int_const_expr(arena: &AstArena, id: AstId) -> bool {
         | AstKind::Complement { expr }
         | AstKind::Not { expr } => is_const(expr),
         AstKind::Cast { expr, .. } => {
-            is_const(expr) || Value::of(arena, *expr).is_some()
+            is_const(expr)
+                || Value::of(arena, *expr).is_some()
+                || arena.offsets.contains(expr)
         }
         AstKind::Binary { left, right, .. }
         | AstKind::LogicAnd { left, right }

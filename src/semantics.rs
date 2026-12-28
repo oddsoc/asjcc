@@ -38,9 +38,58 @@ use crate::walk::Pass;
 pub struct Analyser {
     // Whether this is in a function which another file has to define as well.
     in_inline: bool,
+    // Everything in the types of the typedefs with lengths which can vary. Those
+    // are worked out where the typedef is, and not where it's used.
+    typedef_nodes: HashSet<AstId>,
 }
 
 impl Analyser {
+    fn add_typedef(&mut self, arena: &AstArena, id: AstId) {
+        self.typedef_nodes.insert(id);
+        let mut index = 0;
+        while let Some(child) = arena.child(id, index) {
+            self.add_typedef(arena, child);
+            index += 1;
+        }
+    }
+
+    // Whether using a constant would leave out something which it does. Only the
+    // length of an array in a cast can do that, as its value isn't needed.
+    fn has_side_effects(&self, arena: &AstArena, id: AstId) -> bool {
+        if self.typedef_nodes.contains(&id) {
+            return false;
+        }
+        if let AstKind::Assign { .. }
+        | AstKind::CompoundAssign { .. }
+        | AstKind::PreStep { .. }
+        | AstKind::PostStep { .. }
+        | AstKind::Comma { .. }
+        | AstKind::Call { .. } = arena[id].kind
+        {
+            return true;
+        }
+
+        let mut index = 0;
+        while let Some(child) = arena.child(id, index) {
+            if self.has_side_effects(arena, child) {
+                return true;
+            }
+            index += 1;
+        }
+        false
+    }
+
+    fn is_static_value(
+        &self,
+        arena: &AstArena,
+        symtab: &SymTab,
+        init: AstId,
+    ) -> bool {
+        is_const_expr(arena, symtab, init)
+            && !(arena.has_variable_lengths
+                && self.has_side_effects(arena, init))
+    }
+
     // Another file couldn't use the same static things.
     fn check_inline(
         &self,
@@ -134,6 +183,12 @@ impl Pass for Analyser {
             AstKind::Continue if !is_in(&[ScopeKind::Loop]) => {
                 SemanticError::ContinueNotInALoop
             }
+            AstKind::Typedef { type_spec, .. } => {
+                if arena.variable_type(*type_spec).is_some() {
+                    self.add_typedef(arena, *type_spec);
+                }
+                return Ok(());
+            }
             AstKind::GoTo { label } => {
                 let name = arena.token_str(label);
                 if symtab.get_label(scope, name).is_some() {
@@ -145,13 +200,13 @@ impl Pass for Analyser {
                 init: Some(init), ..
             } if resolve(symtab, arena, &id).is_some_and(|sym| {
                 has_static_storage_duration(symtab, sym)
-            }) && !is_const_expr(arena, symtab, *init) =>
+            }) && !self.is_static_value(arena, symtab, *init) =>
             {
                 SemanticError::NotAConstExpression
             }
             AstKind::CompoundLiteral { init, .. }
                 if is_static_literal(arena, id)
-                    && !is_const_expr(arena, symtab, *init) =>
+                    && !self.is_static_value(arena, symtab, *init) =>
             {
                 SemanticError::NotAConstExpression
             }

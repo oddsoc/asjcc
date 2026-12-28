@@ -1,0 +1,41 @@
+tests/diagnostics/constant_warnings.c:7:22: warning: this isn't an integer constant expression in standard C
+  5 │  #define OLD_OFFSET(type, member) ((unsigned long)&((type *)0)->member)
+  6 │  
+  7 │  _Static_assert((int)(1.0 + 1.0) == 2, "arithmetic on doubles");
+    │                       ~~^
+tests/diagnostics/constant_warnings.c:5:60: warning: this isn't an integer constant expression in standard C
+  3 │  struct pair { int a, b; };
+  4 │  
+  5 │  #define OLD_OFFSET(type, member) ((unsigned long)&((type *)0)->member)
+    │                                                             ^
+tests/diagnostics/constant_warnings.c:8:16: in the expansion of 'OLD_OFFSET'
+tests/diagnostics/constant_warnings.c:9:23: warning: this isn't an integer constant expression in standard C
+  7 │  _Static_assert((int)(1.0 + 1.0) == 2, "arithmetic on doubles");
+  8 │  _Static_assert(OLD_OFFSET(struct pair, b) == 4, "an address");
+  9 │  enum { FROM_DOUBLES = 1.0 < 2.0, FROM_LITERAL = 1 ? 2 : (int){0} };
+    │                        ~~^
+tests/diagnostics/constant_warnings.c:9:49: warning: this isn't an integer constant expression in standard C
+  7 │  _Static_assert((int)(1.0 + 1.0) == 2, "arithmetic on doubles");
+  8 │  _Static_assert(OLD_OFFSET(struct pair, b) == 4, "an address");
+  9 │  enum { FROM_DOUBLES = 1.0 < 2.0, FROM_LITERAL = 1 ? 2 : (int){0} };
+    │                                                  ^
+tests/diagnostics/constant_warnings.c:10:22: warning: this isn't an integer constant expression in standard C
+  8 │  _Static_assert(OLD_OFFSET(struct pair, b) == 4, "an address");
+  9 │  enum { FROM_DOUBLES = 1.0 < 2.0, FROM_LITERAL = 1 ? 2 : (int){0} };
+ 10 │  int file_scope[(int)(1.0 + 1)];
+    │                       ~~^
+tests/diagnostics/constant_warnings.c:11:29: warning: this isn't an integer constant expression in standard C
+  9 │  enum { FROM_DOUBLES = 1.0 < 2.0, FROM_LITERAL = 1 ? 2 : (int){0} };
+ 10 │  int file_scope[(int)(1.0 + 1)];
+ 11 │  struct bits { int x : (int)(1.0 + 1); };
+    │                              ~~^
+tests/diagnostics/constant_warnings.c:14:29: warning: this isn't an integer constant expression in standard C
+ 12 │  
+ 13 │  int choose(int n) {
+ 14 │      static int inside[(int)(1.0 + 1)];
+    │                              ~~^
+tests/diagnostics/constant_warnings.c:16:16: warning: this isn't an integer constant expression in standard C
+ 14 │      static int inside[(int)(1.0 + 1)];
+ 15 │      switch (n) {
+ 16 │      case (int)(1.0 + 1): return inside[0];
+    │                 ~~^

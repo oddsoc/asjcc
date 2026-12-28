@@ -44,6 +44,8 @@ The base type of a complex type is that of its parts. `is_scalar_type` is false 
 
 `src/expr.rs` evaluates constant expressions. This always runs, whatever the optimisation options, because C requires it for case labels and static initialisers.
 
+An array length, enumerator, bit-field width or `case` has to be an integer constant expression, which C defines more narrowly than something with a constant value. `(int)(1.0 + 1)` isn't one, and nor is the way `offsetof` used to be written, with a null pointer. Other compilers accept these and programs rely on it, so there's only a warning. This has to be decided before folding, after which they all look the same.
+
 `src/expr/complex.rs` is for complex constants. It has to give the same results for infinities and NaNs as the functions from libgcc would. The last bit of a division can be different.
 
 There's a warning if the value of a constant doesn't fit in its type. That can't be given straight away, because the overflow might be in a part that's never evaluated, such as the right of `0 &&`. So each one is recorded against its node, moves up to the parent when that is folded, and is dropped if the parent doesn't use it. Whatever is left at the end is a warning.

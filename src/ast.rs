@@ -22,7 +22,7 @@
  */
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use crate::errors::{
@@ -403,9 +403,11 @@ pub struct AstArena<'src> {
     stmt_locs: HashMap<usize, SourceLoc>,
     // Where each number is, including those which expressions were folded to.
     number_locs: HashMap<usize, SourceLoc>,
+    // What offsetof takes the address of a member with.
+    pub offsets: HashSet<AstId>,
     // The parts of an expression which overflowed when it was folded. Those in
     // a part which turns out to be unused are removed.
-    overflows: HashMap<usize, Vec<Option<SourceLoc>>>,
+    overflows: HashMap<usize, Vec<Error>>,
     pub warnings: Vec<Error>,
     // Whether there are any arrays with a length that isn't constant.
     pub has_variable_lengths: bool,
@@ -428,6 +430,7 @@ impl<'src> AstArena<'src> {
             source,
             stmt_locs: HashMap::new(),
             number_locs: HashMap::new(),
+            offsets: HashSet::new(),
             overflows: HashMap::new(),
             warnings: Vec::new(),
             has_variable_lengths: false,
@@ -598,9 +601,9 @@ impl<'src> AstArena<'src> {
         }
     }
 
-    pub fn add_overflow(&mut self, id: AstId) {
-        let loc = self.node_loc(id);
-        self.overflows.entry(id.0).or_default().push(loc);
+    pub fn add_overflow(&mut self, id: AstId, class: SemanticError) {
+        let warning = self.node_error(id, class.into());
+        self.overflows.entry(id.0).or_default().push(warning);
     }
 
     pub fn has_overflow(&self, id: AstId) -> bool {
@@ -632,10 +635,7 @@ impl<'src> AstArena<'src> {
     pub fn take_warnings(&mut self) -> Vec<Error> {
         let mut warnings = std::mem::take(&mut self.warnings);
         let overflows = std::mem::take(&mut self.overflows);
-        warnings.extend(overflows.into_values().flatten().map(|loc| Error {
-            loc,
-            class: SemanticError::Overflow.into(),
-        }));
+        warnings.extend(overflows.into_values().flatten());
 
         // The same part of a file can be checked more than once.
         let key = |warning: &Error| {

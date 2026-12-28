@@ -345,7 +345,10 @@ errors! {
         DefaultOutsideOfSwitch => "default outside of a switch statement",
         DuplicateCaseExpression => "duplicate case expression",
         DuplicateDefaultCase => "duplicate default case",
+        NotAnIntegerConstant =>
+            "this isn't an integer constant expression in standard C",
         Overflow => "the value of this doesn't fit in its type",
+        ShiftOutOfRange => "the type of this isn't wide enough for the shift",
         StaticUsedInInline(name: String) =>
             "'{name}' is static, so can't be used in an inline function which \
              isn't",

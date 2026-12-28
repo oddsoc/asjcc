@@ -1,0 +1,5 @@
+tests/diagnostics/static_side_effects.c:10:18: error: not a const expression
+  8 │      static int (*earlier)[] = (rows)numbers;
+  9 │      static int (*unevaluated)[] = (int (*)[n * sizeof length()])numbers;
+ 10 │      static int (*step)[] = (int (*)[n++])numbers;
+    │                   ~~~^
