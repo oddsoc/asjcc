@@ -192,6 +192,8 @@ errors! {
             "array dimension must be a constant integer expression",
         InvalidTypeSpecifier => "invalid type specifier",
         InvalidStorageClass => "invalid storage class",
+        QualifiedVoidParam =>
+            "void can't have a qualifier or storage class when it's the only parameter",
         InvalidNoReturn => "only functions can be _Noreturn",
         InvalidInline => "only functions other than main can be inline",
         ExcessElementsInInitialiser => "excess elements in initialiser",
@@ -347,6 +349,11 @@ errors! {
         DuplicateDefaultCase => "duplicate default case",
         NotAnIntegerConstant =>
             "this isn't an integer constant expression in standard C",
+        DeclaresNothing => "this doesn't declare anything",
+        UnusedSpecifiers =>
+            "only a type is declared here, so its other specifiers aren't used",
+        LoopDeclaresType =>
+            "a for loop can only declare variables in standard C",
         Overflow => "the value of this doesn't fit in its type",
         ShiftOutOfRange => "the type of this isn't wide enough for the shift",
         StaticUsedInInline(name: String) =>

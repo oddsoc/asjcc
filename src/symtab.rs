@@ -312,6 +312,19 @@ impl SymTab {
             .cloned()
     }
 
+    // Whether a tag or an enumerator was declared in this scope itself.
+    pub fn has_type_decls(&self, id: ScopeId) -> bool {
+        // The scopes are numbered in the order they were opened.
+        let has_enum = self
+            .enums
+            .iter()
+            .rev()
+            .take_while(|(scope, _)| scope.0 >= id.0)
+            .any(|(scope, _)| *scope == id);
+
+        has_enum || !self[id].tags.is_empty()
+    }
+
     pub fn current_scope_decl(&self, id: ScopeId, name: &str) -> Option<SymId> {
         self.decl(self[id].name_map.get(name)?)
     }

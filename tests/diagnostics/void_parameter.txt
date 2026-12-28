@@ -1,0 +1,15 @@
+tests/diagnostics/void_parameter.c:5:15: error: void can't have a qualifier or storage class when it's the only parameter
+ 3 │  typedef const void constant;
+ 4 │  int valid(void), also_valid(nothing), pointer(const void *);
+ 5 │  int qualified(const void);
+   │                ~~~~^
+tests/diagnostics/void_parameter.c:6:12: error: void can't have a qualifier or storage class when it's the only parameter
+ 4 │  int valid(void), also_valid(nothing), pointer(const void *);
+ 5 │  int qualified(const void);
+ 6 │  int stored(register void);
+   │             ~~~~~~~^
+tests/diagnostics/void_parameter.c:7:18: error: void can't have a qualifier or storage class when it's the only parameter
+ 5 │  int qualified(const void);
+ 6 │  int stored(register void);
+ 7 │  int from_typedef(constant);
+   │                   ~~~~~~~^

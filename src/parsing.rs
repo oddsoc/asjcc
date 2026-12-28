@@ -167,6 +167,9 @@ struct DeclSpecs {
     alignment: Option<Alignment>,
     // The _Thread_local, if there is one.
     thread_local: Option<Token>,
+    // Whether it declares something without needing a name after it.
+    declares_type: bool,
+    has_one_specifier: bool,
 }
 
 // Without a prototype, the parameters are only names, if there are any.
@@ -1235,6 +1238,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             return Ok(vec![]);
         }
 
+        let start = self.state.tokens[1];
         let specs = self.declaration_specifiers()?;
 
         // Without a name this only declares something if it's a struct or enum.
@@ -1242,6 +1246,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             && specs.noreturn.is_none()
             && accept!(self, Tag::Semicolon)
         {
+            self.check_nameless(&specs, start)?;
             return Ok(if self.is_struct(specs.type_spec) {
                 vec![specs.type_spec]
             } else {
@@ -1250,6 +1255,34 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         }
 
         self.init_declarator_list(&specs)
+    }
+
+    // Looks for what isn't used in a declaration without a name.
+    fn check_nameless(
+        &mut self,
+        specs: &DeclSpecs,
+        start: Option<Token>,
+    ) -> Result<(), Error> {
+        let is_local_class = matches!(
+            specs.storage_class,
+            Some(StorageClass::Auto | StorageClass::Register)
+        );
+        if is_local_class && self.state.scope == FILE_SCOPE {
+            return Err(Self::error_at_token(start, InvalidStorageClass));
+        }
+
+        if !specs.declares_type {
+            self.warn_at(start, SemanticError::DeclaresNothing);
+        } else if !specs.has_one_specifier {
+            self.warn_at(start, SemanticError::UnusedSpecifiers);
+        }
+        Ok(())
+    }
+
+    fn warn_at(&mut self, token: Option<Token>, class: SemanticError) {
+        let loc = token.map(|token| token.loc);
+        let class = class.into();
+        self.arena.warnings.push(Error { loc, class });
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
@@ -1443,6 +1476,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         let mut attributes_at = None;
         let mut alignment = None;
         let mut thread_local = None;
+        let mut declares_type = false;
+        let mut nr_specifiers = 0;
 
         loop {
             let tag = self.next_tag();
@@ -1459,8 +1494,19 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
                 if tag == Tag::Enum {
                     complete_spec = Some(self.enum_specifier()?);
+                    // Only a definition declares anything.
+                    declares_type = matches!(
+                        self.state.tokens[0],
+                        Some(token) if token.tag == Tag::RightBrace
+                    );
                 } else if is_tagged {
-                    complete_spec = Some(self.struct_specifier()?);
+                    let type_spec =
+                        self.struct_specifier(nr_specifiers == 0)?;
+                    declares_type = matches!(
+                        self.arena[type_spec].kind,
+                        AstKind::Struct { tag: Some(_), .. }
+                    );
+                    complete_spec = Some(type_spec);
                 } else {
                     type_specs.push(tag);
                     self.advance()?;
@@ -1501,6 +1547,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             } else {
                 break;
             }
+
+            nr_specifiers += (tag != Tag::Attribute) as usize;
         }
 
         if type_specs.is_empty() && complete_spec.is_none() {
@@ -1542,6 +1590,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             is_typedef,
             alignment,
             thread_local,
+            declares_type,
+            has_one_specifier: nr_specifiers == 1,
         })
     }
 
@@ -1576,7 +1626,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-    fn struct_specifier(&mut self) -> Result<AstId, Error> {
+    fn struct_specifier(&mut self, is_first: bool) -> Result<AstId, Error> {
         let is_union = accept!(self, Tag::Union);
         if !is_union {
             expect!(self, Tag::Struct);
@@ -1588,12 +1638,14 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         let is_definition = peek!(self, Tag::LeftBrace);
         let scope = self.state.scope;
 
-        // A definition, or a tag on its own, always declares the tag in this
+        // A definition, or a declaration of only the tag, always declares the tag in this
         // scope. Otherwise it refers to the one in scope, if there is one.
         let def = match &tag {
             Some(tag) => {
                 let name = tag.as_str(self.buf);
-                let visible = if is_definition || peek!(self, Tag::Semicolon) {
+                let visible = if is_definition
+                    || (is_first && peek!(self, Tag::Semicolon))
+                {
                     None
                 } else {
                     self.symtab.get_tag(scope, name)
@@ -2256,6 +2308,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         if peek!(self, Tag::Void) && peek2!(self, Tag::RightParen) {
             self.advance()?;
         }
+        let start = self.state.tokens[1];
+        let mut is_register = false;
         while !accept!(self, Tag::RightParen) {
             if !params.is_empty() {
                 expect!(self, Tag::Comma);
@@ -2266,6 +2320,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 }
             }
             let specs = self.parameter_specifiers()?;
+            is_register = specs.storage_class.is_some();
             params.push(self.parameter(&specs)?);
         }
 
@@ -2274,6 +2329,9 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             && !is_variadic
             && matches!(self.arena[param].kind, AstKind::Void)
         {
+            if is_register || self.arena[param].qualifiers != 0 {
+                return Err(Self::error_at_token(start, QualifiedVoidParam));
+            }
             params.clear();
         }
 
@@ -3190,6 +3248,10 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     fn for_header(&mut self) -> Result<[Option<AstId>; 3], Error> {
         expect!(self, Tag::LeftParen);
 
+        let start = self.state.tokens[1];
+        let is_declaration =
+            peek!(self, Tag::StaticAssert) || self.is_declspec();
+
         let init = if accept!(self, Tag::Semicolon) {
             None
         } else if peek!(self, Tag::StaticAssert) {
@@ -3198,6 +3260,12 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         } else {
             Some(self.for_init()?)
         };
+        if is_declaration
+            && self.standard < Standard::C23
+            && self.symtab.has_type_decls(self.state.scope)
+        {
+            self.warn_at(start, SemanticError::LoopDeclaresType);
+        }
         let cond = self.optional_expr(Tag::Semicolon)?;
         expect!(self, Tag::Semicolon);
         let post = self

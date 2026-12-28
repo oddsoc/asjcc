@@ -1,0 +1,44 @@
+tests/diagnostics/nameless_declarations.c:2:1: warning: this doesn't declare anything
+  1 │  /* Without a name, only a tag or enumerators can be declared. */
+  2 │  int;
+    │  ~~^
+tests/diagnostics/nameless_declarations.c:4:1: warning: this doesn't declare anything
+  2 │  int;
+  3 │  typedef int number;
+  4 │  number;
+    │  ~~~~~^
+tests/diagnostics/nameless_declarations.c:5:1: warning: this doesn't declare anything
+  3 │  typedef int number;
+  4 │  number;
+  5 │  struct { int a; };
+    │  ~~~~~^
+tests/diagnostics/nameless_declarations.c:7:1: warning: this doesn't declare anything
+  5 │  struct { int a; };
+  6 │  enum kind { FIRST };
+  7 │  enum kind;
+    │  ~~~^
+tests/diagnostics/nameless_declarations.c:10:1: warning: only a type is declared here, so its other specifiers aren't used
+  8 │  
+  9 │  /* There's no variable for the rest of these to be about. */
+ 10 │  const struct qualified;
+    │  ~~~~^
+tests/diagnostics/nameless_declarations.c:11:1: warning: only a type is declared here, so its other specifiers aren't used
+  9 │  /* There's no variable for the rest of these to be about. */
+ 10 │  const struct qualified;
+ 11 │  static struct stored { int a; };
+    │  ~~~~~^
+tests/diagnostics/nameless_declarations.c:12:1: warning: only a type is declared here, so its other specifiers aren't used
+ 10 │  const struct qualified;
+ 11 │  static struct stored { int a; };
+ 12 │  typedef enum { SECOND };
+    │  ~~~~~~^
+tests/diagnostics/nameless_declarations.c:13:1: warning: only a type is declared here, so its other specifiers aren't used
+ 11 │  static struct stored { int a; };
+ 12 │  typedef enum { SECOND };
+ 13 │  _Alignas(8) struct aligned;
+    │  ~~~~~~~^
+tests/diagnostics/nameless_declarations.c:18:5: warning: only a type is declared here, so its other specifiers aren't used
+ 16 │  struct outer { int a; };
+ 17 │  int use_outer(void) {
+ 18 │      const struct outer;
+    │      ~~~~^

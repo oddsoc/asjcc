@@ -1,0 +1,4 @@
+tests/diagnostics/nameless_register.c:2:1: error: invalid storage class
+ 1 │  /* Nothing outside of a function can be register, even without a name. */
+ 2 │  register struct s;
+   │  ~~~~~~~^

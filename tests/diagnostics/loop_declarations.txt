@@ -1,0 +1,20 @@
+tests/diagnostics/loop_declarations.c:3:10: warning: a for loop can only declare variables in standard C
+ 1 │  /* In standard C, a for loop can only declare variables. */
+ 2 │  int loops(int n) {
+ 3 │      for (struct pair { int a, b; } it = {0, 1}; it.a < n; it.a++) n -= it.b;
+   │           ~~~~~^
+tests/diagnostics/loop_declarations.c:4:10: warning: a for loop can only declare variables in standard C
+ 2 │  int loops(int n) {
+ 3 │      for (struct pair { int a, b; } it = {0, 1}; it.a < n; it.a++) n -= it.b;
+ 4 │      for (enum { START = 1 } i = START; i < n; i++) n--;
+   │           ~~~^
+tests/diagnostics/loop_declarations.c:5:10: warning: a for loop can only declare variables in standard C
+ 3 │      for (struct pair { int a, b; } it = {0, 1}; it.a < n; it.a++) n -= it.b;
+ 4 │      for (enum { START = 1 } i = START; i < n; i++) n--;
+ 5 │      for (struct unknown *it = 0; it;) n--;
+   │           ~~~~~^
+tests/diagnostics/loop_declarations.c:6:10: warning: a for loop can only declare variables in standard C
+ 4 │      for (enum { START = 1 } i = START; i < n; i++) n--;
+ 5 │      for (struct unknown *it = 0; it;) n--;
+ 6 │      for (int i = sizeof(struct inner { int a; }); i < n; i++) n--;
+   │           ~~^
