@@ -30,7 +30,17 @@ cargo +nightly build -r --features "simd"
 
 ## Tests
 
-`scripts/test.sh` runs the book's tests and asjcc's own. The ones for RISC-V are only run if `riscv64-linux-gnu-gcc` and `qemu-riscv64` are installed, and the ones for CHERI if [its tools](#cheri) are.
+`scripts/ci.sh` runs all of the tests described here, and checks the formatting and Clippy's lints too. It takes about ten minutes, and says which of them failed. Name some to only run those, for example `scripts/ci.sh lint test`.
+
+`scripts/docker.sh` runs a command in a container which has everything the tests need, other than the tools for CHERI. It only needs Docker, and makes the container the first time. What's built there is kept in `target/docker`. To run everything:
+
+```bash
+scripts/docker.sh scripts/ci.sh
+```
+
+`scripts/book.sh` runs [the book's tests](https://github.com/nlsandler/writing-a-c-compiler-tests), and needs `test_compiler` from there to be in your `PATH`. It can be given a chapter, and a stage of that chapter.
+
+`scripts/test.sh` runs asjcc's own tests. The ones for RISC-V are only run if `riscv64-linux-gnu-gcc` and `qemu-riscv64` are installed, and the ones for CHERI if [its tools](#cheri) are.
 
 To add a test, put it in the right directory in `tests` and it will be run:
 
@@ -52,6 +62,8 @@ To add a test, put it in the right directory in `tests` and it will be run:
 ## GCC's gcc.dg tests
 
 `scripts/test_gcc_dg.sh` downloads GCC's `gcc.dg` tests, and runs the ones for C99, C11 and C17. These go through the standard one feature at a time, and also check that mistakes are found. gcc decides what should happen in each. It needs gcc, git and perl. Tests for optional features which asjcc doesn't have are left out, unless `OPTIONAL=1` is set. Give it part of a name to only run some of them, for example `scripts/test_gcc_dg.sh c11-align`.
+
+What asjcc is known to get wrong in these and in Clang's tests is listed in `tests/known`, and only anything else counts as a failure. Run the script with `UPDATE_KNOWN=1` to change the list.
 
 ## Clang's tests
 

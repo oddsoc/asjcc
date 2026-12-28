@@ -4,8 +4,13 @@
 #
 #   download  gets the tests, which it puts in TESTS
 #   choose    prints the names of the ones to run
+#
+# What's already known to be wrong is in tests/known, and only anything else is a
+# failure. Set UPDATE_KNOWN=1 to replace that with what's wrong now, after checking
+# that it should be.
 
 RESULTS=$DIR/results.txt
+KNOWN=tests/known/$SUITE.txt
 
 if [ -z "$CC" ]; then
     cargo build -r || exit 1
@@ -43,16 +48,32 @@ fi
 export MISSING
 
 choose | xargs -P "$JOBS" -I {} bash -c 'check "$1"' _ {} \
-    | sort -t $'\t' -k 2,2 -k 3,3n >"$RESULTS" || exit 1
+    | LC_ALL=C sort -t $'\t' -k 2,2 -k 3,3n >"$RESULTS" || exit 1
 if [ ! -s "$RESULTS" ]; then
     echo "There are no tests to run"
     exit 1
 fi
 
-awk -F '\t' '
+if [ "$UPDATE_KNOWN" = 1 ]; then
+    if [ -n "$PATTERN" ]; then
+        echo "UPDATE_KNOWN needs all of the tests to be run"
+        exit 1
+    fi
+    grep -v -P '^(left-out|compiled|found|unclear-line)\t' "$RESULTS" >"$KNOWN"
+fi
+
+awk -F '\t' -v known_file="$KNOWN" '
+    BEGIN {
+        while ((getline line < known_file) > 0) {
+            split(line, part, "\t")
+            known[part[1] FS part[2] FS part[3]] = part[2]
+        }
+    }
+    { tried[$2] = 1 }
     $1 == "left-out" { left_out[$4]++; next }
     { count[$1]++ }
     $1 == "compiled" || $1 == "found" || $1 == "unclear-line" { next }
+    ($1 FS $2 FS $3) in known { delete known[$1 FS $2 FS $3]; nr_known++; next }
     { failed[$2]++ }
     failed[$2] <= 3 { print "FAILED: " $2 ($3 ? ":" $3 : "") " (" $1 ": " $4 ")" }
     END {
@@ -64,7 +85,15 @@ awk -F '\t' '
         for (reason in left_out) printf "%6d  %s\n", left_out[reason], reason
         print "Results:"
         for (result in count) printf "%6d  %s\n", count[result], result
-        printf "%6d  tests with something wrong\n", tests
+        for (problem in known) {
+            if (known[problem] in tried) {
+                split(problem, part, FS)
+                print "This is known to be wrong, but no longer is: " part[1], \
+                    part[2] (part[3] ? ":" part[3] : "")
+            }
+        }
+        printf "%6d  things wrong which were known about\n", nr_known
+        printf "%6d  tests with something else wrong\n", tests
         exit tests > 0
     }' "$RESULTS"
 status=$?

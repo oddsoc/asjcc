@@ -1,0 +1,68 @@
+missed	C/C11/n1514.c	13	#error "when did this happen??"
+missed	C/C99/n717.c	27	universal character \U12345678 is not valid in an identifier
+missed	C/C99/n717.c	28	universal character \U12345678 is not valid in an identifier
+missed	C/C99/n717.c	46	universal character \u0040 is not valid in an identifier
+missed	C/C99/n717.c	47	universal character \u0060 is not valid in an identifier
+missed	C/C99/n717.c	48	universal character \U00000040 is not valid in an identifier
+missed	C/C99/n717.c	49	universal character \U00000060 is not valid in an identifier
+missed	C/C99/n717.c	74	\uD800 is not a valid universal character
+missed	CodeGen/2005-03-05-OffsetOfHack.c	4	ISO C forbids zero-size array ‘field’ [-Wpedantic]
+missed	CodeGen/2007-03-26-ZeroWidthBitfield.c	2	struct has no named members [-Wpedantic]
+missed	CodeGen/2009-03-08-ZeroEltStructCrash.c	6	ISO C forbids zero-size array ‘zero_arr’ [-Wpedantic]
+missed	CodeGen/arm-aapcs-zerolength-bitfield.c	13	ISO C forbids zero-size array ‘arr1_offset’ [-Wpedantic]
+missed	CodeGen/arm-aapcs-zerolength-bitfield.c	14	ISO C forbids zero-size array ‘arr1_sizeof’ [-Wpedantic]
+missed	CodeGen/arm-aapcs-zerolength-bitfield.c	22	ISO C forbids zero-size array ‘arr2_offset’ [-Wpedantic]
+missed	CodeGen/arm-aapcs-zerolength-bitfield.c	23	ISO C forbids zero-size array ‘arr2_sizeof’ [-Wpedantic]
+missed	CodeGen/arm-aapcs-zerolength-bitfield.c	31	ISO C forbids zero-size array ‘arr3_offset’ [-Wpedantic]
+missed	CodeGen/arm-aapcs-zerolength-bitfield.c	32	ISO C forbids zero-size array ‘arr3_sizeof’ [-Wpedantic]
+missed	CodeGen/arm-aapcs-zerolength-bitfield.c	49	ISO C forbids zero-size array ‘arr5_offset’ [-Wpedantic]
+missed	CodeGen/arm-aapcs-zerolength-bitfield.c	59	ISO C forbids zero-size array ‘arr6_offset’ [-Wpedantic]
+missed	CodeGen/arm-aapcs-zerolength-bitfield.c	60	ISO C forbids zero-size array ‘arr6_sizeof’ [-Wpedantic]
+missed	CodeGen/arm-aapcs-zerolength-bitfield.c	69	ISO C forbids zero-size array ‘arr7_offset’ [-Wpedantic]
+missed	CodeGen/arm-aapcs-zerolength-bitfield.c	70	ISO C forbids zero-size array ‘arr7_sizeof’ [-Wpedantic]
+missed	CodeGen/arm-aapcs-zerolength-bitfield.c	79	ISO C forbids zero-size array ‘arr8_offset’ [-Wpedantic]
+missed	CodeGen/arm-aapcs-zerolength-bitfield.c	80	ISO C forbids zero-size array ‘arr8_sizeof’ [-Wpedantic]
+missed	CodeGen/arm-aapcs-zerolength-bitfield.c	99	ISO C forbids zero-size array ‘arr10_offset’ [-Wpedantic]
+missed	CodeGen/arm-aapcs-zerolength-bitfield.c	110	ISO C forbids zero-size array ‘arr11_offset’ [-Wpedantic]
+missed	CodeGen/arm-aapcs-zerolength-bitfield.c	121	ISO C forbids zero-size array ‘arr12_offset’ [-Wpedantic]
+missed	CodeGen/arm-aapcs-zerolength-bitfield.c	145	ISO C forbids zero-size array ‘arr14_bar1_offset’ [-Wpedantic]
+missed	CodeGen/arm-aapcs-zerolength-bitfield.c	146	ISO C forbids zero-size array ‘arr14_bar2_offset’ [-Wpedantic]
+missed	CodeGen/arm-aapcs-zerolength-bitfield.c	158	ISO C forbids zero-size array ‘arr15_offset’ [-Wpedantic]
+missed	CodeGen/arm-aapcs-zerolength-bitfield.c	159	ISO C forbids zero-size array ‘arr15_sizeof’ [-Wpedantic]
+missed	CodeGen/arm-aapcs-zerolength-bitfield.c	166	ISO C forbids zero-size array ‘arr16_offset’ [-Wpedantic]
+missed	CodeGen/arm-apcs-zerolength-bitfield.c	34	ISO C forbids zero-size array ‘arr3_offset’ [-Wpedantic]
+missed	CodeGen/arm-apcs-zerolength-bitfield.c	35	ISO C forbids zero-size array ‘arr3_sizeof’ [-Wpedantic]
+missed	CodeGen/arm-apcs-zerolength-bitfield.c	82	ISO C forbids zero-size array ‘arr8_offset’ [-Wpedantic]
+missed	CodeGen/arm-apcs-zerolength-bitfield.c	83	ISO C forbids zero-size array ‘arr8_sizeof’ [-Wpedantic]
+missed	CodeGen/arm-apcs-zerolength-bitfield.c	148	ISO C forbids zero-size array ‘arr14_bar1_offset’ [-Wpedantic]
+missed	CodeGen/arm-apcs-zerolength-bitfield.c	149	ISO C forbids zero-size array ‘arr14_bar2_offset’ [-Wpedantic]
+missed	CodeGen/arm-apcs-zerolength-bitfield.c	161	ISO C forbids zero-size array ‘arr15_offset’ [-Wpedantic]
+missed	CodeGen/arm-apcs-zerolength-bitfield.c	162	ISO C forbids zero-size array ‘arr15_sizeof’ [-Wpedantic]
+missed	CodeGen/arm-apcs-zerolength-bitfield.c	169	ISO C forbids zero-size array ‘arr16_offset’ [-Wpedantic]
+missed	CodeGen/arm-apcs-zerolength-bitfield.c	232	ISO C forbids zero-size array ‘arr21_bar1_offset’ [-Wpedantic]
+missed	CodeGen/arm-apcs-zerolength-bitfield.c	233	ISO C forbids zero-size array ‘arr21_bar2_offset’ [-Wpedantic]
+missed	CodeGen/arm-apcs-zerolength-bitfield.c	234	ISO C forbids zero-size array ‘arr21_bar3_offset’ [-Wpedantic]
+missed	CodeGen/builtin-rename.c	7	ISO C forbids conversion of function pointer to object pointer type [-Wpedantic]
+missed	CodeGen/ptrauth-function-init-fail.c	7	ISO C forbids conversion of function pointer to object pointer type [-Wpedantic]
+missed	CodeGen/ptrauth-function-lvalue-cast-disc.c	19	ISO C forbids conversion of object pointer to function pointer type [-Wpedantic]
+missed	CodeGen/ptrauth-function-lvalue-cast-disc.c	24	ISO C forbids conversion of function pointer to object pointer type [-Wpedantic]
+missed	CodeGen/ptrauth-function-lvalue-cast-disc.c	42	ISO C forbids conversion of object pointer to function pointer type [-Wpedantic]
+missed	CodeGen/ptrauth-function-lvalue-cast-disc.c	56	ISO C forbids conversion of function pointer to object pointer type [-Wpedantic]
+missed	CodeGen/ptrauth-function-lvalue-cast.c	15	ISO C forbids conversion of object pointer to function pointer type [-Wpedantic]
+missed	CodeGen/ptrauth-function-lvalue-cast.c	20	ISO C forbids conversion of function pointer to object pointer type [-Wpedantic]
+missed	Lexer/badstring_in_if0.c	5	missing terminating " character
+missed	Lexer/badstring_in_if0.c	7	missing terminating ' character
+rejected	Lexer/bcpl-escaped-newline.c	13	#error quux
+rejected	Lexer/block_cmt_end.c	37	unterminated block comment
+missed	Lexer/gnu-flags.c	24	ISO C does not permit named variadic macros [-Wvariadic-macros]
+missed	Lexer/rdar-8914293.c	5	missing terminating " character
+missed	Lexer/rdar-8914293.c	6	missing terminating ' character
+missed	Preprocessor/comment_save_macro.c	26	ISO C does not permit named variadic macros [-Wvariadic-macros]
+missed	Preprocessor/dump_include.c	11	‘#include_next’ is a GCC extension [-Wpedantic]
+missed	Preprocessor/macro_fn_varargs_named.c	8	ISO C does not permit named variadic macros [-Wvariadic-macros]
+missed	Preprocessor/macro_fn_varargs_named.c	12	ISO C does not permit named variadic macros [-Wvariadic-macros]
+missed	Sema/array-constraint.c	40	ISO C forbids zero-size array ‘zero_size’ [-Wpedantic]
+missed	Sema/atomic-type.c	16	conflicting type qualifiers for ‘mergetest’
+rejected	Sema/knr-variadic-def.c	15	va_start used in a function which isn't variadic
+missed	Sema/unbounded-array-bounds.c	95	ISO C forbids zero-size array ‘tail’ [-Wpedantic]
+missed	Sema/warn-extern-main.c	12	‘main’ is usually a function [-Werror=main]

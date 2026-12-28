@@ -20,6 +20,15 @@ tests_in() {
     ls "tests/$1"/*.c | grep -v '_other\.c$'
 }
 
+# Builds asjcc with some options for cargo, and sets cc to what was built. A debug
+# build is quicker to make, if there isn't a release build already.
+build() {
+    local profile=release cargo_profile=release
+    [ -f target/release/asjcc ] || profile=debug cargo_profile=dev
+    cargo build --profile $cargo_profile "$@" 2>&1 || exit 1
+    cc=target/$profile/asjcc
+}
+
 # Uses a release build of asjcc if CC isn't set.
 choose_compiler() {
     if [ -z "$CC" ]; then

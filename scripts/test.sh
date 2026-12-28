@@ -1,12 +1,10 @@
 #!/bin/bash
 
-# Runs the book's tests and asjcc's own, with and without the simd feature.
+# Runs asjcc's own tests, with and without the simd feature.
 #
-# Usage: scripts/test.sh [<chapter> [<stage>]]
+# Usage: scripts/test.sh
 #
-# With a stage, only the tests for that chapter and stage are run, and then all of
-# the ones for the chapters which are finished. RISCV64_FLAGS can have more
-# options for riscv64, such as where the headers are.
+# RISCV64_FLAGS can have more options for riscv64, such as where the headers are.
 #
 # tests/portable       work for every target, even without an operating system
 # tests/hosted         need a whole C library
@@ -20,10 +18,6 @@
 # A test which is run returns the number of the check which failed, or 0.
 
 source "$(dirname "$0")/common.sh"
-
-LATEST=20
-CHAPTER=${1:-$LATEST}
-STAGE=$2
 
 OUT=target/tests
 PREPROCESSOR_FLAGS="-DONE -D VALUE=42 -DGONE -UGONE -D OPTION=42 -DREMOVED
@@ -80,20 +74,6 @@ check_struct_args() {
                 || fail "$ours.c with $flags $option and $other_cc ($?)"
         done
     done
-}
-
-test_book() {
-    if [ "$STAGE" == "" ]; then
-        echo "Testing $cc against all tests <= chapter $CHAPTER"
-        test_compiler $cc --chapter $CHAPTER --extra-credit || fail "the book's tests"
-    else
-        echo "Testing $cc against chapter $CHAPTER up to $STAGE stage"
-        test_compiler $cc --chapter $CHAPTER --stage $STAGE --extra-credit \
-            --latest-only || fail "the book's tests for chapter $CHAPTER"
-        echo
-        echo "Testing $cc against all tests <= chapter $LATEST"
-        test_compiler $cc --chapter $LATEST --extra-credit || fail "the book's tests"
-    fi
 }
 
 test_x86_64() {
@@ -198,22 +178,20 @@ test_riscv64() {
 
 # test_build [<cargo option>...]
 test_build() {
-    local cc=target/$profile/asjcc
+    local cc
     echo "=== Build + test ${*:-without features} ==="
-    cargo build --profile $cargo_profile "$@" 2>&1 || exit 1
+    build "$@"
     cargo test -q --lib "$@" 2>&1 || fail "cargo test $*"
-    test_book
     test_x86_64
     test_riscv64
     CC=$cc scripts/test_purecap.sh || fail "the tests for purecap"
     echo
 }
 
-mkdir -p $OUT || exit 1
+# Cargo would use this for the C in what asjcc's tests depend on.
+unset CC
 
-# A debug build is quicker to make, if there isn't a release build already.
-profile=release cargo_profile=release
-[ -f target/release/asjcc ] || profile=debug cargo_profile=dev
+mkdir -p $OUT || exit 1
 
 test_build
 test_build --features simd

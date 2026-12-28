@@ -1,0 +1,14 @@
+missed	c11-typedef-1.c	19	redefinition of typedef ‘TE’ with different type
+missed	c11-typedef-1.c	36	redefinition of typedef ‘F’ with different type
+missed	c11-typedef-1.c	40	redefinition of typedef ‘G’ with different type
+missed	c11-typedef-1.c	44	redefinition of typedef ‘P’ with different type
+missed	c99-const-expr-12.c	13	ISO C forbids zero-size array ‘a1’ [-Wpedantic]
+missed	c99-const-expr-12.c	15	ISO C forbids zero-size array ‘a3’ [-Wpedantic]
+missed	c99-const-expr-7.c	33	initializer element is not a constant expression [-Wpedantic]
+missed	cpp/Wvariadic-3.c	5	ISO C does not permit named variadic macros [-Wvariadic-macros]
+missed	cpp/Wvariadic-4.c	5	ISO C does not permit named variadic macros [-Wvariadic-macros]
+missed	cpp/ucnid-4.c	5	universal character \u00AB is not valid in an identifier
+missed	cpp/ucnid-4.c	6	universal character \u00B6 is not valid in an identifier
+missed	cpp/ucnid-5.c	5	universal character \u00AB is not valid in an identifier
+missed	cpp/ucnid-5.c	6	universal character \u00B6 is not valid in an identifier
+missed	vla-20.c	11	ISO C forbids zero-size array ‘x’ [-Wpedantic]
