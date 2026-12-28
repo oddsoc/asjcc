@@ -258,11 +258,10 @@ pub enum Binary {
     CmpFp,
 }
 
-// The sizes are in bytes.
 #[derive(Debug, PartialEq, Clone)]
 pub enum Op {
-    Unary(Unary, OperandId, usize),
-    Binary(Binary, OperandId, OperandId, usize),
+    Unary(Unary, OperandId),
+    Binary(Binary, OperandId, OperandId),
     Setcc(CondCode, OperandId),
     Cqo(usize),
     Fpu(FpuOp),

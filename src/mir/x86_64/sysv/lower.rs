@@ -150,18 +150,12 @@ impl MirGenerator<'_> {
         self.function.code.push(Inst::Label(label));
     }
 
-    fn emit_unary(&mut self, op: Unary, operand: OperandId, size: usize) {
-        self.emit(Op::Unary(op, operand, size));
+    fn emit_unary(&mut self, op: Unary, operand: OperandId) {
+        self.emit(Op::Unary(op, operand));
     }
 
-    fn emit_binary(
-        &mut self,
-        op: Binary,
-        src: OperandId,
-        dst: OperandId,
-        size: usize,
-    ) {
-        self.emit(Op::Binary(op, src, dst, size));
+    fn emit_binary(&mut self, op: Binary, src: OperandId, dst: OperandId) {
+        self.emit(Op::Binary(op, src, dst));
     }
 
     fn label(&self, id: TacId) -> usize {
@@ -194,13 +188,13 @@ impl MirGenerator<'_> {
             self.zero_extend(src, dst);
         } else {
             let src = self.low_bytes(src, size);
-            self.emit_binary(Binary::Mov, src, dst, size);
+            self.emit_binary(Binary::Mov, src, dst);
         }
     }
 
     fn mov_scalar(&mut self, is_fp: bool, src: OperandId, dst: OperandId) {
         if is_fp {
-            self.emit_binary(Binary::MovFp, src, dst, self.operands.size(dst));
+            self.emit_binary(Binary::MovFp, src, dst);
         } else {
             self.mov(src, dst);
         }
@@ -213,9 +207,9 @@ impl MirGenerator<'_> {
         if let Operand::Imm(value) = self.operands[src] {
             let value = value & (!0 >> (64 - src_size * 8));
             let imm = self.operands.imm(value, size);
-            self.emit_binary(Binary::Mov, imm, dst, size);
+            self.emit_binary(Binary::Mov, imm, dst);
         } else {
-            self.emit_binary(Binary::Movzx, src, dst, size);
+            self.emit_binary(Binary::Movzx, src, dst);
         }
     }
 
@@ -224,9 +218,9 @@ impl MirGenerator<'_> {
 
         if let Operand::Imm(value) = self.operands[src] {
             let imm = self.operands.imm(value, size);
-            self.emit_binary(Binary::Mov, imm, dst, size);
+            self.emit_binary(Binary::Mov, imm, dst);
         } else {
-            self.emit_binary(Binary::Movsx, src, dst, size);
+            self.emit_binary(Binary::Movsx, src, dst);
         }
     }
 
@@ -266,7 +260,7 @@ impl MirGenerator<'_> {
         if let Operand::Mem(base, 0) = self.operands[pointee] {
             self.mov(base, ptr);
         } else {
-            self.emit_binary(Binary::Lea, pointee, ptr, 8);
+            self.emit_binary(Binary::Lea, pointee, ptr);
         }
     }
 
@@ -377,20 +371,19 @@ impl MirGenerator<'_> {
         let v0 = self.operand(src);
         let v1 = self.operand(dst);
         if !self.is_long_double(src) && !self.is_long_double(dst) {
-            self.emit_binary(Binary::CvtFpToFp, v0, v1, self.operands.size(v1));
+            self.emit_binary(Binary::CvtFpToFp, v0, v1);
             return;
         }
 
-        let src_size = self.operands.size(v0);
         let v0 = self.in_memory(v0, true);
-        self.emit_unary(Unary::Fld, v0, src_size);
+        self.emit_unary(Unary::Fld, v0);
 
         let dst_size = self.operands.size(v1);
         if self.operands.is_memory(v1) {
-            self.emit_unary(Unary::Fstp, v1, dst_size);
+            self.emit_unary(Unary::Fstp, v1);
         } else {
             let slot = self.fpu_slot(0, dst_size);
-            self.emit_unary(Unary::Fstp, slot, dst_size);
+            self.emit_unary(Unary::Fstp, slot);
             self.mov_scalar(true, slot, v1);
         }
     }
@@ -418,16 +411,16 @@ impl MirGenerator<'_> {
         let new_control = self.fpu_slot(10, 2);
         let control = self.pseudo(2, false);
 
-        self.emit_unary(Unary::Fnstcw, old_control, 2);
+        self.emit_unary(Unary::Fnstcw, old_control);
         self.mov(old_control, control);
         let truncate = self.operands.imm(0xc00, 2);
-        self.emit_binary(Binary::Or, truncate, control, 2);
+        self.emit_binary(Binary::Or, truncate, control);
         self.mov(control, new_control);
 
-        self.emit_unary(Unary::Fld, src, 16);
-        self.emit_unary(Unary::Fldcw, new_control, 2);
-        self.emit_unary(Unary::Fistp, slot, size);
-        self.emit_unary(Unary::Fldcw, old_control, 2);
+        self.emit_unary(Unary::Fld, src);
+        self.emit_unary(Unary::Fldcw, new_control);
+        self.emit_unary(Unary::Fistp, slot);
+        self.emit_unary(Unary::Fldcw, old_control);
         self.mov(slot, dst);
     }
 
@@ -439,7 +432,7 @@ impl MirGenerator<'_> {
     ) {
         let size = self.operands.size(src);
         let slot = self.in_memory(src, false);
-        self.emit_unary(Unary::Fild, slot, size);
+        self.emit_unary(Unary::Fild, slot);
 
         // It was read as a signed integer.
         if !signed && size == 8 {
@@ -449,35 +442,23 @@ impl MirGenerator<'_> {
             self.jcc(CondCode::GreaterOrEq, end);
             let bias = tac::Operand::Float(2f32.powi(64));
             let bias = self.const_operand(Init::number(&bias).unwrap());
-            self.emit_unary(Unary::Fld, bias, 4);
+            self.emit_unary(Unary::Fld, bias);
             self.fpu(FpuOp::Add);
             self.emit_label(end);
         }
 
-        self.emit_unary(Unary::Fstp, dst, 16);
+        self.emit_unary(Unary::Fstp, dst);
     }
 
     // Sets the flags by comparing the left operand with the right one.
     fn cmp_fp(&mut self, ty: &TypeRef, lhs: OperandId, rhs: OperandId) {
         if is_long_double_type(ty) {
-            self.emit_unary(Unary::Fld, rhs, 16);
-            self.emit_unary(Unary::Fld, lhs, 16);
+            self.emit_unary(Unary::Fld, rhs);
+            self.emit_unary(Unary::Fld, lhs);
             self.fpu(FpuOp::Cmp);
         } else {
-            self.emit_binary(Binary::CmpFp, rhs, lhs, size_of(ty));
+            self.emit_binary(Binary::CmpFp, rhs, lhs);
         }
-    }
-
-    fn binary(&mut self, lhs: TacId, rhs: TacId, dst: TacId, op: Binary) {
-        let v0 = self.operand(lhs);
-        let v1 = self.operand(rhs);
-        let v2 = self.operand(dst);
-        debug_assert!(v1 != v2 || v0 == v2);
-        let size = self.operands.size(v2);
-
-        self.mov(v0, v2);
-        let v1 = self.low_bytes(v1, size);
-        self.emit_binary(op, v1, v2, size);
     }
 
     fn fp_binary(&mut self, op: BinaryOp, lhs: TacId, rhs: TacId, dst: TacId) {
@@ -486,8 +467,8 @@ impl MirGenerator<'_> {
         let v2 = self.operand(dst);
 
         if self.is_long_double(dst) {
-            self.emit_unary(Unary::Fld, v0, 16);
-            self.emit_unary(Unary::Fld, v1, 16);
+            self.emit_unary(Unary::Fld, v0);
+            self.emit_unary(Unary::Fld, v1);
             self.fpu(match op {
                 BinaryOp::Add => FpuOp::Add,
                 BinaryOp::Subtract => FpuOp::Sub,
@@ -495,13 +476,12 @@ impl MirGenerator<'_> {
                 BinaryOp::Divide => FpuOp::Div,
                 _ => unreachable!(),
             });
-            self.emit_unary(Unary::Fstp, v2, 16);
+            self.emit_unary(Unary::Fstp, v2);
             return;
         }
 
         debug_assert!(v1 != v2 || v0 == v2);
-        let size = self.operands.size(v2);
-        self.emit_binary(Binary::MovFp, v0, v2, size);
+        self.emit_binary(Binary::MovFp, v0, v2);
         let op = match op {
             BinaryOp::Add => Binary::AddFp,
             BinaryOp::Subtract => Binary::SubFp,
@@ -510,7 +490,7 @@ impl MirGenerator<'_> {
             BinaryOp::Xor => Binary::XorFp,
             _ => unreachable!(),
         };
-        self.emit_binary(op, v1, v2, size);
+        self.emit_binary(op, v1, v2);
     }
 
     fn int_binary(
@@ -529,24 +509,38 @@ impl MirGenerator<'_> {
             BinaryOp::And => Binary::And,
             BinaryOp::Or => Binary::Or,
             BinaryOp::Xor => Binary::Xor,
+            BinaryOp::LeftShift => Binary::Shl,
+            BinaryOp::RightShift if is_signed(ty) => Binary::Sar,
+            BinaryOp::RightShift => Binary::Shr,
             BinaryOp::Divide => {
                 return self.divide(ty, lhs, rhs, dst, Register::Rax);
             }
             BinaryOp::Modulo => {
                 return self.divide(ty, lhs, rhs, dst, Register::Rdx);
             }
-            BinaryOp::LeftShift => {
-                return self.shift(lhs, rhs, dst, Binary::Shl);
-            }
-            BinaryOp::RightShift if is_signed(ty) => {
-                return self.shift(lhs, rhs, dst, Binary::Sar);
-            }
-            BinaryOp::RightShift => {
-                return self.shift(lhs, rhs, dst, Binary::Shr);
-            }
             _ => unreachable!(),
         };
-        self.binary(lhs, rhs, dst, op);
+        let v0 = self.operand(lhs);
+        let v1 = self.operand(rhs);
+        let v2 = self.operand(dst);
+        debug_assert!(v1 != v2 || v0 == v2);
+        let size = self.operands.size(v2);
+        self.mov(v0, v2);
+
+        let is_shift = matches!(op, Binary::Shl | Binary::Shr | Binary::Sar);
+        let v1 = match self.operands[v1] {
+            Operand::Imm(count) if is_shift => {
+                let count = count & (size.max(4) as u64 * 8 - 1);
+                self.operands.imm(count, 1)
+            }
+            _ if is_shift => {
+                let cl = self.operands.reg(Register::Rcx, 1);
+                self.mov(v1, cl);
+                cl
+            }
+            _ => self.low_bytes(v1, size),
+        };
+        self.emit_binary(op, v1, v2);
     }
 
     fn unary(&mut self, op: UnaryOp, src: TacId, dst: TacId) {
@@ -563,25 +557,23 @@ impl MirGenerator<'_> {
         match op {
             UnaryOp::Complement => {
                 self.mov(v0, v1);
-                self.emit_unary(Unary::Not, v1, size);
+                self.emit_unary(Unary::Not, v1);
             }
             UnaryOp::Negate if self.is_long_double(dst) => {
-                self.emit_unary(Unary::Fld, v0, 16);
+                self.emit_unary(Unary::Fld, v0);
                 self.fpu(FpuOp::Neg);
-                self.emit_unary(Unary::Fstp, v1, 16);
+                self.emit_unary(Unary::Fstp, v1);
             }
             UnaryOp::Negate => {
                 self.mov(v0, v1);
-                self.emit_unary(Unary::Neg, v1, size);
+                self.emit_unary(Unary::Neg, v1);
             }
             UnaryOp::Truncate | UnaryOp::ZeroExt => self.mov(v0, v1),
             UnaryOp::SignExt => self.sign_extend(v0, v1),
             UnaryOp::FpToInt if self.is_long_double(src) => {
                 self.long_double_to_int(v0, v1, size)
             }
-            UnaryOp::FpToInt => {
-                self.emit_binary(Binary::CvtFpToInt, v0, v1, size)
-            }
+            UnaryOp::FpToInt => self.emit_binary(Binary::CvtFpToInt, v0, v1),
             _ => unreachable!(),
         }
     }
@@ -597,6 +589,7 @@ impl MirGenerator<'_> {
         let size = size_of(ty);
         let v0 = self.operand(lhs);
         let v1 = self.operand(rhs);
+        let v1 = self.low_bytes(v1, size);
         let v2 = self.operand(dst);
 
         let rax = self.operands.reg(Register::Rax, size);
@@ -604,36 +597,15 @@ impl MirGenerator<'_> {
 
         if is_signed(ty) {
             self.emit(Op::Cqo(size));
-            self.emit_unary(Unary::Idiv, v1, size);
+            self.emit_unary(Unary::Idiv, v1);
         } else {
             let edx = self.operands.reg(Register::Rdx, 4);
-            self.emit_binary(Binary::Xor, edx, edx, 4);
-            self.emit_unary(Unary::Div, v1, size);
+            self.emit_binary(Binary::Xor, edx, edx);
+            self.emit_unary(Unary::Div, v1);
         }
 
         let v3 = self.operands.reg(result, size);
         self.mov(v3, v2);
-    }
-
-    fn shift(&mut self, lhs: TacId, rhs: TacId, dst: TacId, op: Binary) {
-        let v0 = self.operand(lhs);
-        let v1 = self.operand(rhs);
-        let v2 = self.operand(dst);
-        debug_assert!(v1 != v2 || v0 == v2);
-        let size = self.operands.size(v2);
-
-        self.mov(v0, v2);
-
-        let count = if let Operand::Imm(count) = self.operands[v1] {
-            let count = count & (size.max(4) as u64 * 8 - 1);
-            self.operands.imm(count, 1)
-        } else {
-            let cl = self.operands.reg(Register::Rcx, 1);
-            self.mov(v1, cl);
-            cl
-        };
-
-        self.emit_binary(op, count, v2, size);
     }
 
     fn add_ptr(&mut self, lhs: TacId, rhs: TacId, scale: usize, dst: TacId) {
@@ -653,7 +625,7 @@ impl MirGenerator<'_> {
             Operand::Mem(base, off) => (base, off),
             _ => {
                 let base = self.pseudo(8, false);
-                self.emit_binary(Binary::Lea, object, base, 8);
+                self.emit_binary(Binary::Lea, object, base);
                 (base, 0)
             }
         };
@@ -663,7 +635,7 @@ impl MirGenerator<'_> {
             let scaled = self.pseudo(8, false);
             self.mov(index, scaled);
             let size = self.operands.imm(scale as u64, 8);
-            self.emit_binary(Binary::Imul, size, scaled, 8);
+            self.emit_binary(Binary::Imul, size, scaled);
             (scaled, 1)
         };
 
@@ -719,7 +691,7 @@ impl MirGenerator<'_> {
         let low = self.low_bytes(dst, 1);
         self.store_code(code, dst);
         self.setcc(parity_code, parity);
-        self.emit_binary(combine, parity, low, 1);
+        self.emit_binary(combine, parity, low);
     }
 
     fn jcc(&mut self, cond: CondCode, label: usize) {
@@ -746,7 +718,7 @@ impl MirGenerator<'_> {
     fn cmp(&mut self, src: OperandId, dst: OperandId) {
         let size = self.operands.size(dst);
         let src = self.low_bytes(src, size);
-        self.emit_binary(Binary::Cmp, src, dst, size);
+        self.emit_binary(Binary::Cmp, src, dst);
     }
 
     fn cmp_imm(&mut self, value: u64, operand: OperandId) {
@@ -760,14 +732,14 @@ impl MirGenerator<'_> {
         let operand = self.operand(src);
 
         if is_long_double_type(&ty) {
-            self.emit_unary(Unary::Fld, operand, 16);
+            self.emit_unary(Unary::Fld, operand);
             self.fpu(FpuOp::Zero);
             self.fpu(FpuOp::Cmp);
         } else if is_fp_type(&ty) {
             let size = size_of(&ty);
             let zero = self.pseudo(size, true);
-            self.emit_binary(Binary::XorFp, zero, zero, size);
-            self.emit_binary(Binary::CmpFp, operand, zero, size);
+            self.emit_binary(Binary::XorFp, zero, zero);
+            self.emit_binary(Binary::CmpFp, operand, zero);
         } else {
             self.cmp_imm(0, operand);
             return Cond::Code(CondCode::Eq);
@@ -876,7 +848,7 @@ impl MirGenerator<'_> {
         self.mov(value, offset);
         if first != 0 {
             let first = self.operands.imm(first, size);
-            self.emit_binary(Binary::Sub, first, offset, size);
+            self.emit_binary(Binary::Sub, first, offset);
         }
         self.cmp_imm(labels.len() as u64 - 1, offset);
         self.jcc(CondCode::Above, next);
@@ -885,7 +857,7 @@ impl MirGenerator<'_> {
         let name = self.tables.add_jumps(inits);
         let table = self.operands.add(Operand::Sym(name, 0), 8);
         let base = self.pseudo(8, false);
-        self.emit_binary(Binary::Lea, table, base, 8);
+        self.emit_binary(Binary::Lea, table, base);
         let index = self.pseudo(8, false);
         self.mov(offset, index);
         let entry = Operand::Idx {
@@ -897,7 +869,7 @@ impl MirGenerator<'_> {
         let entry = self.operands.add(entry, 4);
         let target = self.pseudo(8, false);
         self.sign_extend(entry, target);
-        self.emit_binary(Binary::Add, base, target, 8);
+        self.emit_binary(Binary::Add, base, target);
 
         labels.sort();
         labels.dedup();
@@ -973,12 +945,7 @@ impl MirGenerator<'_> {
         if self.is_long_double(dst) {
             self.int_to_long_double(v0, v1, signed);
         } else {
-            self.emit_binary(
-                Binary::CvtIntToFp,
-                v0,
-                v1,
-                self.operands.size(v0),
-            );
+            self.emit_binary(Binary::CvtIntToFp, v0, v1);
         }
     }
 
@@ -1132,7 +1099,7 @@ impl MirGenerator<'_> {
                 v0
             };
             let v0 = self.low_bytes(v0, 8);
-            self.emit_unary(Unary::Push, v0, 8);
+            self.emit_unary(Unary::Push, v0);
             return;
         }
 
@@ -1179,7 +1146,7 @@ impl MirGenerator<'_> {
         if returns_in_memory && let Some(dst) = dst {
             let v0 = self.operand(dst);
             let rdi = self.operands.reg(Register::Rdi, 8);
-            self.emit_binary(Binary::Lea, v0, rdi, 8);
+            self.emit_binary(Binary::Lea, v0, rdi);
             used.push(Register::Rdi);
         }
 
@@ -1214,7 +1181,7 @@ impl MirGenerator<'_> {
                 Some(dst) => self.operand(dst),
                 None => self.fpu_slot(0, 16),
             };
-            self.emit_unary(Unary::Fstp, v0, 16);
+            self.emit_unary(Unary::Fstp, v0);
         } else if let Some(dst) = dst
             && !returns_in_memory
         {
@@ -1234,7 +1201,7 @@ impl MirGenerator<'_> {
 
         let v0 = self.operand(value);
         if returns_long_double(ty) {
-            self.emit_unary(Unary::Fld, v0, 16);
+            self.emit_unary(Unary::Fld, v0);
             self.emit(Op::Ret(Vec::new()));
             return;
         }
@@ -1435,7 +1402,7 @@ impl MirGenerator<'_> {
             [("overflow_arg_area", stack), ("reg_save_area", area)]
         {
             let address = self.pseudo(8, false);
-            self.emit_binary(Binary::Lea, value, address, 8);
+            self.emit_binary(Binary::Lea, value, address);
             let v1 = self.va_list_member(list, member);
             self.mov(address, v1);
         }
@@ -1485,10 +1452,10 @@ impl MirGenerator<'_> {
                 let (_, _, step, _) = kinds[kind];
                 let address = self.pseudo(8, false);
                 self.mov(base, address);
-                self.emit_binary(Binary::Add, offsets[kind], address, 8);
+                self.emit_binary(Binary::Add, offsets[kind], address);
                 self.copy_arg_part(ty, address, dst, idx);
                 let step = self.operands.imm(step as u64, 8);
-                self.emit_binary(Binary::Add, step, offsets[kind], 8);
+                self.emit_binary(Binary::Add, step, offsets[kind]);
             }
 
             for ((class, member, ..), offset) in kinds.into_iter().zip(offsets)
@@ -1511,15 +1478,15 @@ impl MirGenerator<'_> {
         let align = alignment_of(ty);
         if align > 8 {
             let bias = self.operands.imm(align as u64 - 1, 8);
-            self.emit_binary(Binary::Add, bias, address, 8);
+            self.emit_binary(Binary::Add, bias, address);
             let mask = self.operands.imm(-(align as i64) as u64, 8);
-            self.emit_binary(Binary::And, mask, address, 8);
+            self.emit_binary(Binary::And, mask, address);
         }
 
         let v0 = self.operands.mem(address, 0, size_of(ty));
         self.copy(ty, v0, dst);
         let size = self.operands.imm(stack_arg_size(ty) as u64, 8);
-        self.emit_binary(Binary::Add, size, address, 8);
+        self.emit_binary(Binary::Add, size, address);
         self.mov(address, stack);
         self.emit_label(end);
     }

@@ -86,8 +86,10 @@ fn unary_name(op: Unary, size: usize) -> String {
     format!("{name}{suffix}")
 }
 
-fn binary_name(op: Binary, src: usize, dst: usize, size: usize) -> String {
-    let (int, fp) = (int_suffix(size), fp_suffix(size));
+fn binary_name(op: Binary, src: usize, dst: usize) -> String {
+    // An integer being converted is the only one which isn't written.
+    let int_size = if op == Binary::CvtIntToFp { src } else { dst };
+    let (int, fp) = (int_suffix(int_size), fp_suffix(dst));
     match op {
         Binary::Lea => format!("lea{int}"),
         Binary::Mov => format!("mov{int}"),
@@ -121,13 +123,14 @@ fn binary_name(op: Binary, src: usize, dst: usize, size: usize) -> String {
 fn fmt_op(operands: &Operands, op: &Op) -> String {
     let fmt = |id: &OperandId| fmt_operand(operands, *id);
     match op {
-        Op::Unary(op, operand, size) => {
-            format!("{} {}", unary_name(*op, *size), fmt(operand))
+        Op::Unary(op, operand) => {
+            let name = unary_name(*op, operands.size(*operand));
+            format!("{name} {}", fmt(operand))
         }
-        Op::Binary(op, src, dst, size) => {
+        Op::Binary(op, src, dst) => {
             let (src_size, dst_size) =
                 (operands.size(*src), operands.size(*dst));
-            let name = binary_name(*op, src_size, dst_size, *size);
+            let name = binary_name(*op, src_size, dst_size);
             format!("{name} {}, {}", fmt(src), fmt(dst))
         }
         Op::Setcc(cond, dst) => format!("set{cond} {}", fmt(dst)),

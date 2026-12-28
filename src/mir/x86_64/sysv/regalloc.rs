@@ -137,12 +137,10 @@ impl Nodes<'_> {
 
         match op {
             // The result is zero whatever it was before.
-            Op::Binary(Binary::Xor | Binary::XorFp, src, dst, _)
-                if src == dst =>
-            {
+            Op::Binary(Binary::Xor | Binary::XorFp, src, dst) if src == dst => {
                 self.write(*dst, &mut info);
             }
-            Op::Binary(op, src, dst, _) => {
+            Op::Binary(op, src, dst) => {
                 self.read(*src, &mut info);
                 let is_move = matches!(
                     op,
@@ -165,7 +163,7 @@ impl Nodes<'_> {
                     info.copy = self.node(*src).zip(self.node(*dst));
                 }
             }
-            Op::Unary(op, operand, _) => match op {
+            Op::Unary(op, operand) => match op {
                 Unary::Not | Unary::Neg => {
                     self.read(*operand, &mut info);
                     self.write(*operand, &mut info);
