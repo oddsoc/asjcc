@@ -635,8 +635,13 @@ impl MirGenerator<'_> {
         } else {
             let scaled = self.pseudo(8, false);
             self.mov(index, scaled);
-            let size = self.operands.imm(scale as u64, 8);
-            self.emit_binary(Binary::Imul, size, scaled);
+            if scale.is_power_of_two() {
+                let count = self.operands.imm(scale.ilog2() as u64, 1);
+                self.emit_binary(Binary::Shl, count, scaled);
+            } else {
+                let size = self.operands.imm(scale as u64, 8);
+                self.emit_binary(Binary::Imul, size, scaled);
+            }
             (scaled, 1)
         };
 

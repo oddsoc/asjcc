@@ -54,7 +54,8 @@ check_programs() {
 # Each optimisation has to work without the others.
 check_each_optimisation() {
     local option
-    for option in --inline-functions --fold-constants --eliminate-unreachable-code \
+    for option in --inline-functions --fold-constants --simplify-arithmetic \
+        --eliminate-unreachable-code \
         --propagate-copies --eliminate-dead-stores; do
         check tests/portable/values.c $option
     done

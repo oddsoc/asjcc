@@ -24,6 +24,7 @@
 mod constant_folding;
 mod copy_propagation;
 mod dead_stores;
+mod simpler_arithmetic;
 mod unreachable_code;
 
 use std::collections::HashMap;
@@ -38,6 +39,7 @@ pub struct Optimisations {
     // This is done before the others, by air::inline.
     pub inline_functions: bool,
     pub fold_constants: bool,
+    pub simplify_arithmetic: bool,
     pub eliminate_unreachable_code: bool,
     pub propagate_copies: bool,
     pub eliminate_dead_stores: bool,
@@ -48,6 +50,7 @@ impl Optimisations {
         Self {
             inline_functions: true,
             fold_constants: true,
+            simplify_arithmetic: true,
             eliminate_unreachable_code: true,
             propagate_copies: true,
             eliminate_dead_stores: true,
@@ -221,14 +224,20 @@ fn optimise_function(
         if options.fold_constants {
             changed |= constant_folding::run(tac, body);
         }
+        let has_new_vars =
+            options.simplify_arithmetic && simpler_arithmetic::run(tac, body);
+        changed |= has_new_vars;
         if options.eliminate_unreachable_code {
             changed |= unreachable_code::run(tac, body);
         }
         // Once nothing uses its address, a variable can be split into values.
         let old_aliased = std::mem::take(&mut vars.aliased);
         vars.find_aliased(tac, body);
-        if vars.aliased != old_aliased {
+        let can_split = vars.aliased != old_aliased;
+        if can_split {
             ssa::build_function(tac, params, body);
+        }
+        if can_split || has_new_vars {
             vars = Vars::new(tac, params, body);
         }
         if options.propagate_copies {

@@ -88,6 +88,16 @@ fn constant(tac: &TacArena, id: TacId) -> Option<Const> {
     }
 }
 
+// The value of an integer constant, extended to 64 bits.
+pub(super) fn int_constant(tac: &TacArena, id: TacId) -> Option<u64> {
+    match constant(tac, id)? {
+        Const::Int { bits, size } => {
+            Some(extend(bits, size, is_signed(&tac.operand_type(id))))
+        }
+        _ => None,
+    }
+}
+
 fn fold_binary(
     op: BinaryOp,
     ty: &TypeRef,

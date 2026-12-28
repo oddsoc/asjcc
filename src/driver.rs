@@ -89,6 +89,9 @@ Options:
   --inline-functions Put short functions where they're called, unless -g is
                      used
   --fold-constants   Evaluate constant expressions
+  --simplify-arithmetic
+                     Use shifts instead of multiplying or dividing, where
+                     possible
   --eliminate-unreachable-code
                      Remove code which can never run
   --propagate-copies Use the source of a copy in its place
@@ -149,6 +152,9 @@ pub fn parse_args(args: &[String]) -> (Vec<PathBuf>, Config) {
             "--optimize" => config.optimise = Optimisations::all(),
             "--inline-functions" => config.optimise.inline_functions = true,
             "--fold-constants" => config.optimise.fold_constants = true,
+            "--simplify-arithmetic" => {
+                config.optimise.simplify_arithmetic = true
+            }
             "--eliminate-unreachable-code" => {
                 config.optimise.eliminate_unreachable_code = true
             }
