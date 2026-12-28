@@ -43,7 +43,7 @@ impl Pass for Analyser {
         id: AstId,
     ) -> Result<(), Error> {
         let AstStage { arena, symtab, .. } = stage;
-        let is_in = |kinds| symtab.upto_any(arena[id].scope, kinds).is_some();
+        let is_in = |kinds| symtab.upto(arena[id].scope, kinds).is_some();
 
         let error = match &arena[id].kind {
             AstKind::Identifier { name, .. }
@@ -77,15 +77,13 @@ impl Pass for Analyser {
     ) -> Result<(), Error> {
         let AstStage { arena, symtab, .. } = stage;
         let scope = arena[id].scope;
-        let is_in = |kinds| symtab.upto_any(scope, kinds).is_some();
+        let is_in = |kinds| symtab.upto(scope, kinds).is_some();
 
         let error = match &arena[id].kind {
-            AstKind::Break { .. }
-                if !is_in(&[ScopeKind::Loop, ScopeKind::Switch]) =>
-            {
+            AstKind::Break if !is_in(&[ScopeKind::Loop, ScopeKind::Switch]) => {
                 SemanticError::BreakNotInALoopOrSwitch
             }
-            AstKind::Continue { .. } if !is_in(&[ScopeKind::Loop]) => {
+            AstKind::Continue if !is_in(&[ScopeKind::Loop]) => {
                 SemanticError::ContinueNotInALoop
             }
             AstKind::GoTo { label } => {

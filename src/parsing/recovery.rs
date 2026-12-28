@@ -85,10 +85,10 @@ impl Parser<'_, '_> {
 
         while !self.eof() {
             let is_last = self.state.parens <= start.parens + 1;
-            let is_close = is_last && self.next_is(Tag::RightParen);
+            let is_close = is_last && peek!(self, Tag::RightParen);
             // There's no ) if the body has started.
             let is_end = is_close
-                || self.next_is(Tag::LeftBrace)
+                || peek!(self, Tag::LeftBrace)
                 || self.is_statement_keyword();
 
             if is_end {
@@ -99,8 +99,8 @@ impl Parser<'_, '_> {
                 self.state.parens = start.parens;
                 return Ok(());
             }
-            if self.next_is(Tag::RightBrace)
-                || (!is_for && self.next_is(Tag::Semicolon))
+            if peek!(self, Tag::RightBrace)
+                || (!is_for && peek!(self, Tag::Semicolon))
             {
                 break;
             }
@@ -121,14 +121,14 @@ impl Parser<'_, '_> {
         while !self.eof() && self.state.braces >= start.braces {
             if self.state.braces == start.braces {
                 let is_comma = self.state.parens <= start.parens
-                    && self.next_is(Tag::Comma);
+                    && peek!(self, Tag::Comma);
 
-                if is_comma || self.next_is(Tag::Semicolon) {
+                if is_comma || peek!(self, Tag::Semicolon) {
                     self.report(error, start);
                     self.state.parens = start.parens;
                     return Ok(());
                 }
-                if self.next_is(Tag::RightBrace) || self.starts_another(start) {
+                if peek!(self, Tag::RightBrace) || self.starts_another(start) {
                     break;
                 }
             }
@@ -165,6 +165,7 @@ impl Parser<'_, '_> {
         start: &Start,
     ) -> Result<(), Error> {
         self.advance()
+            .map(|_| ())
             .inspect_err(|_| self.report(error.clone(), start))
     }
 
@@ -190,7 +191,7 @@ impl Parser<'_, '_> {
     // to be from a missing }, so it's treated as though it's outside.
     fn is_nested_function(&self, error: &Error) -> bool {
         self.state.braces > 0
-            && self.next_is(Tag::LeftBrace)
+            && peek!(self, Tag::LeftBrace)
             && matches!(
                 error.class,
                 ErrorClass::Symbolic(
@@ -253,12 +254,12 @@ impl Parser<'_, '_> {
         // Whether these are the braces around some statements.
         let mut is_body = false;
 
-        while let Some(tag) = self.next_tag() {
+        while !self.eof() {
             let is_outside = self.state.braces <= start.braces;
             let mut is_end = false;
 
             if is_outside {
-                match tag {
+                match self.next_tag() {
                     Tag::Semicolon => is_end = true,
                     Tag::RightBrace if is_top => is_end = true,
                     Tag::RightBrace => return Ok(()),
@@ -293,7 +294,7 @@ impl Parser<'_, '_> {
         self.next_offset() != start.offset
             && self.state.parens <= start.parens
             && (self.is_declspec()
-                || self.next_is(Tag::StaticAssert)
+                || peek!(self, Tag::StaticAssert)
                 || (start.braces > 0 && self.is_statement_keyword()))
     }
 
@@ -305,27 +306,21 @@ impl Parser<'_, '_> {
         }
     }
 
-    fn next_is(&self, tag: Tag) -> bool {
-        self.next_tag() == Some(&tag)
-    }
-
     fn is_statement_keyword(&self) -> bool {
         matches!(
             self.next_tag(),
-            Some(
-                Tag::Return
-                    | Tag::If
-                    | Tag::Else
-                    | Tag::While
-                    | Tag::For
-                    | Tag::Do
-                    | Tag::Switch
-                    | Tag::GoTo
-                    | Tag::Break
-                    | Tag::Continue
-                    | Tag::Case
-                    | Tag::Default
-            )
+            Tag::Return
+                | Tag::If
+                | Tag::Else
+                | Tag::While
+                | Tag::For
+                | Tag::Do
+                | Tag::Switch
+                | Tag::GoTo
+                | Tag::Break
+                | Tag::Continue
+                | Tag::Case
+                | Tag::Default
         )
     }
 
@@ -341,10 +336,7 @@ impl Parser<'_, '_> {
     }
 
     fn continues_expr(&self) -> bool {
-        matches!(
-            self.next_tag(),
-            Some(Tag::Comma | Tag::RightParen | Tag::RightBracket)
-        )
+        peek!(self, Tag::Comma | Tag::RightParen | Tag::RightBracket)
     }
 
     fn could_be_declaration(&self) -> bool {
@@ -354,14 +346,10 @@ impl Parser<'_, '_> {
                 .is_some_and(|token| matches!(token.tag, Tag::Identifier))
         };
         self.is_declspec()
-            || self.next_is(Tag::StaticAssert)
+            || peek!(self, Tag::StaticAssert)
             || (is_name(&self.state.tokens[1])
                 && is_name(&self.state.tokens[2]))
-            || self.next_is(Tag::Extension)
-    }
-
-    fn next_tag(&self) -> Option<&Tag> {
-        self.state.tokens[1].as_ref().map(|token| &token.tag)
+            || peek!(self, Tag::Extension)
     }
 
     fn next_offset(&self) -> Option<usize> {

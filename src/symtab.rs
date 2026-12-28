@@ -25,25 +25,23 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::ast::*;
-use crate::errors::{
-    Error,
-    ErrorClass::{Parsing, Symbolic},
-    ParsingError, SymbolError, error_at,
-};
+use crate::errors::{Error, ParsingError, SymbolError, error_at};
 use crate::tokenising::Token;
 use crate::types::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScopeId(pub usize);
 
+pub const FILE_SCOPE: ScopeId = ScopeId(0);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SymId(pub usize);
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct SymTab {
-    pub arena: Vec<Symbol>,
-    pub entries: HashMap<String, Vec<SymId>>,
-    pub scopes: ScopeArena,
+    arena: Vec<Symbol>,
+    entries: HashMap<String, Vec<SymId>>,
+    scopes: Vec<Scope>,
     // Every enum which has been defined, and where.
     pub enums: Vec<(ScopeId, TypeRef)>,
 }
@@ -64,26 +62,26 @@ impl SymTab {
         SymTab {
             arena: Vec::new(),
             entries: HashMap::new(),
-            scopes: ScopeArena::new(),
+            scopes: vec![Scope::new(None, ScopeKind::File)],
             enums: Vec::new(),
         }
     }
 
     fn best_def_from(&self, syms: &[SymId]) -> Option<SymId> {
-        let find = |definition: Definition| {
-            syms.iter()
-                .copied()
-                .find(|id| self[*id].definition.as_ref() == Some(&definition))
+        let find = |definition| {
+            let is_match = |id: &&SymId| self[**id].definition == definition;
+            syms.iter().find(is_match).copied()
         };
 
-        find(Definition::Concrete).or_else(|| find(Definition::Tentative))
+        find(Some(Definition::Concrete))
+            .or_else(|| find(Some(Definition::Tentative)))
     }
 
     // Adds a symbol, which its scope knows by the name it was declared with.
     fn add_sym(&mut self, sym: Symbol, declared_name: &str) -> SymId {
         let id = SymId(self.arena.len());
 
-        self.scopes.arena[sym.at_scope.0]
+        self[sym.at_scope]
             .name_map
             .insert(declared_name.to_string(), sym.name.clone());
         self.entries.entry(sym.name.clone()).or_default().push(id);
@@ -111,13 +109,13 @@ impl std::ops::Index<ScopeId> for SymTab {
     type Output = Scope;
 
     fn index(&self, id: ScopeId) -> &Scope {
-        &self.scopes.arena[id.0]
+        &self.scopes[id.0]
     }
 }
 
 impl std::ops::IndexMut<ScopeId> for SymTab {
     fn index_mut(&mut self, id: ScopeId) -> &mut Scope {
-        &mut self.scopes.arena[id.0]
+        &mut self.scopes[id.0]
     }
 }
 
@@ -174,7 +172,7 @@ pub struct Symbol {
     pub is_thread_local: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Definition {
     Tentative,
     Concrete,
@@ -195,12 +193,6 @@ pub enum StorageClass {
     Typedef,
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct ScopeArena {
-    pub arena: Vec<Scope>,
-    next_id: usize,
-}
-
 impl Scope {
     fn new(parent: Option<ScopeId>, kind: ScopeKind) -> Self {
         Scope {
@@ -213,76 +205,33 @@ impl Scope {
     }
 }
 
-impl ScopeArena {
-    pub fn new() -> Self {
-        let arena = vec![Scope::new(None, ScopeKind::File)];
-        ScopeArena { arena, next_id: 1 }
-    }
-
-    pub fn open(&mut self, id: ScopeId, kind: ScopeKind) -> ScopeId {
-        let new_id = ScopeId(self.next_id);
-        self.next_id += 1;
-
-        self.arena.push(Scope::new(Some(id), kind));
-        new_id
-    }
-
-    pub fn close(&self, id: ScopeId) -> ScopeId {
-        self.parent_of(id)
+impl SymTab {
+    pub fn open_scope(&mut self, id: ScopeId, kind: ScopeKind) -> ScopeId {
+        self.scopes.push(Scope::new(Some(id), kind));
+        ScopeId(self.scopes.len() - 1)
     }
 
     pub fn parent_of(&self, id: ScopeId) -> ScopeId {
-        assert!(self.arena[id.0].kind != ScopeKind::File);
-        self.arena[id.0]
-            .parent
-            .expect("non-file scope must have a parent")
-    }
-
-    pub fn parents(&self) -> Vec<Option<ScopeId>> {
-        self.arena.iter().map(|scope| scope.parent).collect()
+        self[id].parent.expect("non-file scope must have a parent")
     }
 
     pub fn has_parent(&self, id: ScopeId) -> bool {
-        self.arena[id.0].parent.is_some()
+        self[id].parent.is_some()
+    }
+
+    // The scope which each one is in.
+    pub fn scope_parents(&self) -> Vec<Option<ScopeId>> {
+        self.scopes.iter().map(|scope| scope.parent).collect()
     }
 
     // A scope and those which it's in, from the inside out.
-    fn enclosing(&self, id: ScopeId) -> impl Iterator<Item = &Scope> {
-        std::iter::successors(Some(&self.arena[id.0]), |scope| {
-            scope.parent.map(|parent| &self.arena[parent.0])
-        })
+    fn enclosing(&self, id: ScopeId) -> impl Iterator<Item = ScopeId> {
+        std::iter::successors(Some(id), |&id| self[id].parent)
     }
 
-    pub fn kind_of(&self, id: ScopeId) -> ScopeKind {
-        self.arena[id.0].kind
-    }
-
-    pub fn upto(&self, id: ScopeId, kind: ScopeKind) -> Option<ScopeId> {
-        self.upto_any(id, &[kind])
-    }
-
-    pub fn upto_any(
-        &self,
-        mut id: ScopeId,
-        kinds: &[ScopeKind],
-    ) -> Option<ScopeId> {
-        loop {
-            if kinds.contains(&self.kind_of(id)) {
-                return Some(id);
-            }
-            if self.has_parent(id) {
-                id = self.parent_of(id);
-            } else {
-                return None;
-            }
-        }
-    }
-
-    pub fn upto_top(&self, mut id: ScopeId) -> ScopeId {
-        while self.kind_of(id) != ScopeKind::File {
-            id = self.parent_of(id);
-        }
-        id
+    pub fn upto(&self, id: ScopeId, kinds: &[ScopeKind]) -> Option<ScopeId> {
+        self.enclosing(id)
+            .find(|&id| kinds.contains(&self[id].kind))
     }
 
     pub fn add_label(
@@ -292,88 +241,22 @@ impl ScopeArena {
         stmt: AstId,
         token: Token,
     ) -> Result<(), Error> {
-        assert!(self.kind_of(id) != ScopeKind::File);
-
-        let fn_scope = self
-            .upto(id, ScopeKind::Function)
+        let function = self
+            .upto(id, &[ScopeKind::Function])
             .expect("label must be inside a function scope");
+        let labels = &mut self[function].labels;
 
-        if self.arena[fn_scope.0].labels.contains_key(name) {
-            Err(error_at(
-                token.loc,
-                Parsing(ParsingError::LabelAlreadyDefined(name.to_string())),
-            ))
-        } else {
-            self.arena[fn_scope.0].labels.insert(name.to_string(), stmt);
-            Ok(())
+        if labels.contains_key(name) {
+            let error = ParsingError::LabelAlreadyDefined(name.to_string());
+            return Err(error_at(token.loc, error));
         }
+        labels.insert(name.to_string(), stmt);
+        Ok(())
     }
 
     pub fn get_label(&self, id: ScopeId, name: &str) -> Option<AstId> {
-        self.upto(id, ScopeKind::Function)
-            .and_then(|s| self.arena[s.0].labels.get(name).copied())
-    }
-}
-
-impl std::ops::Index<ScopeId> for ScopeArena {
-    type Output = Scope;
-
-    fn index(&self, id: ScopeId) -> &Scope {
-        &self.arena[id.0]
-    }
-}
-
-impl std::ops::IndexMut<ScopeId> for ScopeArena {
-    fn index_mut(&mut self, id: ScopeId) -> &mut Scope {
-        &mut self.arena[id.0]
-    }
-}
-
-impl SymTab {
-    pub fn open_scope(&mut self, id: ScopeId, kind: ScopeKind) -> ScopeId {
-        self.scopes.open(id, kind)
-    }
-
-    pub fn close_scope(&self, id: ScopeId) -> ScopeId {
-        self.scopes.close(id)
-    }
-
-    pub fn parent_of(&self, id: ScopeId) -> ScopeId {
-        self.scopes.parent_of(id)
-    }
-
-    pub fn has_parent(&self, id: ScopeId) -> bool {
-        self.scopes.has_parent(id)
-    }
-
-    pub fn upto(&self, id: ScopeId, kind: ScopeKind) -> Option<ScopeId> {
-        self.scopes.upto(id, kind)
-    }
-
-    pub fn upto_any(
-        &self,
-        id: ScopeId,
-        kinds: &[ScopeKind],
-    ) -> Option<ScopeId> {
-        self.scopes.upto_any(id, kinds)
-    }
-
-    pub fn upto_top(&self, id: ScopeId) -> ScopeId {
-        self.scopes.upto_top(id)
-    }
-
-    pub fn add_label(
-        &mut self,
-        id: ScopeId,
-        name: &str,
-        stmt: AstId,
-        token: Token,
-    ) -> Result<(), Error> {
-        self.scopes.add_label(id, name, stmt, token)
-    }
-
-    pub fn get_label(&self, id: ScopeId, name: &str) -> Option<AstId> {
-        self.scopes.get_label(id, name)
+        let function = self.upto(id, &[ScopeKind::Function])?;
+        self[function].labels.get(name).copied()
     }
 
     // Returns nothing if the tag is already that of an enum.
@@ -383,15 +266,10 @@ impl SymTab {
         name: &str,
         is_union: bool,
     ) -> Option<StructRef> {
-        let tag = self.scopes.arena[id.0]
-            .tags
-            .entry(name.to_string())
-            .or_insert_with(|| {
-                TagDef::Struct(Rc::new(StructType::new(
-                    Some(name.to_string()),
-                    is_union,
-                )))
-            });
+        let tag = self[id].tags.entry(name.to_string()).or_insert_with(|| {
+            let name = Some(name.to_string());
+            TagDef::Struct(Rc::new(StructType::new(name, is_union)))
+        });
 
         match tag {
             TagDef::Struct(def) => Some(def.clone()),
@@ -402,7 +280,7 @@ impl SymTab {
     // The type checker goes through the file again from the start, and has to
     // notice when a struct is used before its definition.
     pub fn reset_struct_tags(&self) {
-        for scope in &self.scopes.arena {
+        for scope in &self.scopes {
             for tag in scope.tags.values() {
                 if let TagDef::Struct(def) = tag {
                     def.set_complete(false);
@@ -418,7 +296,7 @@ impl SymTab {
         name: &str,
         ty: &TypeRef,
     ) -> bool {
-        let tags = &mut self.scopes.arena[id.0].tags;
+        let tags = &mut self[id].tags;
 
         if tags.contains_key(name) {
             false
@@ -429,235 +307,173 @@ impl SymTab {
     }
 
     pub fn get_tag(&self, id: ScopeId, name: &str) -> Option<TagDef> {
-        self.scopes
-            .enclosing(id)
-            .find_map(|scope| scope.tags.get(name))
+        self.enclosing(id)
+            .find_map(|scope| self[scope].tags.get(name))
             .cloned()
     }
 
     pub fn current_scope_decl(&self, id: ScopeId, name: &str) -> Option<SymId> {
-        let sc = &self.scopes.arena[id.0];
-        let unique = sc.name_map.get(name)?;
-        self.decl(unique)
+        self.decl(self[id].name_map.get(name)?)
     }
 
-    fn determine_linkage(
-        &self,
-        id: ScopeId,
-        kind: SymKind,
-        storage_class: &Option<StorageClass>,
-    ) -> Option<Linkage> {
-        if matches!(kind, SymKind::Enumerator | SymKind::Typedef) {
-            return None;
-        }
+    fn determine_linkage(&self, decl: &SymDecl) -> Option<Linkage> {
+        let is_file = self[decl.id].kind == ScopeKind::File;
+        let is_function = decl.kind == SymKind::Function;
 
-        match storage_class {
-            Some(StorageClass::Static) => {
-                if self.scopes.kind_of(id) == ScopeKind::File {
-                    Some(Linkage::Internal)
-                } else {
-                    None
-                }
-            }
-            Some(StorageClass::Extern) => Some(Linkage::External),
-            Some(
-                StorageClass::Auto
-                | StorageClass::Register
-                | StorageClass::Typedef,
-            ) => {
-                assert!(self.scopes.kind_of(id) != ScopeKind::File);
+        match decl.storage_class {
+            _ if matches!(
+                decl.kind,
+                SymKind::Enumerator | SymKind::Typedef
+            ) =>
+            {
                 None
             }
-            None => {
-                if self.scopes.kind_of(id) == ScopeKind::File
-                    || matches!(kind, SymKind::Function)
-                {
-                    Some(Linkage::External)
-                } else {
-                    None
-                }
-            }
+            Some(StorageClass::Extern) => Some(Linkage::External),
+            Some(StorageClass::Static) if is_file => Some(Linkage::Internal),
+            None if is_file || is_function => Some(Linkage::External),
+            _ => None,
         }
     }
 
     pub fn declare_sym(&mut self, decl: SymDecl<'_>) -> Result<SymId, Error> {
-        if matches!(decl.storage_class, Some(StorageClass::Static))
-            && self.scopes.has_parent(decl.id)
-            && matches!(decl.kind, SymKind::Function)
-        {
-            return Err(error_at(
-                decl.token.loc,
-                Symbolic(SymbolError::InvalidStorageClassForFunction(
-                    decl.name.to_string(),
-                )),
-            ));
-        }
+        let is_file = !self.has_parent(decl.id);
+        let name = || decl.name.to_string();
 
-        if matches!(
-            decl.storage_class,
-            Some(StorageClass::Auto | StorageClass::Register)
-        ) && !self.scopes.has_parent(decl.id)
-        {
-            return Err(error_at(
-                decl.token.loc,
-                Parsing(ParsingError::InvalidStorageClass),
-            ));
-        }
-
-        let linkage =
-            self.determine_linkage(decl.id, decl.kind, &decl.storage_class);
-
-        match linkage {
-            Some(linkage) => self.add_linked_sym(decl, linkage),
-            None => self.add_local_sym(decl),
-        }
-    }
-
-    fn add_linked_sym(
-        &mut self,
-        decl: SymDecl<'_>,
-        linkage: Linkage,
-    ) -> Result<SymId, Error> {
-        let SymDecl {
-            id,
-            name,
-            kind,
-            storage_class,
-            definition,
-            node,
-            token,
-        } = decl;
-
-        if let Some(Definition::Concrete) = definition {
-            if self.scopes.has_parent(id) {
-                return Err(invalid_storage(
-                    token,
-                    format!("extern definition of {} not allowed here", name),
-                ));
+        match decl.storage_class {
+            Some(StorageClass::Static)
+                if !is_file && decl.kind == SymKind::Function =>
+            {
+                return Err(invalid_storage(decl.token, name()));
             }
-            if self.has_concrete_def(name) {
-                return Err(symbol_error(
-                    token,
-                    SymbolError::MultipleDefinitions(name.to_string()),
-                ));
+            Some(StorageClass::Auto | StorageClass::Register) if is_file => {
+                let error = ParsingError::InvalidStorageClass;
+                return Err(error_at(decl.token.loc, error));
             }
-            if let Some(def) = self.def(name)
-                && let Some(StorageClass::Static) = self[def].storage_class
+            _ => {}
+        }
+
+        let mut linkage = self.determine_linkage(&decl);
+        let mut storage_class = decl.storage_class;
+        let mut unique_name = name();
+
+        if linkage.is_some() {
+            self.check_linked(&decl, linkage, decl.definition)?;
+
+            if storage_class.is_none()
+                && decl.kind != SymKind::Function
+                && let Some(sym) = self.current_scope_decl(decl.id, decl.name)
+                && self[sym].linkage == Some(Linkage::Internal)
             {
                 return Err(invalid_storage(
-                    token,
+                    decl.token,
                     format!(
-                        "non-static declaration of '{}' follows static declaration",
-                        name
+                        "extern declaration of {} follows declaration with \
+                         internal linkage",
+                        decl.name
                     ),
                 ));
             }
-        }
-
-        if linkage == Linkage::Internal
-            && let Some(existing) = self.decl(name)
-            && let Some(Linkage::External) = self[existing].linkage
-        {
-            return Err(invalid_storage(
-                token,
-                format!(
-                    "static declaration of '{}' follows non-static declaration",
-                    name
-                ),
-            ));
-        }
-
-        if let Some(decl) = self.current_scope_decl(id, name) {
-            match self[decl].linkage {
-                Some(Linkage::Internal)
-                    if storage_class.is_none() && kind != SymKind::Function =>
-                {
-                    return Err(invalid_storage(
-                        token,
-                        format!(
-                            "extern declaration of {} follows declaration with \
-                                     internal linkage",
-                            name
-                        ),
-                    ));
-                }
-                None => {
-                    return Err(invalid_storage(
-                        token,
-                        format!(
-                            "extern declaration of {} follows declaration with no \
-                                 linkage",
-                            name
-                        ),
-                    ));
-                }
-                _ => {}
+            if let Some(existing) = self.decl(decl.name) {
+                linkage = self[existing].linkage;
+                storage_class = self[existing].storage_class;
             }
+        } else if self[decl.id].name_map.contains_key(decl.name) {
+            return Err(multiple_definitions(&decl));
+        } else {
+            unique_name = format!("{}.{}", decl.name, decl.id.0);
         }
-
-        let (final_linkage, final_storage_class) =
-            if let Some(existing) = self.decl(name) {
-                (self[existing].linkage, self[existing].storage_class)
-            } else {
-                (Some(linkage), storage_class)
-            };
 
         let sym = Symbol {
-            at_scope: id,
-            kind,
-            name: name.to_string(),
-            node,
-            linkage: final_linkage,
-            storage_class: final_storage_class,
-            definition,
+            at_scope: decl.id,
+            kind: decl.kind,
+            name: unique_name,
+            node: decl.node,
+            linkage,
+            storage_class,
+            definition: decl.definition,
             is_inline: false,
             alignment: 0,
             is_thread_local: false,
         };
-        Ok(self.add_sym(sym, name))
+        Ok(self.add_sym(sym, decl.name))
     }
 
-    fn add_local_sym(&mut self, decl: SymDecl<'_>) -> Result<SymId, Error> {
-        let SymDecl {
-            id,
-            name,
-            kind,
-            storage_class,
-            definition,
-            node,
-            token,
-        } = decl;
+    // Checks that a declaration or a definition of something with linkage goes
+    // with those which there have been already.
+    fn check_linked(
+        &self,
+        decl: &SymDecl<'_>,
+        linkage: Option<Linkage>,
+        definition: Option<Definition>,
+    ) -> Result<(), Error> {
+        let name = decl.name;
+        let invalid = |reason| Err(invalid_storage(decl.token, reason));
 
-        if self.scopes.arena[id.0].name_map.contains_key(name) {
-            return Err(symbol_error(
-                token,
-                SymbolError::MultipleDefinitions(name.to_string()),
-            ));
-        }
-
-        if let Some(sym) = self.get_sym(id, name) {
-            let s = &self[sym];
-            if s.linkage.is_some() && s.at_scope == id {
-                return Err(symbol_error(
-                    token,
-                    SymbolError::RedeclarationWithNoLinkage(name.to_string()),
+        if definition == Some(Definition::Concrete) {
+            if self.has_parent(decl.id) {
+                return invalid(format!(
+                    "extern definition of {name} not allowed here"
+                ));
+            }
+            if self.has_concrete_def(name) {
+                return Err(multiple_definitions(decl));
+            }
+            if linkage == Some(Linkage::External)
+                && let Some(def) = self.def(name)
+                && self[def].storage_class == Some(StorageClass::Static)
+            {
+                return invalid(format!(
+                    "non-static declaration of '{name}' follows static \
+                     declaration"
                 ));
             }
         }
 
-        let sym = Symbol {
-            at_scope: id,
-            kind,
-            name: format!("{}.{}", name, id.0),
-            node,
-            linkage: None,
-            storage_class,
-            definition,
-            is_inline: false,
-            alignment: 0,
-            is_thread_local: false,
-        };
-        Ok(self.add_sym(sym, name))
+        if linkage == Some(Linkage::Internal)
+            && let Some(existing) = self.decl(name)
+            && self[existing].linkage == Some(Linkage::External)
+        {
+            return invalid(format!(
+                "static declaration of '{name}' follows non-static declaration"
+            ));
+        }
+
+        if let Some(existing) = self.current_scope_decl(decl.id, name)
+            && self[existing].linkage.is_none()
+        {
+            return invalid(format!(
+                "extern declaration of {name} follows declaration with no \
+                 linkage"
+            ));
+        }
+
+        Ok(())
+    }
+
+    // Records whether a declaration is also a definition, once that's known.
+    pub fn define_sym(
+        &mut self,
+        sym: SymId,
+        definition: Option<Definition>,
+        token: Token,
+    ) -> Result<(), Error> {
+        let symbol = &self[sym];
+
+        if symbol.linkage.is_some() {
+            let decl = SymDecl {
+                id: symbol.at_scope,
+                name: &symbol.name,
+                kind: symbol.kind,
+                storage_class: symbol.storage_class,
+                definition,
+                node: symbol.node,
+                token,
+            };
+            self.check_linked(&decl, symbol.linkage, definition)?;
+        }
+
+        self[sym].definition = definition;
+        Ok(())
     }
 
     pub fn set_thread_local(
@@ -675,7 +491,7 @@ impl SymTab {
         } else {
             Err(error_at(
                 token.loc,
-                Symbolic(SymbolError::ThreadLocalMismatch(name.clone())),
+                SymbolError::ThreadLocalMismatch(name.clone()),
             ))
         }
     }
@@ -683,7 +499,7 @@ impl SymTab {
     // What a variable was asked to be aligned to, or zero if it wasn't. Any of
     // its declarations can ask.
     pub fn alignment(&self, sym: SymId) -> usize {
-        self.entries[&self[sym].name]
+        self.decls(sym)
             .iter()
             .map(|&decl| self[decl].alignment)
             .max()
@@ -693,143 +509,18 @@ impl SymTab {
     // Whether a function is only defined for use in this file, so another file
     // has to provide the definition with external linkage.
     pub fn is_inline_definition(&self, sym: SymId) -> bool {
-        let sym = &self[sym];
-
-        sym.linkage == Some(Linkage::External)
-            && self.entries[&sym.name]
+        self[sym].linkage == Some(Linkage::External)
+            && self
+                .decls(sym)
                 .iter()
                 .filter(|&&decl| !self.has_parent(self[decl].at_scope))
                 .all(|&decl| self[decl].is_inline)
     }
 
-    pub fn update_sym(
-        &mut self,
-        id: ScopeId,
-        sym: SymId,
-        definition: Option<Definition>,
-        token: Token,
-    ) -> Result<(), Error> {
-        let (linkage, name) = { (self[sym].linkage, self[sym].name.clone()) };
-
-        match linkage {
-            Some(Linkage::External) => {
-                if let Some(Definition::Concrete) = definition {
-                    if self.scopes.has_parent(id) {
-                        return Err(invalid_storage(
-                            token,
-                            format!(
-                                "extern definition of {} not allowed here",
-                                name
-                            ),
-                        ));
-                    }
-                    if self.has_concrete_def(&name) {
-                        return Err(symbol_error(
-                            token,
-                            SymbolError::MultipleDefinitions(name),
-                        ));
-                    }
-                    if let Some(def) = self.def(&name)
-                        && let Some(StorageClass::Static) =
-                            self[def].storage_class
-                    {
-                        return Err(invalid_storage(
-                            token,
-                            format!(
-                                "non-static declaration of '{}' follows static \
-                                     declaration",
-                                name
-                            ),
-                        ));
-                    }
-                }
-                if let Some(decl) = self.current_scope_decl(id, &name)
-                    && self[decl].linkage.is_none()
-                {
-                    return Err(invalid_storage(
-                        token,
-                        format!(
-                            "extern declaration of {} follows declaration with \
-                                 no linkage",
-                            name
-                        ),
-                    ));
-                }
-
-                let (final_linkage, final_storage_class) =
-                    if let Some(existing) = self.decl(&name) {
-                        (self[existing].linkage, self[existing].storage_class)
-                    } else {
-                        (Some(Linkage::External), Some(StorageClass::Extern))
-                    };
-
-                self[sym].linkage = final_linkage;
-                self[sym].storage_class = final_storage_class;
-                self[sym].definition = definition;
-                Ok(())
-            }
-
-            Some(Linkage::Internal) => {
-                if let Some(existing) = self.decl(&name)
-                    && let Some(Linkage::External) = self[existing].linkage
-                {
-                    return Err(invalid_storage(
-                        token,
-                        format!(
-                            "static declaration of '{}' follows non-static \
-                                 declaration",
-                            name
-                        ),
-                    ));
-                }
-                if self.has_concrete_def(&name)
-                    && let Some(Definition::Concrete) = definition
-                {
-                    return Err(symbol_error(
-                        token,
-                        SymbolError::MultipleDefinitions(name),
-                    ));
-                }
-
-                self[sym].linkage = Some(Linkage::Internal);
-                self[sym].storage_class = Some(StorageClass::Static);
-                self[sym].definition = definition;
-                Ok(())
-            }
-
-            None => {
-                if self.scopes.kind_of(id) == ScopeKind::File {
-                    if let Some(Definition::Concrete) = definition
-                        && self.has_concrete_def(&name)
-                    {
-                        return Err(symbol_error(
-                            token,
-                            SymbolError::MultipleDefinitions(name),
-                        ));
-                    }
-                } else {
-                    if let Some(existing) = self.get_sym(id, &name)
-                        && self[existing].linkage.is_some()
-                        && self[existing].at_scope == id
-                    {
-                        return Err(symbol_error(
-                            token,
-                            SymbolError::RedeclarationWithNoLinkage(name),
-                        ));
-                    }
-                }
-
-                self[sym].definition = definition;
-                Ok(())
-            }
-        }
-    }
-
     // What a name is known as everywhere, given what can be seen from a scope.
     fn unique_name(&self, id: ScopeId, name: &str) -> Option<&str> {
-        self.scopes
-            .enclosing(id)
-            .find_map(|scope| scope.name_map.get(name))
+        self.enclosing(id)
+            .find_map(|scope| self[scope].name_map.get(name))
             .map(String::as_str)
     }
 
@@ -837,51 +528,21 @@ impl SymTab {
         self.decl(self.unique_name(id, name)?)
     }
 
-    pub fn get_all_named_sym_decls(
-        &self,
-        id: ScopeId,
-        name: &str,
-    ) -> Option<Vec<SymId>> {
-        self.decls(self.unique_name(id, name)?).cloned()
-    }
-}
-
-fn symbol_error(token: Token, error: SymbolError) -> Error {
-    error_at(token.loc, Symbolic(error))
-}
-
-fn invalid_storage(token: Token, reason: String) -> Error {
-    symbol_error(token, SymbolError::InvalidStorageClassForFunction(reason))
-}
-
-pub trait SymTabOps {
-    fn decls<'a>(&'a self, name: &'a str) -> Option<&'a Vec<SymId>>;
-    fn decl(&self, name: &str) -> Option<SymId>;
-    fn def(&self, name: &str) -> Option<SymId>;
-    fn defs(&self) -> Vec<SymId>;
-    fn has_concrete_def(&self, name: &str) -> bool;
-    fn has_extern_decl(&self, name: &str) -> bool;
-}
-
-impl SymTabOps for SymTab {
-    fn decls<'a>(&'a self, name: &'a str) -> Option<&'a Vec<SymId>> {
-        self.entries.get(name)
+    // Every declaration of what a symbol is.
+    pub fn decls(&self, sym: SymId) -> &[SymId] {
+        &self.entries[&self[sym].name]
     }
 
     fn decl(&self, name: &str) -> Option<SymId> {
-        self.entries
-            .get(name)
-            .and_then(|syms| syms.first().copied())
+        self.entries.get(name)?.first().copied()
     }
 
     fn def(&self, name: &str) -> Option<SymId> {
-        self.entries
-            .get(name)
-            .and_then(|syms| self.best_def_from(syms))
+        self.best_def_from(self.entries.get(name)?)
     }
 
     // These are in the order they were declared.
-    fn defs(&self) -> Vec<SymId> {
+    pub fn defs(&self) -> Vec<SymId> {
         let mut defs: Vec<SymId> = self
             .entries
             .values()
@@ -892,19 +553,20 @@ impl SymTabOps for SymTab {
     }
 
     fn has_concrete_def(&self, name: &str) -> bool {
-        self.entries.get(name).is_some_and(|syms| {
-            syms.iter().any(|&id| {
-                matches!(self[id].definition, Some(Definition::Concrete))
-            })
+        self.def(name).is_some_and(|sym| {
+            self[sym].definition == Some(Definition::Concrete)
         })
     }
+}
 
-    fn has_extern_decl(&self, name: &str) -> bool {
-        self.entries.get(name).is_some_and(|syms| {
-            syms.iter()
-                .any(|&id| matches!(self[id].linkage, Some(Linkage::External)))
-        })
-    }
+fn invalid_storage(token: Token, reason: String) -> Error {
+    let error = SymbolError::InvalidStorageClassForFunction(reason);
+    error_at(token.loc, error)
+}
+
+fn multiple_definitions(decl: &SymDecl<'_>) -> Error {
+    let error = SymbolError::MultipleDefinitions(decl.name.to_string());
+    error_at(decl.token.loc, error)
 }
 
 pub fn resolve(symtab: &SymTab, arena: &AstArena, id: &AstId) -> Option<SymId> {
@@ -912,10 +574,7 @@ pub fn resolve(symtab: &SymTab, arena: &AstArena, id: &AstId) -> Option<SymId> {
 
     match &binding.kind {
         AstKind::Identifier { sym, .. } => *sym,
-        AstKind::Variable { name, .. } => {
-            symtab.get_sym(binding.scope, arena.token_str(name))
-        }
-        AstKind::Parameter { name, .. } => {
+        AstKind::Variable { name, .. } | AstKind::Parameter { name, .. } => {
             symtab.get_sym(binding.scope, arena.token_str(name))
         }
         AstKind::Cast { expr, .. } => resolve(symtab, arena, expr),
@@ -929,7 +588,7 @@ pub fn has_linkage(symtab: &SymTab, sym: SymId) -> bool {
 
 pub fn has_static_storage_duration(symtab: &SymTab, sym: SymId) -> bool {
     let s = &symtab[sym];
-    s.at_scope == ScopeId(0)
+    s.at_scope == FILE_SCOPE
         || matches!(
             s.storage_class,
             Some(StorageClass::Static) | Some(StorageClass::Extern)
@@ -938,16 +597,4 @@ pub fn has_static_storage_duration(symtab: &SymTab, sym: SymId) -> bool {
 
 pub fn sym_as_node(symtab: &SymTab, sym: SymId) -> Option<AstId> {
     symtab[sym].node
-}
-
-pub fn sym_as_type(
-    arena: &AstArena,
-    symtab: &SymTab,
-    sym: SymId,
-) -> Option<TypeRef> {
-    sym_as_node(symtab, sym).map(|id| arena[id].ty.clone())
-}
-
-pub fn scope_of(arena: &AstArena, id: AstId) -> ScopeId {
-    arena[id].scope
 }

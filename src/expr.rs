@@ -552,7 +552,7 @@ fn step_size(ty: &TypeRef) -> usize {
 
 // Whether a compound literal lasts for the whole of the program.
 pub fn is_static_literal(arena: &AstArena, id: AstId) -> bool {
-    arena[id].scope == ScopeId(0)
+    arena[id].scope == FILE_SCOPE
 }
 
 fn object_address(

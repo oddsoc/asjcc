@@ -720,7 +720,7 @@ pub fn declared_type(
     sym: SymId,
 ) -> Option<TypeRef> {
     symtab
-        .decls(&symtab[sym].name)?
+        .decls(sym)
         .iter()
         .filter_map(|&decl| sym_as_node(symtab, decl))
         .filter(|&node| has_type(arena, node))
@@ -1226,7 +1226,7 @@ impl TypeAnnotator {
 
     fn check_decls(
         &self,
-        decls: &Vec<SymId>,
+        decls: &[SymId],
         arena: &AstArena,
         symtab: &SymTab,
     ) -> Result<(), Error> {
@@ -1982,7 +1982,7 @@ impl TypeAnnotator {
         sym: SymId,
     ) -> Result<TypeRef, Error> {
         if self.is_parsing {
-            let decls = symtab.decls(&symtab[sym].name).unwrap();
+            let decls = symtab.decls(sym);
             for node in decls.iter().filter_map(|&d| sym_as_node(symtab, d)) {
                 self.annotate(arena, symtab, node)?;
             }
@@ -2236,24 +2236,15 @@ impl TypeAnnotator {
     }
 
     pub fn verify_decls(&self, stage: &AstStage) -> Result<(), Error> {
-        if stage.root.is_empty() {
-            return Ok(());
-        }
-
-        let scope = stage
-            .symtab
-            .upto(stage.arena[stage.root[0]].scope, ScopeKind::File)
-            .unwrap();
+        let AstStage { arena, symtab, .. } = stage;
 
         // The names aren't in any order, so look for the first error in the file.
         let first_error = self
             .decls
             .iter()
-            .filter_map(|name| {
-                stage.symtab.get_all_named_sym_decls(scope, name)
-            })
-            .filter_map(|decls| {
-                self.check_decls(&decls, &stage.arena, &stage.symtab).err()
+            .filter_map(|name| symtab.get_sym(FILE_SCOPE, name))
+            .filter_map(|sym| {
+                self.check_decls(symtab.decls(sym), arena, symtab).err()
             })
             .min_by_key(|error| error.loc.map(|loc| loc.start));
 

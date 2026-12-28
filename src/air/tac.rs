@@ -506,21 +506,16 @@ impl AirGenerator for TacGenerator<'_> {
 
     fn lower(&mut self, stage: AstStage) -> Self::Air {
         self.symtab = Some(stage.symtab);
-        let mut scope: Option<ScopeId> = None;
         self.tac_code.clear();
         for &node_id in &stage.root {
-            scope = Some(stage.arena[node_id].scope);
             self.stmt_or_decl(&stage.arena, node_id);
         }
-        if let Some(s) = scope {
-            let top_scope = self.scopes().upto_top(s);
-            let tac_vec = self.symbols(&stage.arena, top_scope);
-            self.tac_code.extend(tac_vec);
-        }
+        let symbols = self.symbols(&stage.arena);
+        self.tac_code.extend(symbols);
         let debug = self.debug.take().map(|builder| {
             let symtab = self.scopes();
             let mut info = builder.info;
-            info.scope_parents = symtab.scopes.parents();
+            info.scope_parents = symtab.scope_parents();
             info.enums = symtab
                 .enums
                 .iter()
@@ -817,7 +812,7 @@ impl<'src> TacGenerator<'src> {
     }
 
     fn continue_label(&mut self, scope: ScopeId) -> TacId {
-        let loop_scope = self.scopes().upto(scope, ScopeKind::Loop).unwrap();
+        let loop_scope = self.scopes().upto(scope, &[ScopeKind::Loop]).unwrap();
         let label = format!(".continue.{}", loop_scope.0);
         self.named_label(&label)
     }
@@ -825,7 +820,7 @@ impl<'src> TacGenerator<'src> {
     fn break_label(&mut self, scope: ScopeId) -> TacId {
         let loop_or_switch = self
             .scopes()
-            .upto_any(scope, &[ScopeKind::Loop, ScopeKind::Switch])
+            .upto(scope, &[ScopeKind::Loop, ScopeKind::Switch])
             .unwrap();
         let label = format!(".break.{}", loop_or_switch.0);
         self.named_label(&label)
@@ -833,7 +828,7 @@ impl<'src> TacGenerator<'src> {
 
     fn case_label(&mut self, scope: ScopeId, case_idx: usize) -> TacId {
         let switch_scope =
-            self.scopes().upto(scope, ScopeKind::Switch).unwrap();
+            self.scopes().upto(scope, &[ScopeKind::Switch]).unwrap();
         let label = format!(".case.{}.{}", case_idx, switch_scope.0);
         self.named_label(&label)
     }
@@ -2509,8 +2504,8 @@ impl<'src> TacGenerator<'src> {
             | AstKind::Switch { .. }
             | AstKind::Return { .. }
             | AstKind::GoTo { .. }
-            | AstKind::Break { .. }
-            | AstKind::Continue { .. }
+            | AstKind::Break
+            | AstKind::Continue
             | AstKind::ExprStmt { .. } => true,
             AstKind::Variable {
                 sym: Some(sym),
@@ -2605,11 +2600,11 @@ impl<'src> TacGenerator<'src> {
                 self.emit(label);
                 self.stmt_or_decl(arena, *stmt);
             }
-            AstKind::Break { .. } => {
+            AstKind::Break => {
                 let label = self.break_label(node.scope);
                 self.emit_op(Op::Jump(label));
             }
-            AstKind::Continue { .. } => {
+            AstKind::Continue => {
                 let label = self.continue_label(node.scope);
                 self.emit_op(Op::Jump(label));
             }
@@ -2748,8 +2743,7 @@ impl<'src> TacGenerator<'src> {
             .collect()
     }
 
-    fn symbols(&mut self, arena: &AstArena, scope: ScopeId) -> Vec<TacId> {
-        assert!(!self.scopes().has_parent(scope));
+    fn symbols(&mut self, arena: &AstArena) -> Vec<TacId> {
         let mut code = vec![];
 
         for def in self.scopes().defs() {

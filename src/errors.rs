@@ -37,205 +37,50 @@ pub struct Error {
     pub class: ErrorClass,
 }
 
-#[derive(Debug, Clone)]
-pub enum PreprocessingError {
-    ExpectedMacroName(String),
-    InvalidMacroName(String),
-    ExpectedMacroParameter(String),
-    DuplicateMacroParameter(String),
-    UnterminatedParameterList,
-    StringiseNeedsParameter,
-    PasteAtEnd,
-    UnterminatedVaOpt,
-    InvalidPaste(String, String),
-    WrongNumberOfArguments(String, usize, usize),
-    UnterminatedArguments(String),
-    MacroRedefined(String),
-    InvalidPragmaOperator,
-    InvalidPack,
-    InvalidPackLimit(String),
-    PopWithoutPush,
-    InvalidDirective(String),
-    ExpectedHeader,
-    FileNotFound(String),
-    UnreadableFile(String, String),
-    IncludeTooDeep,
-    InvalidLineNumber,
-    InvalidFileName,
-    ExpectedEmbedParameter,
-    UnknownEmbedParameter(String),
-    DuplicateEmbedParameter(String),
-    NegativeEmbedParameter,
-    OnlyInCondition(String),
-    UnterminatedOperand,
-    ExpectedOperandName,
-    WarningDirective(String),
-    ErrorDirective(String),
-    WithoutIf(String),
-    AfterElse(String),
-    UnterminatedIf,
-    EmptyCondition,
-    ExpectedOperand(String),
-    InvalidOperand(String),
-    ExpectedOperator(String),
-    ExpectedInCondition(String),
-    DefinedNeedsName,
-    FloatInCondition,
-    DivisionByZero,
-    InvalidUtf8,
+// Defines a kind of error, with the message for each one.
+macro_rules! errors {
+    ($name:ident {
+        $($error:ident $(($($arg:ident: $ty:ty),*))? => $message:literal,)*
+    }) => {
+        #[derive(Debug, Clone)]
+        pub enum $name {
+            $($error $(($($ty),*))?,)*
+        }
+
+        impl $name {
+            pub fn message(&self) -> String {
+                match self {
+                    $(Self::$error $(($($arg),*))? => format!($message),)*
+                }
+            }
+        }
+    };
 }
 
-#[derive(Debug, Clone)]
-pub enum TokenisingError {
-    InvalidDoubleLiteral,
-    ExpectedOctalDigits,
-    ExpectedHexadecimalDigits,
-    ExpectedDigits,
-    NotValidHexEscapeSequence,
-    NotValidUnicodeEscapeSequence,
-    NotValidOctalEscapeSequence,
-    LeadingZeroInIntegerConstant,
-    InvalidIntegerLiteral,
-    InvalidIdentifier(String),
-    UnterminatedBlockComment,
-    UnterminatedString,
-    UnterminatedCharLiteral,
-    NewlineInStringLiteral,
-    NewlineInCharLiteral,
-    InvalidCharLiteral,
+macro_rules! error_classes {
+    ($($class:ident($name:ident),)*) => {
+        #[derive(Debug, Clone)]
+        pub enum ErrorClass {
+            $($class($name),)*
+        }
+
+        impl ErrorClass {
+            pub fn message(&self) -> String {
+                match self {
+                    $(Self::$class(error) => error.message(),)*
+                }
+            }
+        }
+
+        $(impl From<$name> for ErrorClass {
+            fn from(error: $name) -> Self {
+                Self::$class(error)
+            }
+        })*
+    };
 }
 
-#[derive(Debug, Clone)]
-pub enum ParsingError {
-    ExpectedTokButGot(String),
-    UnexpectedEof,
-    TypeNamesCannotHaveStorageClass,
-    ArrayDimensionCannotBeNegative(i64),
-    ArrayDimensionMustBeConstantIntegerExpression,
-    InvalidTypeSpecifier,
-    InvalidStorageClass,
-    InvalidInline,
-    InvalidNoReturn,
-    ExcessElementsInInitialiser,
-    EmptyInitialiserList,
-    NeedsC23(&'static str),
-    StaticAssertionFailed(String),
-    NoAssociation,
-    DuplicateAssociation,
-    DuplicateDefaultAssociation,
-    InvalidAssociation,
-    ExpectedMessage,
-    MixedStringPrefixes,
-    InvalidDesignator,
-    DesignatorOutOfRange,
-    InitialisingIncompleteType,
-    EmptyMemberList,
-    EmptyEnumeratorList,
-    EnumeratorOutOfRange(String),
-    UndefinedEnum(String),
-    EnumRedefinition(String),
-    InvalidMemberDeclarator,
-    InvalidBitFieldWidth,
-    UnsupportedAttribute(String),
-    UnsupportedAlignment,
-    MisplacedAlignment,
-    InvalidThreadLocal,
-    AlignmentTooSmall,
-    UnsupportedMemoryOrder,
-    InvalidTypeQualifier,
-    UnknownStorageClassSpecifier,
-    LoopInitialDeclarationIsInvalid,
-    LabelAlreadyDefined(String),
-    UndeclaredIdentifier(String),
-    ADeclaratorListCannotContainFunctionDefinition,
-    AbstractDeclaratorCannotHaveIdentifier,
-    MalformedExpression,
-    MissingName,
-    MissingParameterType(String),
-}
-
-#[derive(Debug, Clone)]
-pub enum TypeCheckingError {
-    CannotConvertTypeForAssign,
-    IncompatibleExprTypes,
-    TypeMismatch,
-    CannotReturnArray,
-    SurplusVoidParam,
-    MissingParameterTypes,
-    CannotReturnFunction,
-    ExpectedScalarType,
-    ExpectedArithmeticType,
-    NonIntegerSwitchExprType,
-    CannotAssignToArrayType,
-    CannotAssignToNonLvalue,
-    CannotModifyConst,
-    DiscardedQualifier,
-    InvalidSubscriptOperands,
-    InvalidAddOperands,
-    SubtractingDifferingPointers,
-    InvalidSubtractOperands,
-    ExpectedIntegerType,
-    DereferencingRvalue,
-    ComparePointerNonZeroInteger,
-    IncompatibleTypes,
-    CannotCastPointerToFp,
-    CannotCastFpToPointer,
-    TooManyArguments,
-    TooFewArguments,
-    ExpectedVaList,
-    BitFieldTooWide,
-    InvalidBitFieldType,
-    AddressOfBitField,
-    SizeOfBitField,
-    InvalidVaArgType,
-    InvalidAtomic,
-    ExpectedCapability,
-    NotVariadic,
-    FunctionArray,
-    IncompatibleElementInArrayInitialiser,
-    InvalidArrayInitialiser,
-    CompoundInitialiserForScalar,
-    StringInitialiserTooLong,
-    VoidVariable,
-    IncompleteType,
-    IncompleteArrayElement,
-    PointerToIncompleteType,
-    ExpectedPointerType,
-    ReturnValueFromVoidFunction,
-    MissingReturnValue,
-    IncompleteStruct,
-    IncompleteMember(String),
-    DuplicateMember(String),
-    NoSuchMember(String),
-    ExpectedStructType,
-    TagRedefinition,
-    TagKindMismatch,
-}
-
-#[derive(Debug, Clone)]
-pub enum SemanticError {
-    NotAConstExpression,
-    NotAFunction,
-    NotAnLvalue,
-    ContinueNotInALoop,
-    BreakNotInALoopOrSwitch,
-    LabelNotFound(String),
-    CaseOutsideOfSwitch,
-    DefaultOutsideOfSwitch,
-    DuplicateCaseExpression,
-    DuplicateDefaultCase,
-}
-
-#[derive(Debug, Clone)]
-pub enum SymbolError {
-    InvalidStorageClassForFunction(String),
-    MultipleDefinitions(String),
-    RedeclarationWithNoLinkage(String),
-    ThreadLocalMismatch(String),
-}
-
-#[derive(Debug, Clone)]
-pub enum ErrorClass {
+error_classes! {
     Preprocessing(PreprocessingError),
     Tokenising(TokenisingError),
     Parsing(ParsingError),
@@ -244,593 +89,247 @@ pub enum ErrorClass {
     Symbolic(SymbolError),
 }
 
-impl From<PreprocessingError> for ErrorClass {
-    fn from(error: PreprocessingError) -> Self {
-        ErrorClass::Preprocessing(error)
+errors! {
+    PreprocessingError {
+        ExpectedMacroName(directive: String) =>
+            "#{directive} needs the name of a macro",
+        InvalidMacroName(name: String) =>
+            "'{name}' can't be the name of a macro",
+        ExpectedMacroParameter(got: String) =>
+            "expected a macro parameter but got '{got}'",
+        DuplicateMacroParameter(name: String) =>
+            "duplicate macro parameter '{name}'",
+        UnterminatedParameterList =>
+            "expected ')' after the macro's parameters",
+        StringiseNeedsParameter => "'#' must be followed by a macro parameter",
+        PasteAtEnd => "'##' can't be at either end of a macro",
+        UnterminatedVaOpt => "expected '(' and ')' after __VA_OPT__",
+        InvalidPaste(left: String, right: String) =>
+            "'{left}' and '{right}' can't be joined by '##'",
+        WrongNumberOfArguments(name: String, needs: usize, got: usize) =>
+            "macro '{name}' needs {needs} arguments but got {got}",
+        UnterminatedArguments(name: String) =>
+            "expected ')' after the arguments of macro '{name}'",
+        MacroRedefined(name: String) => "macro '{name}' has been redefined",
+        InvalidPragmaOperator => "_Pragma needs a string in parentheses",
+        InvalidPack =>
+            "expected 'pack(<alignment>)', 'pack(push)' or 'pack(pop)'",
+        InvalidPackLimit(limit: String) =>
+            "alignment must be 1, 2, 4, 8 or 16, not '{limit}'",
+        PopWithoutPush => "nothing has been pushed for this 'pop'",
+        InvalidDirective(name: String) => "invalid directive '#{name}'",
+        ExpectedHeader => "expected \"file\" or <file>",
+        FileNotFound(name: String) => "can't find '{name}'",
+        UnreadableFile(path: String, reason: String) =>
+            "can't read '{path}': {reason}",
+        IncludeTooDeep => "too many files are inside each other",
+        InvalidLineNumber => "expected a line number",
+        InvalidFileName => "expected the name of a file in quotes",
+        ExpectedEmbedParameter => "expected the name of an #embed parameter",
+        UnknownEmbedParameter(name: String) =>
+            "unknown #embed parameter '{name}'",
+        DuplicateEmbedParameter(name: String) =>
+            "duplicate #embed parameter '{name}'",
+        NegativeEmbedParameter => "this #embed parameter can't be negative",
+        OnlyInCondition(name: String) =>
+            "'{name}' can only be used in #if and #elif",
+        UnterminatedOperand => "expected '(' and ')' after this",
+        ExpectedOperandName => "this needs a name in the parentheses",
+        WarningDirective(text: String) => "#warning {text}",
+        ErrorDirective(text: String) => "#error {text}",
+        WithoutIf(directive: String) => "#{directive} without #if",
+        AfterElse(directive: String) => "#{directive} after #else",
+        UnterminatedIf => "expected #endif for this",
+        EmptyCondition => "expected an expression",
+        ExpectedOperand(operator: String) =>
+            "expected an operand after '{operator}'",
+        InvalidOperand(token: String) =>
+            "'{token}' can't be used in a preprocessor expression",
+        ExpectedOperator(token: String) =>
+            "expected an operator before '{token}'",
+        ExpectedInCondition(token: String) =>
+            "expected '{token}' in the expression",
+        DefinedNeedsName => "'defined' needs a name",
+        FloatInCondition =>
+            "a preprocessor expression can't have floating point constants",
+        DivisionByZero => "division by zero in a preprocessor expression",
+        InvalidUtf8 => "this isn't valid UTF-8",
     }
 }
 
-impl PreprocessingError {
-    pub fn message(&self) -> String {
-        match self {
-            PreprocessingError::ExpectedMacroName(directive) => {
-                format!("#{} needs the name of a macro", directive)
-            }
-            PreprocessingError::InvalidMacroName(name) => {
-                format!("'{}' can't be the name of a macro", name)
-            }
-            PreprocessingError::ExpectedMacroParameter(got) => {
-                format!("expected a macro parameter but got '{}'", got)
-            }
-            PreprocessingError::DuplicateMacroParameter(name) => {
-                format!("duplicate macro parameter '{}'", name)
-            }
-            PreprocessingError::UnterminatedParameterList => {
-                "expected ')' after the macro's parameters".to_string()
-            }
-            PreprocessingError::StringiseNeedsParameter => {
-                "'#' must be followed by a macro parameter".to_string()
-            }
-            PreprocessingError::PasteAtEnd => {
-                "'##' can't be at either end of a macro".to_string()
-            }
-            PreprocessingError::UnterminatedVaOpt => {
-                "expected '(' and ')' after __VA_OPT__".to_string()
-            }
-            PreprocessingError::InvalidPaste(left, right) => {
-                format!("'{}' and '{}' can't be joined by '##'", left, right)
-            }
-            PreprocessingError::WrongNumberOfArguments(name, needs, got) => {
-                format!(
-                    "macro '{}' needs {} arguments but got {}",
-                    name, needs, got
-                )
-            }
-            PreprocessingError::UnterminatedArguments(name) => {
-                format!("expected ')' after the arguments of macro '{}'", name)
-            }
-            PreprocessingError::MacroRedefined(name) => {
-                format!("macro '{}' has been redefined", name)
-            }
-            PreprocessingError::InvalidPragmaOperator => {
-                "_Pragma needs a string in parentheses".to_string()
-            }
-            PreprocessingError::InvalidPack => {
-                "expected 'pack(<alignment>)', 'pack(push)' or 'pack(pop)'"
-                    .to_string()
-            }
-            PreprocessingError::InvalidPackLimit(limit) => {
-                format!("alignment must be 1, 2, 4, 8 or 16, not '{}'", limit)
-            }
-            PreprocessingError::PopWithoutPush => {
-                "nothing has been pushed for this 'pop'".to_string()
-            }
-            PreprocessingError::InvalidDirective(name) => {
-                format!("invalid directive '#{}'", name)
-            }
-            PreprocessingError::ExpectedHeader => {
-                "expected \"file\" or <file>".to_string()
-            }
-            PreprocessingError::FileNotFound(name) => {
-                format!("can't find '{}'", name)
-            }
-            PreprocessingError::UnreadableFile(path, reason) => {
-                format!("can't read '{}': {}", path, reason)
-            }
-            PreprocessingError::IncludeTooDeep => {
-                "too many files are inside each other".to_string()
-            }
-            PreprocessingError::InvalidLineNumber => {
-                "expected a line number".to_string()
-            }
-            PreprocessingError::InvalidFileName => {
-                "expected the name of a file in quotes".to_string()
-            }
-            PreprocessingError::ExpectedEmbedParameter => {
-                "expected the name of an #embed parameter".to_string()
-            }
-            PreprocessingError::UnknownEmbedParameter(name) => {
-                format!("unknown #embed parameter '{}'", name)
-            }
-            PreprocessingError::DuplicateEmbedParameter(name) => {
-                format!("duplicate #embed parameter '{}'", name)
-            }
-            PreprocessingError::NegativeEmbedParameter => {
-                "this #embed parameter can't be negative".to_string()
-            }
-            PreprocessingError::OnlyInCondition(name) => {
-                format!("'{}' can only be used in #if and #elif", name)
-            }
-            PreprocessingError::UnterminatedOperand => {
-                "expected '(' and ')' after this".to_string()
-            }
-            PreprocessingError::ExpectedOperandName => {
-                "this needs a name in the parentheses".to_string()
-            }
-            PreprocessingError::WarningDirective(text) => {
-                format!("#warning {}", text)
-            }
-            PreprocessingError::ErrorDirective(text) => {
-                format!("#error {}", text)
-            }
-            PreprocessingError::WithoutIf(directive) => {
-                format!("#{} without #if", directive)
-            }
-            PreprocessingError::AfterElse(directive) => {
-                format!("#{} after #else", directive)
-            }
-            PreprocessingError::UnterminatedIf => {
-                "expected #endif for this".to_string()
-            }
-            PreprocessingError::EmptyCondition => {
-                "expected an expression".to_string()
-            }
-            PreprocessingError::ExpectedOperand(operator) => {
-                format!("expected an operand after '{}'", operator)
-            }
-            PreprocessingError::InvalidOperand(token) => {
-                format!(
-                    "'{}' can't be used in a preprocessor expression",
-                    token
-                )
-            }
-            PreprocessingError::ExpectedOperator(token) => {
-                format!("expected an operator before '{}'", token)
-            }
-            PreprocessingError::ExpectedInCondition(token) => {
-                format!("expected '{}' in the expression", token)
-            }
-            PreprocessingError::DefinedNeedsName => {
-                "'defined' needs a name".to_string()
-            }
-            PreprocessingError::FloatInCondition => {
-                "a preprocessor expression can't have floating point constants"
-                    .to_string()
-            }
-            PreprocessingError::DivisionByZero => {
-                "division by zero in a preprocessor expression".to_string()
-            }
-            PreprocessingError::InvalidUtf8 => {
-                "this isn't valid UTF-8".to_string()
-            }
-        }
+errors! {
+    TokenisingError {
+        InvalidDoubleLiteral => "invalid double literal",
+        ExpectedHexadecimalDigits => "expected hexadecimal digits",
+        ExpectedDigits => "expected digits",
+        NotValidHexEscapeSequence => "not a valid hex escape sequence",
+        NotValidUnicodeEscapeSequence => "not a valid unicode escape sequence",
+        NotValidOctalEscapeSequence => "not a valid octal escape sequence",
+        InvalidIntegerLiteral => "invalid integer literal",
+        InvalidIdentifier(ident: String) => "invalid identifier: {ident}",
+        UnterminatedBlockComment => "unterminated block comment",
+        UnterminatedString => "unterminated string literal",
+        UnterminatedCharLiteral => "unterminated character literal",
+        NewlineInStringLiteral => "newline in string literal",
+        NewlineInCharLiteral => "newline in character literal",
+        InvalidCharLiteral => "invalid character literal",
     }
 }
 
-impl TokenisingError {
-    pub fn message(&self) -> String {
-        match self {
-            TokenisingError::InvalidDoubleLiteral => {
-                "invalid double literal".to_string()
-            }
-            TokenisingError::ExpectedOctalDigits => {
-                "expected octal digits".to_string()
-            }
-            TokenisingError::ExpectedHexadecimalDigits => {
-                "expected hexadecimal digits".to_string()
-            }
-            TokenisingError::ExpectedDigits => "expected digits".to_string(),
-            TokenisingError::NotValidHexEscapeSequence => {
-                "not a valid hex escape sequence".to_string()
-            }
-            TokenisingError::NotValidUnicodeEscapeSequence => {
-                "not a valid unicode escape sequence".to_string()
-            }
-            TokenisingError::NotValidOctalEscapeSequence => {
-                "not a valid octal escape sequence".to_string()
-            }
-            TokenisingError::LeadingZeroInIntegerConstant => {
-                "leading zero in integer constant".to_string()
-            }
-            TokenisingError::InvalidIntegerLiteral => {
-                "invalid integer literal".to_string()
-            }
-            TokenisingError::InvalidIdentifier(ident) => {
-                format!("invalid identifier: {}", ident)
-            }
-            TokenisingError::UnterminatedBlockComment => {
-                "unterminated block comment".to_string()
-            }
-            TokenisingError::UnterminatedString => {
-                "unterminated string literal".to_string()
-            }
-            TokenisingError::UnterminatedCharLiteral => {
-                "unterminated character literal".to_string()
-            }
-            TokenisingError::NewlineInStringLiteral => {
-                "newline in string literal".to_string()
-            }
-            TokenisingError::NewlineInCharLiteral => {
-                "newline in character literal".to_string()
-            }
-            TokenisingError::InvalidCharLiteral => {
-                "invalid character literal".to_string()
-            }
-        }
+errors! {
+    ParsingError {
+        ExpectedTokButGot(got: String) => "unexpected token '{got}'",
+        UnexpectedEof => "unexpected end of file",
+        TypeNamesCannotHaveStorageClass =>
+            "type names cannot have a storage class",
+        ArrayDimensionCannotBeNegative(val: i64) =>
+            "array dimension cannot be negative: {val}",
+        ArrayDimensionMustBeConstantIntegerExpression =>
+            "array dimension must be a constant integer expression",
+        InvalidTypeSpecifier => "invalid type specifier",
+        InvalidStorageClass => "invalid storage class",
+        InvalidNoReturn => "only functions can be _Noreturn",
+        InvalidInline => "only functions other than main can be inline",
+        ExcessElementsInInitialiser => "excess elements in initialiser",
+        InvalidDesignator => "this kind of designator doesn't suit the type",
+        DesignatorOutOfRange => "designator is outside of the array",
+        EmptyInitialiserList => "cannot have an empty initialiser list",
+        NoAssociation => "no association for this type",
+        DuplicateAssociation => "more than one association for this type",
+        DuplicateDefaultAssociation => "more than one default association",
+        InvalidAssociation =>
+            "cannot have an association for a function or an incomplete type",
+        ExpectedMessage => "expected a message in quotes",
+        MixedStringPrefixes =>
+            "strings with different prefixes can't be joined together",
+        StaticAssertionFailed(message: String) =>
+            "static assertion failed: {message}",
+        NeedsC23(feature: &'static str) => "{feature} needs -std=c23",
+        InitialisingIncompleteType =>
+            "cannot initialise a variable of incomplete type",
+        MissingName => "expected a name to declare",
+        MissingParameterType(name: String) =>
+            "the parameter '{name}' hasn't been given a type",
+        EmptyEnumeratorList => "an enum must have at least one enumerator",
+        EnumeratorOutOfRange(name: String) =>
+            "the value of '{name}' doesn't fit in an int",
+        UndefinedEnum(name: String) => "enum '{name}' hasn't been defined",
+        EnumRedefinition(name: String) =>
+            "tag '{name}' has already been declared",
+        EmptyMemberList => "a struct or union must have at least one member",
+        UnsupportedAttribute(name: String) => "unsupported attribute '{name}'",
+        UnsupportedMemoryOrder => "unsupported memory order",
+        UnsupportedAlignment => "unsupported alignment",
+        InvalidThreadLocal =>
+            "only variables with static storage can be thread-local",
+        MisplacedAlignment =>
+            "only variables and members can have an alignment",
+        AlignmentTooSmall => "alignment is less than the type needs",
+        InvalidBitFieldWidth => "invalid width for a bit-field",
+        InvalidMemberDeclarator => "expected a struct or union member name",
+        InvalidTypeQualifier => "invalid type qualifier",
+        LoopInitialDeclarationIsInvalid =>
+            "loop initial declaration is invalid",
+        LabelAlreadyDefined(label: String) => "'{label}' label already defined",
+        UndeclaredIdentifier(ident: String) => "'{ident}' undeclared",
+        ADeclaratorListCannotContainFunctionDefinition =>
+            "a declarator list cannot contain a function definition",
+        AbstractDeclaratorCannotHaveIdentifier =>
+            "abstract declarator cannot have an identifier",
+        MalformedExpression => "malformed expression",
     }
 }
 
-impl ParsingError {
-    pub fn message(&self) -> String {
-        match self {
-            ParsingError::ExpectedTokButGot(got) => {
-                format!("unexpected token '{}'", got)
-            }
-            ParsingError::UnexpectedEof => "unexpected end of file".to_string(),
-            ParsingError::TypeNamesCannotHaveStorageClass => {
-                "type names cannot have a storage class".to_string()
-            }
-            ParsingError::ArrayDimensionCannotBeNegative(val) => {
-                format!("array dimension cannot be negative: {}", val)
-            }
-            ParsingError::ArrayDimensionMustBeConstantIntegerExpression => {
-                "array dimension must be a constant integer expression"
-                    .to_string()
-            }
-            ParsingError::InvalidTypeSpecifier => {
-                "invalid type specifier".to_string()
-            }
-            ParsingError::InvalidStorageClass => {
-                "invalid storage class".to_string()
-            }
-            ParsingError::InvalidNoReturn => {
-                "only functions can be _Noreturn".to_string()
-            }
-            ParsingError::InvalidInline => {
-                "only functions other than main can be inline".to_string()
-            }
-            ParsingError::ExcessElementsInInitialiser => {
-                "excess elements in initialiser".to_string()
-            }
-            ParsingError::InvalidDesignator => {
-                "this kind of designator doesn't suit the type".to_string()
-            }
-            ParsingError::DesignatorOutOfRange => {
-                "designator is outside of the array".to_string()
-            }
-            ParsingError::EmptyInitialiserList => {
-                "cannot have an empty initialiser list".to_string()
-            }
-            ParsingError::NoAssociation => {
-                "no association for this type".to_string()
-            }
-            ParsingError::DuplicateAssociation => {
-                "more than one association for this type".to_string()
-            }
-            ParsingError::DuplicateDefaultAssociation => {
-                "more than one default association".to_string()
-            }
-            ParsingError::InvalidAssociation => {
-                "cannot have an association for a function or an incomplete type"
-                    .to_string()
-            }
-            ParsingError::ExpectedMessage => {
-                "expected a message in quotes".to_string()
-            }
-            ParsingError::MixedStringPrefixes => {
-                "strings with different prefixes can't be joined together"
-                    .to_string()
-            }
-            ParsingError::StaticAssertionFailed(message) => {
-                format!("static assertion failed: {message}")
-            }
-            ParsingError::NeedsC23(feature) => {
-                format!("{feature} needs -std=c23")
-            }
-            ParsingError::InitialisingIncompleteType => {
-                "cannot initialise a variable of incomplete type".to_string()
-            }
-            ParsingError::MissingName => {
-                "expected a name to declare".to_string()
-            }
-            ParsingError::MissingParameterType(name) => {
-                format!("the parameter '{}' hasn't been given a type", name)
-            }
-            ParsingError::EmptyEnumeratorList => {
-                "an enum must have at least one enumerator".to_string()
-            }
-            ParsingError::EnumeratorOutOfRange(name) => {
-                format!("the value of '{}' doesn't fit in an int", name)
-            }
-            ParsingError::UndefinedEnum(name) => {
-                format!("enum '{}' hasn't been defined", name)
-            }
-            ParsingError::EnumRedefinition(name) => {
-                format!("tag '{}' has already been declared", name)
-            }
-            ParsingError::EmptyMemberList => {
-                "a struct or union must have at least one member".to_string()
-            }
-            ParsingError::UnsupportedAttribute(name) => {
-                format!("unsupported attribute '{}'", name)
-            }
-            ParsingError::UnsupportedMemoryOrder => {
-                "unsupported memory order".to_string()
-            }
-            ParsingError::UnsupportedAlignment => {
-                "unsupported alignment".to_string()
-            }
-            ParsingError::InvalidThreadLocal => {
-                "only variables with static storage can be thread-local"
-                    .to_string()
-            }
-            ParsingError::MisplacedAlignment => {
-                "only variables and members can have an alignment".to_string()
-            }
-            ParsingError::AlignmentTooSmall => {
-                "alignment is less than the type needs".to_string()
-            }
-            ParsingError::InvalidBitFieldWidth => {
-                "invalid width for a bit-field".to_string()
-            }
-            ParsingError::InvalidMemberDeclarator => {
-                "expected a struct or union member name".to_string()
-            }
-            ParsingError::InvalidTypeQualifier => {
-                "invalid type qualifier".to_string()
-            }
-            ParsingError::UnknownStorageClassSpecifier => {
-                "unknown storage class specifier".to_string()
-            }
-            ParsingError::LoopInitialDeclarationIsInvalid => {
-                "loop initial declaration is invalid".to_string()
-            }
-            ParsingError::LabelAlreadyDefined(label) => {
-                format!("'{}' label already defined", label)
-            }
-            ParsingError::UndeclaredIdentifier(ident) => {
-                format!("'{}' undeclared", ident)
-            }
-            ParsingError::ADeclaratorListCannotContainFunctionDefinition => {
-                "a declarator list cannot contain a function definition"
-                    .to_string()
-            }
-            ParsingError::AbstractDeclaratorCannotHaveIdentifier => {
-                "abstract declarator cannot have an identifier".to_string()
-            }
-            ParsingError::MalformedExpression => {
-                "malformed expression".to_string()
-            }
-        }
+errors! {
+    TypeCheckingError {
+        IncompleteStruct => "struct or union type is incomplete here",
+        IncompleteMember(name: String) =>
+            "member '{name}' has an incomplete or function type",
+        DuplicateMember(name: String) => "duplicate member '{name}'",
+        NoSuchMember(name: String) =>
+            "struct or union has no member named '{name}'",
+        ExpectedStructType => "expected a struct or union",
+        TagRedefinition => "struct or union is already defined",
+        TagKindMismatch => "tag was declared as another kind of type",
+        CannotConvertTypeForAssign => "cannot convert type for assignment",
+        IncompatibleExprTypes => "expressions have incompatible types",
+        TypeMismatch => "mismatching types",
+        CannotReturnArray => "a function cannot return an array",
+        SurplusVoidParam => "void must be the only parameter",
+        MissingParameterTypes => "the parameters need types here",
+        CannotReturnFunction => "a function cannot return a function",
+        ExpectedScalarType => "expected a scalar type",
+        ExpectedArithmeticType => "expected an arithmetic type",
+        NonIntegerSwitchExprType => "switch expression type must be an integer",
+        CannotAssignToNonLvalue => "cannot assign to a non-lvalue",
+        CannotModifyConst => "cannot modify a const object",
+        DiscardedQualifier =>
+            "conversion discards a qualifier of the pointed-to type",
+        InvalidSubscriptOperands => "invalid operands to subscript expression",
+        InvalidAddOperands => "invalid operands to add expression",
+        SubtractingDifferingPointers =>
+            "cannot subtract with pointers of differing types",
+        InvalidSubtractOperands => "invalid operands to subtract expression",
+        ExpectedIntegerType => "expected integer type",
+        DereferencingRvalue => "cannot dereference an rvalue",
+        ComparePointerNonZeroInteger =>
+            "comparing a pointer with a non-zero integer is invalid",
+        CannotCastPointerToFp => "cannot cast pointer to floating point",
+        CannotCastFpToPointer => "cannot cast floating point to pointer",
+        TooManyArguments => "too many arguments",
+        BitFieldTooWide => "bit-field is wider than its type",
+        InvalidBitFieldType => "bit-field doesn't have an integer type",
+        AddressOfBitField => "cannot take the address of a bit-field",
+        SizeOfBitField => "cannot take the size of a bit-field",
+        ExpectedVaList => "expected a va_list",
+        InvalidVaArgType => "arguments can't have this type",
+        ExpectedCapability => "expected a pointer or a __uintcap_t",
+        InvalidAtomic =>
+            "expected a pointer to an integer or to another pointer",
+        NotVariadic => "va_start used in a function which isn't variadic",
+        TooFewArguments => "too few arguments",
+        FunctionArray => "cannot have an array of functions",
+        IncompatibleElementInArrayInitialiser =>
+            "incompatible element in array initialiser",
+        InvalidArrayInitialiser =>
+            "an array must be initialised with an initialiser list, or a string literal if it is an array of characters",
+        CompoundInitialiserForScalar =>
+            "cannot initialise a scalar with an initialiser list",
+        StringInitialiserTooLong => "string literal is too long for array",
+        VoidVariable => "a variable or parameter cannot have type void",
+        IncompleteType =>
+            "cannot take the size of an incomplete or function type",
+        IncompleteArrayElement => "cannot have an array of an incomplete type",
+        PointerToIncompleteType =>
+            "cannot use a pointer to an incomplete type here",
+        ExpectedPointerType => "expected a pointer type",
+        ReturnValueFromVoidFunction => "a void function cannot return a value",
+        MissingReturnValue => "a non-void function must return a value",
     }
 }
 
-impl TypeCheckingError {
-    pub fn message(&self) -> String {
-        match self {
-            TypeCheckingError::IncompleteStruct => {
-                "struct or union type is incomplete here".to_string()
-            }
-            TypeCheckingError::IncompleteMember(name) => {
-                format!("member '{}' has an incomplete or function type", name)
-            }
-            TypeCheckingError::DuplicateMember(name) => {
-                format!("duplicate member '{}'", name)
-            }
-            TypeCheckingError::NoSuchMember(name) => {
-                format!("struct or union has no member named '{}'", name)
-            }
-            TypeCheckingError::ExpectedStructType => {
-                "expected a struct or union".to_string()
-            }
-            TypeCheckingError::TagRedefinition => {
-                "struct or union is already defined".to_string()
-            }
-            TypeCheckingError::TagKindMismatch => {
-                "tag was declared as another kind of type".to_string()
-            }
-            TypeCheckingError::CannotConvertTypeForAssign => {
-                "cannot convert type for assignment".to_string()
-            }
-            TypeCheckingError::IncompatibleExprTypes => {
-                "expressions have incompatible types".to_string()
-            }
-            TypeCheckingError::TypeMismatch => "mismatching types".to_string(),
-            TypeCheckingError::CannotReturnArray => {
-                "a function cannot return an array".to_string()
-            }
-            TypeCheckingError::SurplusVoidParam => {
-                "void must be the only parameter".to_string()
-            }
-            TypeCheckingError::MissingParameterTypes => {
-                "the parameters need types here".to_string()
-            }
-            TypeCheckingError::CannotReturnFunction => {
-                "a function cannot return a function".to_string()
-            }
-            TypeCheckingError::ExpectedScalarType => {
-                "expected a scalar type".to_string()
-            }
-            TypeCheckingError::ExpectedArithmeticType => {
-                "expected an arithmetic type".to_string()
-            }
-            TypeCheckingError::NonIntegerSwitchExprType => {
-                "switch expression type must be an integer".to_string()
-            }
-            TypeCheckingError::CannotAssignToArrayType => {
-                "cannot assign to an array".to_string()
-            }
-            TypeCheckingError::CannotAssignToNonLvalue => {
-                "cannot assign to a non-lvalue".to_string()
-            }
-            TypeCheckingError::CannotModifyConst => {
-                "cannot modify a const object".to_string()
-            }
-            TypeCheckingError::DiscardedQualifier => {
-                "conversion discards a qualifier of the pointed-to type"
-                    .to_string()
-            }
-            TypeCheckingError::InvalidSubscriptOperands => {
-                "invalid operands to subscript expression".to_string()
-            }
-            TypeCheckingError::InvalidAddOperands => {
-                "invalid operands to add expression".to_string()
-            }
-            TypeCheckingError::SubtractingDifferingPointers => {
-                "cannot subtract with pointers of differing types".to_string()
-            }
-            TypeCheckingError::InvalidSubtractOperands => {
-                "invalid operands to subtract expression".to_string()
-            }
-            TypeCheckingError::ExpectedIntegerType => {
-                "expected integer type".to_string()
-            }
-            TypeCheckingError::DereferencingRvalue => {
-                "cannot dereference an rvalue".to_string()
-            }
-            TypeCheckingError::ComparePointerNonZeroInteger => {
-                "comparing a pointer with a non-zero integer is invalid"
-                    .to_string()
-            }
-            TypeCheckingError::IncompatibleTypes => {
-                "incompatible types".to_string()
-            }
-            TypeCheckingError::CannotCastPointerToFp => {
-                "cannot cast pointer to floating point".to_string()
-            }
-            TypeCheckingError::CannotCastFpToPointer => {
-                "cannot cast floating point to pointer".to_string()
-            }
-            TypeCheckingError::TooManyArguments => {
-                "too many arguments".to_string()
-            }
-            TypeCheckingError::BitFieldTooWide => {
-                "bit-field is wider than its type".to_string()
-            }
-            TypeCheckingError::InvalidBitFieldType => {
-                "bit-field doesn't have an integer type".to_string()
-            }
-            TypeCheckingError::AddressOfBitField => {
-                "cannot take the address of a bit-field".to_string()
-            }
-            TypeCheckingError::SizeOfBitField => {
-                "cannot take the size of a bit-field".to_string()
-            }
-            TypeCheckingError::ExpectedVaList => {
-                "expected a va_list".to_string()
-            }
-            TypeCheckingError::InvalidVaArgType => {
-                "arguments can't have this type".to_string()
-            }
-            TypeCheckingError::ExpectedCapability => {
-                "expected a pointer or a __uintcap_t".to_string()
-            }
-            TypeCheckingError::InvalidAtomic => {
-                "expected a pointer to an integer or to another pointer"
-                    .to_string()
-            }
-            TypeCheckingError::NotVariadic => {
-                "va_start used in a function which isn't variadic".to_string()
-            }
-            TypeCheckingError::TooFewArguments => {
-                "too few arguments".to_string()
-            }
-            TypeCheckingError::FunctionArray => {
-                "cannot have an array of functions".to_string()
-            }
-            TypeCheckingError::IncompatibleElementInArrayInitialiser => {
-                "incompatible element in array initialiser".to_string()
-            }
-            TypeCheckingError::InvalidArrayInitialiser => {
-                "an array must be initialised with an initialiser list, or a \
-                 string literal if it is an array of characters"
-                    .to_string()
-            }
-            TypeCheckingError::CompoundInitialiserForScalar => {
-                "cannot initialise a scalar with an initialiser list"
-                    .to_string()
-            }
-            TypeCheckingError::StringInitialiserTooLong => {
-                "string literal is too long for array".to_string()
-            }
-            TypeCheckingError::VoidVariable => {
-                "a variable or parameter cannot have type void".to_string()
-            }
-            TypeCheckingError::IncompleteType => {
-                "cannot take the size of an incomplete or function type"
-                    .to_string()
-            }
-            TypeCheckingError::IncompleteArrayElement => {
-                "cannot have an array of an incomplete type".to_string()
-            }
-            TypeCheckingError::PointerToIncompleteType => {
-                "cannot use a pointer to an incomplete type here".to_string()
-            }
-            TypeCheckingError::ExpectedPointerType => {
-                "expected a pointer type".to_string()
-            }
-            TypeCheckingError::ReturnValueFromVoidFunction => {
-                "a void function cannot return a value".to_string()
-            }
-            TypeCheckingError::MissingReturnValue => {
-                "a non-void function must return a value".to_string()
-            }
-        }
+errors! {
+    SemanticError {
+        NotAConstExpression => "not a const expression",
+        NotAnLvalue => "not an lvalue",
+        NotAFunction => "not a function",
+        ContinueNotInALoop => "continue not in a loop",
+        BreakNotInALoopOrSwitch => "break not in a loop or switch",
+        LabelNotFound(label: String) => "label {label} not found",
+        CaseOutsideOfSwitch => "case outside of a switch statement",
+        DefaultOutsideOfSwitch => "default outside of a switch statement",
+        DuplicateCaseExpression => "duplicate case expression",
+        DuplicateDefaultCase => "duplicate default case",
     }
 }
 
-impl SemanticError {
-    pub fn message(&self) -> String {
-        match self {
-            SemanticError::NotAConstExpression => {
-                "not a const expression".to_string()
-            }
-            SemanticError::NotAnLvalue => "not an lvalue".to_string(),
-            SemanticError::NotAFunction => "not a function".to_string(),
-            SemanticError::ContinueNotInALoop => {
-                "continue not in a loop".to_string()
-            }
-            SemanticError::BreakNotInALoopOrSwitch => {
-                "break not in a loop or switch".to_string()
-            }
-            SemanticError::LabelNotFound(label) => {
-                format!("label {} not found", label)
-            }
-            SemanticError::CaseOutsideOfSwitch => {
-                "case outside of a switch statement".to_string()
-            }
-            SemanticError::DefaultOutsideOfSwitch => {
-                "default outside of a switch statement".to_string()
-            }
-            SemanticError::DuplicateCaseExpression => {
-                "duplicate case expression".to_string()
-            }
-            SemanticError::DuplicateDefaultCase => {
-                "duplicate default case".to_string()
-            }
-        }
-    }
-}
-
-impl SymbolError {
-    pub fn message(&self) -> String {
-        match self {
-            SymbolError::ThreadLocalMismatch(name) => {
-                format!("not every declaration of '{name}' is thread-local")
-            }
-            SymbolError::InvalidStorageClassForFunction(name) => {
-                format!("invalid storage class for function '{}'", name)
-            }
-            SymbolError::MultipleDefinitions(name) => {
-                format!("multiple definitions of {}", name)
-            }
-            SymbolError::RedeclarationWithNoLinkage(name) => {
-                format!("redeclaration of {} with no linkage", name)
-            }
-        }
-    }
-}
-
-impl ErrorClass {
-    pub fn message(&self) -> String {
-        match self {
-            ErrorClass::Preprocessing(code) => code.message(),
-            ErrorClass::Tokenising(code) => code.message(),
-            ErrorClass::Parsing(code) => code.message(),
-            ErrorClass::TypeChecking(code) => code.message(),
-            ErrorClass::Semantic(code) => code.message(),
-            ErrorClass::Symbolic(code) => code.message(),
-        }
+errors! {
+    SymbolError {
+        ThreadLocalMismatch(name: String) =>
+            "not every declaration of '{name}' is thread-local",
+        InvalidStorageClassForFunction(name: String) =>
+            "invalid storage class for function '{name}'",
+        MultipleDefinitions(name: String) => "multiple definitions of {name}",
     }
 }
 
@@ -919,13 +418,13 @@ impl Excerpt {
     }
 }
 
-pub fn error(class: ErrorClass) -> Error {
+pub fn error(class: impl Into<ErrorClass>) -> Error {
+    let class = class.into();
     Error { loc: None, class }
 }
 
-pub fn error_at(loc: SourceLoc, class: ErrorClass) -> Error {
-    Error {
-        loc: Some(loc),
-        class,
-    }
+pub fn error_at(loc: SourceLoc, class: impl Into<ErrorClass>) -> Error {
+    let loc = Some(loc);
+    let class = class.into();
+    Error { loc, class }
 }

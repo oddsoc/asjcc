@@ -28,9 +28,7 @@ use unicode_ident::{is_xid_continue, is_xid_start};
 
 use super::PADDING;
 use super::source::{ContextId, FileId, Origin, SourceFile};
-use crate::errors::{
-    Error, ErrorClass::Tokenising, SourceLoc, TokenisingError, error_at,
-};
+use crate::errors::{Error, SourceLoc, TokenisingError, error_at};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -314,7 +312,7 @@ impl<'a> Cursor<'a> {
                 };
                 return Err(error_at(
                     loc,
-                    Tokenising(TokenisingError::UnterminatedBlockComment),
+                    TokenisingError::UnterminatedBlockComment,
                 ));
             }
             self.pos += 1;

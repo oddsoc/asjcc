@@ -238,12 +238,8 @@ pub enum AstKind {
         then: AstId,
         otherwise: Option<AstId>,
     },
-    Break {
-        to: Option<AstId>,
-    },
-    Continue {
-        to: Option<AstId>,
-    },
+    Break,
+    Continue,
     While {
         cond: AstId,
         body: AstId,
