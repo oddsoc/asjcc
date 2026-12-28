@@ -30,7 +30,7 @@ use std::env;
 
 use asjcc::driver;
 
-fn main() -> Result<(), ()> {
+fn main() {
     let args: Vec<String> = env::args().collect();
 
     #[cfg(feature = "tracing")]
@@ -39,8 +39,6 @@ fn main() -> Result<(), ()> {
     #[cfg(feature = "tracing")]
     tracing::subscriber::set_global_default(subscriber).unwrap();
 
-    let (translations, config) = driver::parse_args(&args);
-    driver::run(&translations, &config);
-
-    Ok(())
+    let (files, config) = driver::parse_args(&args);
+    driver::run(&files, &config);
 }

@@ -272,7 +272,6 @@ pub enum AstKind {
     Case {
         expr: AstId,
         stmt: AstId,
-        idx: usize,
     },
     Default {
         stmt: AstId,

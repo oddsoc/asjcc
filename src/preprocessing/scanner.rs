@@ -482,7 +482,7 @@ mod tests {
     use std::path::Path;
 
     fn file(text: &str) -> Rc<SourceFile> {
-        Sources::new().add(Path::new("test.c"), text.into())
+        Sources::default().add(Path::new("test.c"), text.into())
     }
 
     fn scan(text: &str) -> Vec<(Kind, std::string::String, Token)> {

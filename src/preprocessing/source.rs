@@ -222,10 +222,6 @@ pub struct Sources {
 }
 
 impl Sources {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     pub fn load(&mut self, path: &Path) -> io::Result<Rc<SourceFile>> {
         if let Some(&id) = self.by_path.get(path) {
             return Ok(self.get(id).clone());
@@ -333,10 +329,6 @@ pub struct SourceMap {
 }
 
 impl SourceMap {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     pub fn add_context(&mut self, context: Context) -> ContextId {
         self.contexts.push(context);
         ContextId(NonZeroU32::new(self.contexts.len() as u32).unwrap())
@@ -562,7 +554,7 @@ mod tests {
 
     #[test]
     fn maps_output_to_its_origin() {
-        let mut map = SourceMap::new();
+        let mut map = SourceMap::default();
         map.add(2, origin(10, None));
         map.add(4, origin(12, None));
         assert_eq!(map.runs.len(), 1);

@@ -22,6 +22,7 @@
  */
 
 use std::env;
+use std::fmt::Display;
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -41,62 +42,67 @@ use crate::{
 };
 use crate::{ast::*, parsing::Parser, semantics::*, symtab::SymTab, types::*};
 
+// How far to go with the files. If more than one is asked for, it's the last of
+// these.
+#[derive(Debug, Default, Clone, Copy, PartialEq, PartialOrd)]
+enum Action {
+    #[default]
+    Compile,
+    Tokenise,
+    Parse,
+    Validate,
+    // Compiles, and prints what the program is lowered to along the way.
+    Codegen,
+    Preprocess,
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct Config {
-    pub preprocess: bool,
-    pub tokenise: bool,
-    pub parse: bool,
-    pub validate: bool,
-    pub codegen: bool,
-    pub no_link: bool,
-    pub output_asm: bool,
-    pub output_dir: Option<PathBuf>,
-    pub link_to: Vec<String>,
-    pub preprocessor_options: Vec<PreprocessorOption>,
-    pub optimise: Optimisations,
-    pub debug: bool,
-    pub standard: Standard,
-    pub target: Target,
-    pub sysroot: Option<String>,
+    action: Action,
+    no_link: bool,
+    output_asm: bool,
+    output_dir: Option<PathBuf>,
+    link_to: Vec<String>,
+    preprocessor_options: Vec<PreprocessorOption>,
+    optimise: Optimisations,
+    debug: bool,
+    standard: Standard,
+    target: Target,
+    sysroot: Option<String>,
 }
 
-fn usage(program: &str) {
-    eprintln!("Usage: {} [options] <c-file> [<c-file> ...]", program);
-    eprintln!();
-    eprintln!("Options:");
-    eprintln!("  -E                 Only preprocess the input file(s)");
-    eprintln!("  --lex              Only lex the input file(s)");
-    eprintln!("  --parse            Only parse the input file(s)");
-    eprintln!("  --validate         Parse and validate the input file(s)");
-    eprintln!("  --codegen          Generate code and print debug output");
-    eprintln!("  -S                 Produce assembly output (.s) files");
-    eprintln!("  -c                 Compile only; do not link");
-    eprintln!("  -g                 Include information for debuggers");
-    eprintln!("  -std=<standard>    Compile c17, the default, or c23");
-    eprintln!(
-        "  --target=<target>  Compile for x86_64-linux-gnu, the default,"
-    );
-    eprintln!("                     riscv64-linux-gnu, riscv64y-none-elf or");
-    eprintln!("                     riscv64y-unknown-freebsd");
-    eprintln!("  --sysroot=<dir>    Use the headers and libraries in <dir>");
-    eprintln!("  --optimize         Enable all of the optimisations below");
-    eprintln!("  --fold-constants   Evaluate constant expressions");
-    eprintln!("  --eliminate-unreachable-code");
-    eprintln!("                     Remove code which can never run");
-    eprintln!("  --propagate-copies Use the source of a copy in its place");
-    eprintln!("  --eliminate-dead-stores");
-    eprintln!("                     Remove writes which are never read");
-    eprintln!("  -o <output>        Write output to <output>");
-    eprintln!("  -l <library>       Link against <library>");
-    eprintln!("  -D <name>[=value]  Define a macro");
-    eprintln!("  -U <name>          Undefine a macro");
-    eprintln!("  -I <dir>           Search <dir> for headers");
-    eprintln!("  --help             Show this help message and exit");
-}
+const USAGE: &str = "\
+Options:
+  -E                 Only preprocess the input file(s)
+  --lex              Only lex the input file(s)
+  --parse            Only parse the input file(s)
+  --validate         Parse and validate the input file(s)
+  --codegen          Generate code and print debug output
+  -S                 Produce assembly output (.s) files
+  -c                 Compile only; do not link
+  -g                 Include information for debuggers
+  -std=<standard>    Compile c17, the default, or c23
+  --target=<target>  Compile for x86_64-linux-gnu, the default,
+                     riscv64-linux-gnu, riscv64y-none-elf or
+                     riscv64y-unknown-freebsd
+  --sysroot=<dir>    Use the headers and libraries in <dir>
+  --optimize         Enable all of the optimisations below
+  --fold-constants   Evaluate constant expressions
+  --eliminate-unreachable-code
+                     Remove code which can never run
+  --propagate-copies Use the source of a copy in its place
+  --eliminate-dead-stores
+                     Remove writes which are never read
+  -o <output>        Write output to <output>
+  -l <library>       Link against <library>
+  -D <name>[=value]  Define a macro
+  -U <name>          Undefine a macro
+  -I <dir>           Search <dir> for headers
+  --help             Show this help message and exit";
 
-#[derive(Debug, PartialEq, Clone)]
-pub struct Translation {
-    c_file: PathBuf,
+fn fail(message: impl Display) -> ! {
+    eprintln!("{message}");
+    std::process::exit(1);
 }
 
 fn parse_option_arg<'a>(
@@ -106,34 +112,39 @@ fn parse_option_arg<'a>(
 ) -> &'a str {
     let rest = &args[*i][prefix.len()..];
     if !rest.is_empty() {
-        rest
-    } else {
-        *i += 1;
-        if *i < args.len() {
-            &args[*i]
-        } else {
-            eprintln!("missing argument for {}", prefix);
-            std::process::exit(1);
-        }
+        return rest;
     }
+    *i += 1;
+    args.get(*i)
+        .unwrap_or_else(|| fail(format!("missing argument for {prefix}")))
 }
 
-pub fn parse_args(args: &[String]) -> (Vec<Translation>, Config) {
+pub fn parse_args(args: &[String]) -> (Vec<PathBuf>, Config) {
     let mut config = Config::default();
     let mut files: Vec<PathBuf> = Vec::new();
     let mut i = 1;
 
     while i < args.len() {
         let arg = args[i].as_str();
+        let mut option = |prefix| parse_option_arg(args, &mut i, prefix);
+        let action = match arg {
+            "-E" => Action::Preprocess,
+            "--lex" => Action::Tokenise,
+            "--parse" => Action::Parse,
+            "--validate" => Action::Validate,
+            "--codegen" => Action::Codegen,
+            _ => Action::Compile,
+        };
+
         match arg {
-            "-E" => config.preprocess = true,
+            _ if action != Action::Compile => {
+                if action > config.action {
+                    config.action = action;
+                }
+            }
             "-S" => config.output_asm = true,
             "-c" => config.no_link = true,
             "-g" => config.debug = true,
-            "--lex" => config.tokenise = true,
-            "--parse" => config.parse = true,
-            "--validate" => config.validate = true,
-            "--codegen" => config.codegen = true,
             "--optimize" => config.optimise = Optimisations::all(),
             "--fold-constants" => config.optimise.fold_constants = true,
             "--eliminate-unreachable-code" => {
@@ -144,65 +155,50 @@ pub fn parse_args(args: &[String]) -> (Vec<Translation>, Config) {
                 config.optimise.eliminate_dead_stores = true
             }
             "--help" => {
-                let program = args.first().map_or("edgehammer", |s| s.as_str());
-                usage(program);
+                eprintln!(
+                    "Usage: {} [options] <c-file> [<c-file> ...]\n\n{USAGE}",
+                    args[0]
+                );
                 std::process::exit(0);
             }
             _ if arg.starts_with("-o") => {
                 if config.output_dir.is_some() {
-                    eprintln!("-o already specified");
-                    std::process::exit(1);
+                    fail("-o already specified");
                 }
-                let path = parse_option_arg(args, &mut i, "-o");
-                config.output_dir = Some(PathBuf::from(path));
+                config.output_dir = Some(option("-o").into());
             }
             _ if arg.starts_with("-l") => {
-                let lib = parse_option_arg(args, &mut i, "-l");
-                config.link_to.push(lib.to_string());
+                config.link_to.push(option("-l").to_string());
             }
             _ if arg.starts_with("-D") => {
-                let definition = parse_option_arg(args, &mut i, "-D");
-                config
-                    .preprocessor_options
-                    .push(PreprocessorOption::Define(definition.to_string()));
+                let option = PreprocessorOption::Define(option("-D").into());
+                config.preprocessor_options.push(option);
             }
             _ if arg.starts_with("-U") => {
-                let name = parse_option_arg(args, &mut i, "-U");
-                config
-                    .preprocessor_options
-                    .push(PreprocessorOption::Undefine(name.to_string()));
+                let option = PreprocessorOption::Undefine(option("-U").into());
+                config.preprocessor_options.push(option);
             }
             _ if arg.starts_with("-I") => {
-                let path = parse_option_arg(args, &mut i, "-I");
-                config
-                    .preprocessor_options
-                    .push(PreprocessorOption::Directory(PathBuf::from(path)));
+                let option = PreprocessorOption::Directory(option("-I").into());
+                config.preprocessor_options.push(option);
             }
-            _ if arg.starts_with("-std=") => {
-                let name = &arg["-std=".len()..];
+            _ if let Some(name) = arg.strip_prefix("-std=") => {
                 config.standard =
                     Standard::from_name(name).unwrap_or_else(|| {
-                        eprintln!("unknown standard: {}", name);
-                        std::process::exit(1);
+                        fail(format!("unknown standard: {name}"))
                     });
             }
-            _ if arg.starts_with("--target=") => {
-                let name = &arg["--target=".len()..];
-                config.target = Target::from_name(name).unwrap_or_else(|| {
-                    eprintln!("unknown target: {}", name);
-                    std::process::exit(1);
-                });
+            _ if let Some(name) = arg.strip_prefix("--target=") => {
+                config.target = Target::from_name(name)
+                    .unwrap_or_else(|| fail(format!("unknown target: {name}")));
             }
-            _ if arg.starts_with("--sysroot=") => {
-                let path = &arg["--sysroot=".len()..];
-                config
-                    .preprocessor_options
-                    .push(PreprocessorOption::Sysroot(PathBuf::from(path)));
+            _ if let Some(path) = arg.strip_prefix("--sysroot=") => {
+                let option = PreprocessorOption::Sysroot(path.into());
+                config.preprocessor_options.push(option);
                 config.sysroot = Some(path.to_string());
             }
             _ if arg.starts_with('-') => {
-                eprintln!("unknown option: {}", arg);
-                std::process::exit(1);
+                fail(format!("unknown option: {arg}"));
             }
             _ => files.push(PathBuf::from(arg)),
         }
@@ -210,46 +206,28 @@ pub fn parse_args(args: &[String]) -> (Vec<Translation>, Config) {
     }
 
     if files.is_empty() {
-        eprintln!("no source files provided.");
-        std::process::exit(1);
+        fail("no source files provided.");
     }
-
     if config.debug && !config.target.has_debug_info() {
-        eprintln!("-g isn't supported for this target yet");
-        std::process::exit(1);
+        fail("-g isn't supported for this target yet");
     }
 
     if config.output_dir.is_none()
-        && !config.preprocess
-        && !config.codegen
+        && config.action < Action::Codegen
         && !config.output_asm
     {
-        let default = if files.len() == 1 {
-            let c_file = &files[0];
-            let parent = c_file.parent().unwrap_or_else(|| {
-                eprintln!("invalid C file path: {}", c_file.display());
-                std::process::exit(1);
-            });
-            let stem = c_file.file_stem().unwrap_or_else(|| {
-                eprintln!("invalid C file path: {}", c_file.display());
-                std::process::exit(1);
-            });
-            if config.no_link {
-                parent.join(format!("{}.o", stem.to_string_lossy()))
-            } else {
-                parent.join(stem)
+        config.output_dir = Some(match &files[..] {
+            [c_file] if c_file.file_stem().is_none() => {
+                fail(format!("invalid C file path: {}", c_file.display()));
             }
-        } else {
-            PathBuf::from("a.out")
-        };
-        config.output_dir = Some(default);
+            [c_file] => {
+                c_file.with_extension(if config.no_link { "o" } else { "" })
+            }
+            _ => PathBuf::from("a.out"),
+        });
     }
 
-    let translations = files
-        .into_iter()
-        .map(|c_file| Translation { c_file })
-        .collect();
-    (translations, config)
+    (files, config)
 }
 
 // Create a new directory so that concurrent compiles don't share files.
@@ -263,10 +241,7 @@ fn create_temp_dir() -> PathBuf {
         match fs::create_dir(&dir) {
             Ok(()) => return dir,
             Err(e) if e.kind() == ErrorKind::AlreadyExists => n += 1,
-            Err(e) => {
-                eprintln!("failed to create {}: {}", dir.display(), e);
-                std::process::exit(1);
-            }
+            Err(e) => fail(format!("failed to create {}: {e}", dir.display())),
         }
     }
 }
@@ -288,8 +263,7 @@ impl Source {
             })
             .and_then(|()| {
                 preprocessor.run(c_file).unwrap_or_else(|e| {
-                    eprintln!("failed to read {}: {}", c_file.display(), e);
-                    std::process::exit(1);
+                    fail(format!("failed to read {}: {e}", c_file.display()))
                 })
             });
 
@@ -349,26 +323,24 @@ fn verify(stage: &mut AstStage, source: &Source) {
 }
 
 // Prints the preprocessed files, or writes them to the output file.
-fn preprocess_only(translations: &[Translation], config: &Config) {
-    let mut output = String::new();
-
-    for translation in translations {
-        output.push_str(&Source::load(&translation.c_file, config).text);
-    }
+fn preprocess_only(files: &[PathBuf], config: &Config) {
+    let output: String = files
+        .iter()
+        .map(|c_file| Source::load(c_file, config).text)
+        .collect();
 
     let written = match &config.output_dir {
         Some(path) => fs::write(path, output),
         None => std::io::stdout().write_all(output.as_bytes()),
     };
     if let Err(e) = written {
-        eprintln!("failed to write the output: {}", e);
-        std::process::exit(1);
+        fail(format!("failed to write the output: {e}"));
     }
 }
 
-fn tokenise(translations: &[Translation], config: &Config) {
-    for translation in translations {
-        let source = Source::load_for_tokeniser(&translation.c_file, config);
+fn tokenise(files: &[PathBuf], config: &Config) {
+    for c_file in files {
+        let source = Source::load_for_tokeniser(c_file, config);
         let mut tokeniser =
             Tokeniser::new(&source.text).with_standard(config.standard);
         let mut nr_tokens: usize = 0;
@@ -378,28 +350,28 @@ fn tokenise(translations: &[Translation], config: &Config) {
             }
             nr_tokens += 1;
         }
-        println!("{} tokens", nr_tokens);
+        println!("{nr_tokens} tokens");
     }
 }
 
-fn parse(translations: &[Translation], config: &Config) {
-    for translation in translations {
-        let source = Source::load_for_tokeniser(&translation.c_file, config);
+fn parse(files: &[PathBuf], config: &Config) {
+    for c_file in files {
+        let source = Source::load_for_tokeniser(c_file, config);
         let mut stage = parse_source(&source, config.standard);
-        if config.validate {
+        if config.action == Action::Validate {
             verify(&mut stage, &source);
         }
     }
 }
 
-fn codegen(translations: &[Translation], config: &Config) {
-    let debug = config.codegen;
+fn codegen(files: &[PathBuf], config: &Config) {
+    let debug = config.action == Action::Codegen;
     let emit_asm = config.output_asm;
     let emit = emit_asm || config.output_dir.is_some();
     let mut mirs = Vec::new();
 
-    for translation in translations {
-        let source = Source::load_for_tokeniser(&translation.c_file, config);
+    for c_file in files {
+        let source = Source::load_for_tokeniser(c_file, config);
         let mut stage = parse_source(&source, config.standard);
         verify(&mut stage, &source);
 
@@ -420,7 +392,7 @@ fn codegen(translations: &[Translation], config: &Config) {
         }
 
         if emit {
-            mirs.push((&translation.c_file, mir));
+            mirs.push((c_file, mir));
         }
     }
 
@@ -446,13 +418,10 @@ fn codegen(translations: &[Translation], config: &Config) {
         s_files.push(s_file);
     }
 
-    let assembled = match &config.output_dir {
-        Some(output) => {
-            let link = !config.no_link;
-            assemble_cc(&s_files, output.to_str().unwrap(), link, config)
-        }
-        None => true,
-    };
+    let assembled = config
+        .output_dir
+        .as_ref()
+        .is_none_or(|output| assemble(&s_files, output, config));
 
     if let Some(temp_dir) = temp_dir {
         let _ = fs::remove_dir_all(temp_dir);
@@ -463,16 +432,11 @@ fn codegen(translations: &[Translation], config: &Config) {
     }
 }
 
-fn assemble_cc(
-    s_files: &[String],
-    output: &str,
-    link: bool,
-    config: &Config,
-) -> bool {
+fn assemble(s_files: &[String], output: &Path, config: &Config) -> bool {
     let (linker, options) = config.target.linker();
     let mut cmd = Command::new(linker);
 
-    if !link {
+    if config.no_link {
         cmd.arg("-c");
     }
 
@@ -495,18 +459,13 @@ fn assemble_cc(
     }
 }
 
-pub fn run(translations: &[Translation], config: &Config) {
+pub fn run(files: &[PathBuf], config: &Config) {
     set_abi(config.target.abi());
 
-    if config.preprocess {
-        preprocess_only(translations, config);
-    } else if config.codegen {
-        codegen(translations, config);
-    } else if config.validate || config.parse {
-        parse(translations, config);
-    } else if config.tokenise {
-        tokenise(translations, config);
-    } else {
-        codegen(translations, config);
+    match config.action {
+        Action::Compile | Action::Codegen => codegen(files, config),
+        Action::Tokenise => tokenise(files, config),
+        Action::Parse | Action::Validate => parse(files, config),
+        Action::Preprocess => preprocess_only(files, config),
     }
 }

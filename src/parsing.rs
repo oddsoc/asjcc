@@ -3039,7 +3039,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         expect!(self, Tag::Colon);
         let stmt = self.after_label(in_block)?;
         let case = self.alloc(match expr {
-            Some(expr) => AstKind::Case { expr, stmt, idx: 0 },
+            Some(expr) => AstKind::Case { expr, stmt },
             None => AstKind::Default { stmt },
         });
 
