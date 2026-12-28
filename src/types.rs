@@ -99,6 +99,8 @@ pub enum TypeKind {
     Float,
     Double,
     LongDouble,
+    // Its parts have the base type.
+    Complex,
     Array(usize),
     // One whose length is worked out by an expression, when the program reaches
     // where the type is written.
@@ -459,6 +461,12 @@ pub fn long_double_type() -> TypeRef {
     arithmetic_type(TypeKind::LongDouble, false, 16)
 }
 
+pub fn complex_type(part_ty: &TypeRef) -> TypeRef {
+    let size = size_of(part_ty);
+    let basetype = Some(part_ty.clone());
+    new_type(TypeKind::Complex, basetype, size * 2, size, IS_ARITHMETIC)
+}
+
 // The unsigned integer type which has a size.
 pub fn unsigned_type(size: usize) -> TypeRef {
     match size {
@@ -656,8 +664,7 @@ pub fn has_qualifier(ty: &TypeRef, qualifier: u8) -> bool {
 }
 
 pub fn is_compatible(ty0: &TypeRef, ty1: &TypeRef) -> bool {
-    (is_scalar_type(ty0) && is_scalar_type(ty1))
-        || is_unqualified_match(ty0, ty1)
+    (has_one_value(ty0) && has_one_value(ty1)) || is_unqualified_match(ty0, ty1)
 }
 
 // Whether types are the same apart from any qualifiers, including those of what
@@ -861,6 +868,24 @@ pub fn is_long_double_type(ty: &TypeRef) -> bool {
     matches!(ty.kind, TypeKind::LongDouble)
 }
 
+pub fn is_complex_type(ty: &TypeRef) -> bool {
+    matches!(ty.kind, TypeKind::Complex)
+}
+
+// The type of a complex number's parts, or of a real number itself.
+pub fn real_type(ty: &TypeRef) -> TypeRef {
+    if is_complex_type(ty) {
+        as_base_type(ty)
+    } else {
+        ty.clone()
+    }
+}
+
+// Whether objects have more than one part, so aren't ever in a register.
+pub fn is_in_parts(ty: &TypeRef) -> bool {
+    is_struct_type(ty) || is_complex_type(ty)
+}
+
 pub fn is_pointer_type(ty: &TypeRef) -> bool {
     matches!(ty.kind, TypeKind::Pointer)
 }
@@ -949,8 +974,14 @@ pub fn is_callable_type(ty: &TypeRef) -> bool {
         || (is_pointer_type(ty) && is_function_type(&as_base_type(ty)))
 }
 
+// Complex numbers aren't included, as they're used as two values.
 pub fn is_scalar_type(ty: &TypeRef) -> bool {
     ty.flags & IS_SCALAR != 0
+}
+
+// Whether it's a number or a pointer, as far as the program can tell.
+fn has_one_value(ty: &TypeRef) -> bool {
+    is_scalar_type(ty) || is_complex_type(ty)
 }
 
 // Whether a variable can be kept in a register, if nothing uses its address.
@@ -1123,7 +1154,7 @@ fn expect_scalar(
     id: AstId,
     ty: &TypeRef,
 ) -> Result<(), Error> {
-    check(arena, id, is_scalar_type(ty), ExpectedScalarType)
+    check(arena, id, has_one_value(ty), ExpectedScalarType)
 }
 
 fn expect_integer(
@@ -1140,6 +1171,10 @@ fn expect_arithmetic(
     ty: &TypeRef,
 ) -> Result<(), Error> {
     check(arena, id, is_arithmetic_type(ty), ExpectedArithmeticType)
+}
+
+fn expect_real(arena: &AstArena, id: AstId, ty: &TypeRef) -> Result<(), Error> {
+    check(arena, id, !is_complex_type(ty), ExpectedRealType)
 }
 
 // Only a pointer to something with a size can be added to.
@@ -1237,7 +1272,16 @@ fn promoted_type(arena: &AstArena, id: AstId) -> TypeRef {
 fn get_common_type(arena: &AstArena, id0: AstId, id1: AstId) -> TypeRef {
     let ty0 = &promoted_type(arena, id0);
     let ty1 = &promoted_type(arena, id1);
+    let ty = common_real_type(&real_type(ty0), &real_type(ty1));
 
+    if is_complex_type(ty0) || is_complex_type(ty1) {
+        complex_type(&ty)
+    } else {
+        ty
+    }
+}
+
+fn common_real_type(ty0: &TypeRef, ty1: &TypeRef) -> TypeRef {
     if *ty0 == *ty1 {
         return ty0.clone();
     }
@@ -1826,6 +1870,7 @@ impl TypeAnnotator {
                 let ty = self.value(arena, symtab, *expr)?;
                 let is_valid = is_arithmetic_type(&ty) || is_pointer_type(&ty);
                 check(arena, id, is_valid, ExpectedArithmeticType)?;
+                expect_real(arena, id, &ty)?;
                 expect_arithmetic_pointer(arena, id, &ty)?;
                 expect_modifiable(arena, id, &type_of(arena, *expr))?;
                 ty
@@ -1839,9 +1884,10 @@ impl TypeAnnotator {
                 let ty = self.annotate(arena, symtab, *type_spec)?;
 
                 let is_from_pointer =
-                    is_pointer_type(&from_ty) && is_fp_type(&ty);
+                    is_pointer_type(&from_ty) && is_fp_type(&real_type(&ty));
                 check(arena, id, !is_from_pointer, CannotCastFpToPointer)?;
-                let is_from_fp = is_pointer_type(&ty) && is_fp_type(&from_ty);
+                let is_from_fp =
+                    is_pointer_type(&ty) && is_fp_type(&real_type(&from_ty));
                 check(arena, id, !is_from_fp, CannotCastPointerToFp)?;
 
                 if !is_void_type(&ty) {
@@ -1865,6 +1911,15 @@ impl TypeAnnotator {
                 let is_valid = *op != VaOp::Start || is_variadic;
                 check(arena, id, is_valid, NotVariadic)?;
                 void_type()
+            }
+
+            AstKind::Complex { real, imaginary } => {
+                let ty = unqualified_type(&self.value(arena, symtab, *real)?);
+                let other = self.value(arena, symtab, *imaginary)?;
+                let is_valid =
+                    is_fp_type(&ty) && is_unqualified_match(&ty, &other);
+                check(arena, id, is_valid, InvalidComplexParts)?;
+                complex_type(&ty)
             }
 
             AstKind::VaArg { list, type_spec } => {
@@ -2386,6 +2441,10 @@ impl TypeAnnotator {
         };
         expect(arena, id, &lhs_ty)?;
         expect(arena, id, &rhs_ty)?;
+        if op.is_comparison() && !op.is_equality() {
+            expect_real(arena, id, &lhs_ty)?;
+            expect_real(arena, id, &rhs_ty)?;
+        }
 
         if matches!(op, BinaryOp::LeftShift | BinaryOp::RightShift) {
             let ty = promoted_type(arena, left);
@@ -2442,8 +2501,14 @@ impl TypeAnnotator {
                 ));
             }
         };
-        cast_to(arena, left, &ty);
-        cast_to(arena, right, &ty);
+        // A real operand stays real when the other is complex.
+        for operand in [left, right] {
+            if is_complex_type(&type_of(arena, operand)) {
+                cast_to(arena, operand, &ty);
+            } else {
+                cast_to(arena, operand, &real_type(&ty));
+            }
+        }
 
         Ok(if op.is_comparison() {
             int_type(true)

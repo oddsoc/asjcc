@@ -3,6 +3,26 @@
  * check. */
 #include "struct_args.h"
 
+#define I __builtin_complex(0.0f, 1.0f)
+
+int complex_numbers(void) {
+    struct with_complex a = {1.5f, 2 - 3 * I};
+    struct long_complex b = {0.1L + 0.2L * I};
+    a = with_complex(1, a, 2);
+    if (a.x != 1.5f || a.z != 2 - 3 * I) return 20;
+    if (long_complex(1, b, 2).z != b.z) return 21;
+    if (narrow(1, 1.5f - 2 * I, 2) != 1.5f - 2 * I) return 22;
+    if (normal(1, 1.5 - 2 * I, 2) != 1.5 - 2 * I) return 23;
+    if (wide(1, b.z, 2) != b.z) return 24;
+    if (many_complex(1, 2 * I, 3 + I, 4, 5 * I, 6, 7 - I) != 1 + 3 * I)
+        return 25;
+    float _Complex c = 2 + I;
+    double _Complex d = 3 - 2 * I;
+    long double _Complex e = 4 * I;
+    if (variadic_complex(1, d, c, e, d, c, e, d, c, e) != 4 + 3 * I) return 26;
+    return 0;
+}
+
 int main(void) {
     struct one_float a = {1.5f};
     struct floats b = {1.5f, -2.5f};
@@ -45,5 +65,5 @@ int main(void) {
     k.l = 0.5L;
     if (many(d, e, j, l, d, j, k, b) != -609.0) return 14;
     if (variadic(1, d, k, f, l, b, k) != -302.0) return 15;
-    return 0;
+    return complex_numbers();
 }

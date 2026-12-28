@@ -58,6 +58,8 @@ If the memory order given to one of the functions isn't constant, it's taken to 
 
 `src/air/tac/variable_arrays.rs` is for variable-length arrays. When the program reaches a type with one in it, the length is stored in a variable of its own, so changing `n` after `int a[n]` doesn't change `sizeof a`. A typedef stores it where it's declared, and not where it's used. The array itself is a pointer to space on the stack, which is made by moving the end of the stack with `GetStack` and `SetStack`. Leaving the array's scope sets it back to the old value, which is kept in another variable. That includes a `goto`, `break` or `continue`, and without it a loop would use more of the stack each time.
 
+`src/air/tac/complex.rs` splits operations on complex numbers into ones on their parts, so nothing after this has to know how to do them. A complex value is kept in memory, like a struct. The parts of one which has just been worked out are remembered, which saves loading them again. Multiplying only calls a function from libgcc if both parts come out as NaNs, which could be because of an infinity. Division always calls one, as doing it without overflowing on the way takes a lot of code.
+
 Bit-fields are loaded with the smallest aligned access which covers them. A store only writes the bytes which the field is in, so it can't disturb a neighbouring member that another thread is using.
 
 A `return` is added to the end of every function. It returns zero if the function returns a scalar. `main` needs that, and in any other function using the result would be undefined anyway.

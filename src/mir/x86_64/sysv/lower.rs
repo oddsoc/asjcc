@@ -40,9 +40,9 @@ use crate::mir::data::{Data, Init, Object, Tables};
 use crate::mir::switches::{Step, Switch, new_label};
 use crate::types::{
     TypeKind, TypeRef, alignment_of, as_base_type, fits_in_register,
-    has_variable_size, is_fp_type, is_function_type, is_long_double_type,
-    is_scalar_type, is_signed, is_struct_type, long_type, pointer_type,
-    size_of,
+    has_variable_size, is_complex_type, is_fp_type, is_function_type,
+    is_in_parts, is_long_double_type, is_scalar_type, is_signed, long_type,
+    pointer_type, size_of,
 };
 
 // What the flags have to be for a comparison to be true.
@@ -1118,8 +1118,7 @@ impl MirGenerator<'_> {
         is_variadic: bool,
         dst: Option<TacId>,
     ) {
-        let returns_in_memory =
-            dst.is_some() && is_struct_type(ty) && classify(ty).is_empty();
+        let returns_in_memory = dst.is_some() && is_returned_in_memory(ty);
 
         let locs = self.assign_args(args, returns_in_memory as usize);
 
@@ -1176,13 +1175,19 @@ impl MirGenerator<'_> {
             self.emit(Op::PopBytes(stack_end));
         }
 
-        if returns_long_double(ty) {
-            // This has to be removed even if it isn't wanted.
-            let v0 = match dst {
-                Some(dst) => self.operand(dst),
-                None => self.fpu_slot(0, 16),
-            };
-            self.emit_unary(Unary::Fstp, v0);
+        let nr_x87 = nr_returned_x87(ty);
+        if nr_x87 != 0 {
+            for idx in 0..nr_x87 {
+                // These have to be removed even if they aren't wanted.
+                let v0 = match dst {
+                    Some(dst) => {
+                        let v0 = self.operand(dst);
+                        self.part_of(v0, idx * 16, 16)
+                    }
+                    None => self.fpu_slot(0, 16),
+                };
+                self.emit_unary(Unary::Fstp, v0);
+            }
         } else if let Some(dst) = dst
             && !returns_in_memory
         {
@@ -1201,8 +1206,13 @@ impl MirGenerator<'_> {
         };
 
         let v0 = self.operand(value);
-        if returns_long_double(ty) {
-            self.emit_unary(Unary::Fld, v0);
+        let nr_x87 = nr_returned_x87(ty);
+        if nr_x87 != 0 {
+            // The first one is at the top of the stack.
+            for idx in (0..nr_x87).rev() {
+                let part = self.part_of(v0, idx * 16, 16);
+                self.emit_unary(Unary::Fld, part);
+            }
             self.emit(Op::Ret(Vec::new()));
             return;
         }
@@ -1641,8 +1651,7 @@ impl MirGenerator<'_> {
         };
         self.place_variables(name);
 
-        let returns_in_memory =
-            is_struct_type(return_ty) && classify(return_ty).is_empty();
+        let returns_in_memory = is_returned_in_memory(return_ty);
 
         if returns_in_memory {
             let v0 = self.pseudo(8, false);
@@ -1785,8 +1794,17 @@ fn classify_arg(ty: &TypeRef) -> Vec<Class> {
     }
 }
 
-fn returns_long_double(ty: &TypeRef) -> bool {
-    size_of(ty) == 16 && classify(ty).contains(&Class::X87)
+// How many long doubles are returned on the stack which they have of their own.
+fn nr_returned_x87(ty: &TypeRef) -> usize {
+    if is_complex_type(ty) && is_long_double_type(&as_base_type(ty)) {
+        2
+    } else {
+        (size_of(ty) == 16 && classify(ty).contains(&Class::X87)) as usize
+    }
+}
+
+fn is_returned_in_memory(ty: &TypeRef) -> bool {
+    is_in_parts(ty) && classify(ty).is_empty() && nr_returned_x87(ty) == 0
 }
 
 // Returns false if any of the fields aren't aligned.
@@ -1831,6 +1849,12 @@ fn classify_fields(ty: &TypeRef, off: usize, classes: &mut [Class]) -> bool {
                 let off = off + idx * size_of(&elem_ty);
                 classify_fields(&elem_ty, off, classes)
             })
+        }
+        TypeKind::Complex => {
+            let part_ty = as_base_type(ty);
+            [0, size_of(&part_ty)]
+                .iter()
+                .all(|part| classify_fields(&part_ty, off + part, classes))
         }
         _ if !off.is_multiple_of(size_of(ty)) => false,
         TypeKind::Float | TypeKind::Double => {

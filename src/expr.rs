@@ -21,6 +21,8 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
+mod complex;
+
 use std::cmp::Ordering;
 use std::ops::{Add, Div, Mul, Sub};
 
@@ -40,6 +42,7 @@ enum Value {
     Unsigned(u64),
     Double(f64),
     LongDouble(LongDouble),
+    Complex(complex::Complex),
 }
 
 impl Value {
@@ -58,6 +61,7 @@ impl Value {
             AstKind::ConstFloat(n) => Some(Value::Double(n as f64)),
             AstKind::ConstDouble(n) => Some(Value::Double(n)),
             AstKind::ConstLongDouble(n) => Some(Value::LongDouble(n)),
+            AstKind::ConstComplex(parts) => Some(Value::Complex(parts)),
             _ => None,
         }
     }
@@ -68,6 +72,7 @@ impl Value {
             Value::Unsigned(n) => n != 0,
             Value::Double(n) => n != 0.0,
             Value::LongDouble(n) => !n.is_zero(),
+            Value::Complex(parts) => parts.iter().any(|n| !n.is_zero()),
         }
     }
 
@@ -75,18 +80,48 @@ impl Value {
         match self {
             Value::Signed(n) => Some(n as u64),
             Value::Unsigned(n) => Some(n),
-            Value::Double(_) | Value::LongDouble(_) => None,
+            Value::Double(_) | Value::LongDouble(_) | Value::Complex(_) => None,
+        }
+    }
+
+    // The real part, which no other kind of value has any more bits than.
+    fn real(self) -> LongDouble {
+        match self {
+            Value::Signed(n) => LongDouble::from_integer(n as i128),
+            Value::Unsigned(n) => LongDouble::from_integer(n as i128),
+            Value::Double(n) => LongDouble::from_f64(n),
+            Value::LongDouble(n) | Value::Complex([n, _]) => n,
+        }
+    }
+
+    fn parts(self) -> complex::Parts<LongDouble> {
+        match self {
+            Value::Complex([real, imaginary]) => (real, Some(imaginary)),
+            _ => (self.real(), None),
         }
     }
 
     // The constant of a type which has this value, if there can be one.
     fn convert_to(self, ty: &TypeRef) -> Option<AstKind> {
+        if is_complex_type(ty) {
+            let part = |n: LongDouble| {
+                let kind = Value::LongDouble(n).convert_to(&real_type(ty))?;
+                Some(Value::from_kind(&kind)?.real())
+            };
+            let (real, imaginary) = self.parts();
+            let imaginary = imaginary.unwrap_or(LongDouble::from_integer(0));
+            return Some(AstKind::ConstComplex([
+                part(real)?,
+                part(imaginary)?,
+            ]));
+        }
+
         if is_float_type(ty) {
             return Some(AstKind::ConstFloat(match self {
                 Value::Signed(n) => n as f32,
                 Value::Unsigned(n) => n as f32,
                 Value::Double(n) => n as f32,
-                Value::LongDouble(n) => n.to_f32(),
+                Value::LongDouble(n) | Value::Complex([n, _]) => n.to_f32(),
             }));
         }
 
@@ -95,17 +130,12 @@ impl Value {
                 Value::Signed(n) => n as f64,
                 Value::Unsigned(n) => n as f64,
                 Value::Double(n) => n,
-                Value::LongDouble(n) => n.to_f64(),
+                Value::LongDouble(n) | Value::Complex([n, _]) => n.to_f64(),
             }));
         }
 
         if is_long_double_type(ty) {
-            return Some(AstKind::ConstLongDouble(match self {
-                Value::Signed(n) => LongDouble::from_integer(n as i128),
-                Value::Unsigned(n) => LongDouble::from_integer(n as i128),
-                Value::Double(n) => LongDouble::from_f64(n),
-                Value::LongDouble(n) => n,
-            }));
+            return Some(AstKind::ConstLongDouble(self.real()));
         }
 
         // Anything other than zero is true, however small it is.
@@ -117,7 +147,9 @@ impl Value {
             Value::Signed(n) => n as u64,
             Value::Unsigned(n) => n,
             Value::Double(n) => clamped_bits(n as i128, ty),
-            Value::LongDouble(n) => clamped_bits(n.to_integer(), ty),
+            Value::LongDouble(n) | Value::Complex([n, _]) => {
+                clamped_bits(n.to_integer(), ty)
+            }
         };
 
         match (&ty.kind, is_signed(ty)) {
@@ -238,6 +270,19 @@ fn fold_binary(
         });
     }
 
+    if matches!(lhs, Value::Complex(_)) || matches!(rhs, Value::Complex(_)) {
+        let (l, r) = (lhs.parts(), rhs.parts());
+        if !op.is_comparison() {
+            return complex::fold(op, &real_type(ty), l, r).map(Value::Complex);
+        }
+        let zero = LongDouble::from_integer(0);
+        let (l_part, r_part) = (l.1.unwrap_or(zero), r.1.unwrap_or(zero));
+        let is_equal = BinaryOp::Equal.is_true(l.0.partial_cmp(&r.0))
+            && BinaryOp::Equal.is_true(l_part.partial_cmp(&r_part));
+        let value = is_equal == (op == BinaryOp::Equal);
+        return Some(Value::Signed(value as i64));
+    }
+
     if op.is_comparison() {
         let order = match (lhs, rhs) {
             (Value::Double(l), Value::Double(r)) => l.partial_cmp(&r),
@@ -288,12 +333,17 @@ fn fold_value(arena: &AstArena, id: AstId) -> Option<Value> {
             Value::Unsigned(n) => Value::Unsigned(n.wrapping_neg()),
             Value::Double(n) => Value::Double(-n),
             Value::LongDouble(n) => Value::LongDouble(-n),
+            Value::Complex(parts) => Value::Complex(parts.map(|n| -n)),
         }),
         AstKind::Complement { expr } => match Value::of(arena, *expr)? {
             Value::Signed(n) => Some(Value::Signed(!n)),
             Value::Unsigned(n) => Some(Value::Unsigned(!n)),
-            Value::Double(_) | Value::LongDouble(_) => None,
+            Value::Double(_) | Value::LongDouble(_) | Value::Complex(_) => None,
         },
+        AstKind::Complex { real, imaginary } => Some(Value::Complex([
+            Value::of(arena, *real)?.real(),
+            Value::of(arena, *imaginary)?.real(),
+        ])),
         AstKind::Plus { expr } | AstKind::Cast { expr, .. } => {
             Value::of(arena, *expr)
         }
@@ -343,7 +393,9 @@ fn is_overflow(arena: &AstArena, id: AstId) -> bool {
     let value = match arena[id].kind {
         AstKind::Cast { expr, .. } => match Value::of(arena, expr) {
             Some(Value::Double(n)) => Some(n as i128),
-            Some(Value::LongDouble(n)) => Some(n.to_integer()),
+            Some(Value::LongDouble(n) | Value::Complex([n, _])) => {
+                Some(n.to_integer())
+            }
             _ => None,
         },
         AstKind::Negate { expr } if is_signed(ty) => {
@@ -538,7 +590,7 @@ pub fn const_int_value(arena: &AstArena, id: AstId) -> Option<i128> {
     match const_value(arena, id)? {
         Value::Signed(n) => Some(n as i128),
         Value::Unsigned(n) => Some(n as i128),
-        Value::Double(_) | Value::LongDouble(_) => None,
+        Value::Double(_) | Value::LongDouble(_) | Value::Complex(_) => None,
     }
 }
 

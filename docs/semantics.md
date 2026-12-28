@@ -32,6 +32,8 @@ The declarations of each function and variable with linkage are compared at the 
 
 The type of a variable-length array has the node of the expression for its length, instead of a number. Two of them with different expressions are different types, so there's a cast between pointers to them, but they're compatible. `size_of` can't be used for one, so `sizeof` is left without a value if `has_variable_size` is true, and is worked out by the program.
 
+The base type of a complex type is that of its parts. `is_scalar_type` is false for one, because the rest of the compiler has to treat it as two values, even though C calls it a scalar. If only one operand is complex, the other is converted to the type of its parts and stays real. Giving it an imaginary part of zero would be simpler, but multiplying that by an infinity gives a NaN.
+
 ## The analyser
 
 `src/semantics.rs` checks what's left: names that don't exist, assigning to something that isn't an lvalue, a `break` outside a loop, a `goto` without a label, two cases with the same value, a static initialiser that isn't constant, an `inline` function that uses something `static` when another file has to define it too.
@@ -41,6 +43,8 @@ The type of a variable-length array has the node of the expression for its lengt
 ## The folder
 
 `src/expr.rs` evaluates constant expressions. This always runs, whatever the optimisation options, because C requires it for case labels and static initialisers.
+
+`src/expr/complex.rs` is for complex constants. It has to give the same results for infinities and NaNs as the functions from libgcc would. The last bit of a division can be different.
 
 There's a warning if the value of a constant doesn't fit in its type. That can't be given straight away, because the overflow might be in a part that's never evaluated, such as the right of `0 &&`. So each one is recorded against its node, moves up to the parent when that is folded, and is dropped if the parent doesn't use it. Whatever is left at the end is a warning.
 

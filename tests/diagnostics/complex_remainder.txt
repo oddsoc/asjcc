@@ -1,0 +1,5 @@
+tests/diagnostics/complex_remainder.c:3:20: error: expected integer type
+ 1 │  /* There's no remainder without integers. */
+ 2 │  double _Complex remainder(double _Complex z) {
+ 3 │      return z / 2 + z % 2;
+   │                     ^

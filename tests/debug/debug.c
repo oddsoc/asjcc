@@ -69,6 +69,13 @@ int varying(int n) {
     return grid[1][1] + list[n - 1]; // varying
 }
 
+int complex_numbers(void) {
+    double _Complex z = __builtin_complex(1.5, -2.0);
+    float _Complex narrow = z;
+    long double _Complex wide = -z;
+    return z == narrow && wide != z; // complex
+}
+
 int main(void) {
     enum colour colour = GREEN;
     struct node node = {0, {3, -4}, 5, -6, "first"};
@@ -85,6 +92,7 @@ int main(void) {
     total += many(1, 2, 3, 4, 5, 6, 7, node);
     total += loop(3);
     total += varying(3);
+    total += complex_numbers();
     printf("%d %d %g %g %d\n", total, colour, half, (double)wide, byte);
     return per_thread + ratio + number.whole == 0;
 }

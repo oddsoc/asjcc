@@ -37,6 +37,7 @@ use crate::tokenising::{CapabilityFn, Encoding, Token};
 use crate::types::*;
 
 mod atomics;
+mod complex;
 mod variable_arrays;
 
 use variable_arrays::is_type_spec;
@@ -592,6 +593,8 @@ struct TacGenerator<'a> {
     debug: Option<DebugBuilder<'a>>,
     // What's been made from an integer which can't hold a pointer.
     untagged: HashSet<TacId>,
+    // What the complex numbers which have been worked out were made from.
+    complex_parts: HashMap<TacId, [TacId; 2]>,
 }
 
 // Also collects what a debugger needs if it's given the preprocessor, which
@@ -614,6 +617,7 @@ pub fn generate(
         literals: Vec::new(),
         debug: preprocessor.map(DebugBuilder::new),
         untagged: HashSet::new(),
+        complex_parts: HashMap::new(),
     };
     for &id in &stage.root {
         generator.stmt_or_decl(id);
@@ -800,6 +804,13 @@ impl<'a> TacGenerator<'a> {
         lhs: TacId,
         rhs: TacId,
     ) -> TacId {
+        if [lhs, rhs]
+            .iter()
+            .any(|id| is_complex_type(&self.operand_type(*id)))
+        {
+            return self.complex_op(op, lhs, rhs);
+        }
+
         if op.is_comparison() {
             let dst = self.tmp_var(int_type(true));
             self.emit_binary(op, ty, lhs, rhs, dst);
@@ -1261,9 +1272,20 @@ impl<'a> TacGenerator<'a> {
                 self.jump_if_either(*left, *right, true, when, label)
             }
             _ => {
-                let expr = self.expr_and_convert(cond);
+                let expr = self.condition(cond);
                 self.jump_when(expr, when, label);
             }
+        }
+    }
+
+    // Something which is zero if an expression is false.
+    fn condition(&mut self, cond: AstId) -> TacId {
+        let val = self.expr_and_convert(cond);
+        let ty = self.type_of(cond);
+        if is_complex_type(&ty) {
+            self.cast_to_bool(&ty, val)
+        } else {
+            val
         }
     }
 
@@ -1618,6 +1640,27 @@ impl<'a> TacGenerator<'a> {
         result
     }
 
+    // Calls one of the functions which come with a compiler.
+    fn call_function(
+        &mut self,
+        name: &str,
+        param_tys: Vec<TypeRef>,
+        args: Vec<TacId>,
+        return_ty: TypeRef,
+    ) -> TacId {
+        let func_ty = function_type(param_tys, return_ty.clone());
+        let func = self.operand(Operand::Sym(func_ty, name.to_string()));
+        let result = self.tmp_var(return_ty.clone());
+        self.emit_op(Op::Call {
+            dst: (!is_void_type(&return_ty)).then_some(result),
+            ty: return_ty,
+            func,
+            args,
+            nr_named: None,
+        });
+        result
+    }
+
     fn cast_fp_to_ulong(
         &mut self,
         from_ty: &TypeRef,
@@ -1673,8 +1716,8 @@ impl<'a> TacGenerator<'a> {
 
     // Anything other than zero is true, so none of the value can be ignored.
     fn cast_to_bool(&mut self, from_ty: &TypeRef, src: TacId) -> TacId {
-        let zero = if is_fp_type(from_ty) {
-            self.const_fp(from_ty, 0.0)
+        let zero = if is_fp_type(&real_type(from_ty)) {
+            self.const_fp(&real_type(from_ty), 0.0)
         } else {
             self.integer(&unqualified_type(from_ty), 0)
         };
@@ -1695,6 +1738,10 @@ impl<'a> TacGenerator<'a> {
 
         if is_bool_type(to_ty) {
             return self.cast_to_bool(from_ty, src);
+        }
+
+        if is_complex_type(from_ty) || is_complex_type(to_ty) {
+            return self.cast_complex(from_ty, to_ty, src);
         }
 
         // There are no conversions between floating point and types smaller than
@@ -1767,10 +1814,21 @@ impl<'a> TacGenerator<'a> {
     }
 
     fn negate(&mut self, ty: &TypeRef, lhs: AstId) -> TacId {
-        if !is_fp_type(ty) || is_long_double_type(ty) {
+        if !is_fp_type(&real_type(ty)) {
             return self.unary_expr(UnaryOp::Negate, ty, lhs);
         }
         let src = self.expr_and_convert(lhs);
+        if is_complex_type(ty) {
+            self.negate_complex(src)
+        } else {
+            self.negate_value(ty, src)
+        }
+    }
+
+    fn negate_value(&mut self, ty: &TypeRef, src: TacId) -> TacId {
+        if is_long_double_type(ty) {
+            return self.unary(UnaryOp::Negate, ty, src);
+        }
         let sign = self.const_fp(ty, -0.0);
         self.binary(BinaryOp::Xor, ty, src, sign)
     }
@@ -1901,7 +1959,16 @@ impl<'a> TacGenerator<'a> {
                 self.unary_expr(UnaryOp::Complement, &ty, *expr)
             }
             AstKind::Negate { expr } => self.negate(&ty, *expr),
-            AstKind::Not { expr } => self.unary_expr(UnaryOp::Not, &ty, *expr),
+            AstKind::Not { expr } => {
+                let is_true = self.condition(*expr);
+                self.unary(UnaryOp::Not, &ty, is_true)
+            }
+            AstKind::ConstComplex(parts) => self.complex_constant(&ty, parts),
+            AstKind::Complex { real, imaginary } => {
+                let real = self.expr_and_convert(*real);
+                let imaginary = self.expr_and_convert(*imaginary);
+                self.complex([real, imaginary])
+            }
             AstKind::Plus { expr }
             | AstKind::Initialiser {
                 value: Some(expr), ..
@@ -2094,7 +2161,7 @@ impl<'a> TacGenerator<'a> {
             self.emit_line(loc.end - 1, node.scope);
         }
 
-        let ret = if is_void_type(return_ty) || is_struct_type(return_ty) {
+        let ret = if is_void_type(return_ty) || is_in_parts(return_ty) {
             Op::Return(void_type(), None)
         } else {
             let zero = self.integer(&int_type(true), 0);
@@ -2733,6 +2800,15 @@ impl<'a> TacGenerator<'a> {
                 // Pointers don't have constants of their own.
                 let kind =
                     convert_const(kind, ty).unwrap_or_else(|| kind.clone());
+                if let AstKind::ConstComplex(parts) = kind {
+                    let ty = real_type(ty);
+                    return parts
+                        .map(|part| {
+                            let part = complex::part_constant(&ty, part);
+                            self.static_value(&ty, part)
+                        })
+                        .to_vec();
+                }
                 const_operand(&kind, ty).unwrap()
             }
         };

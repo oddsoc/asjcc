@@ -58,4 +58,10 @@ tbreak debug.c:69
 continue
 info locals
 print sizeof grid
+
+echo \n-- Complex numbers\n
+tbreak debug.c:76
+continue
+info locals
+ptype z
 continue

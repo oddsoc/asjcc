@@ -37,6 +37,7 @@ pub enum BuiltinFn {
     VaEnd,
     VaArg,
     OffsetOf,
+    Complex,
     Atomic(AtomicFn),
     Capability(CapabilityFn),
 }
@@ -186,6 +187,7 @@ impl std::fmt::Display for BuiltinFn {
             BuiltinFn::VaEnd => "__builtin_va_end",
             BuiltinFn::VaArg => "__builtin_va_arg",
             BuiltinFn::OffsetOf => "__builtin_offsetof",
+            BuiltinFn::Complex => "__builtin_complex",
             BuiltinFn::Atomic(function) => function.name(),
             BuiltinFn::Capability(function) => function.name(),
         };

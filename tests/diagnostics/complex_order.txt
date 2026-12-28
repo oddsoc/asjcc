@@ -1,0 +1,5 @@
+tests/diagnostics/complex_order.c:3:22: error: a complex number can't be used here
+ 1 │  /* Complex numbers don't have an order. */
+ 2 │  int compare(double _Complex z) {
+ 3 │      return z == 1 || z < 1;
+   │                       ^

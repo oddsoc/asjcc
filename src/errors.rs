@@ -274,6 +274,9 @@ errors! {
         CannotReturnFunction => "a function cannot return a function",
         ExpectedScalarType => "expected a scalar type",
         ExpectedArithmeticType => "expected an arithmetic type",
+        ExpectedRealType => "a complex number can't be used here",
+        InvalidComplexParts =>
+            "both parts of a complex number must have the same floating point type",
         NonIntegerSwitchExprType => "switch expression type must be an integer",
         CannotAssignToNonLvalue => "cannot assign to a non-lvalue",
         CannotModifyConst => "cannot modify a const object",

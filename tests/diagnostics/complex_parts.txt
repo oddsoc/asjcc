@@ -1,0 +1,5 @@
+tests/diagnostics/complex_parts.c:3:45: error: both parts of a complex number must have the same floating point type
+ 1 │  /* Both parts have to have the same type. */
+ 2 │  double _Complex valid = __builtin_complex(1.0, 2.0);
+ 3 │  double _Complex invalid = __builtin_complex(1.0, 2.0f);
+   │                                              ~~^

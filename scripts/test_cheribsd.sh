@@ -19,7 +19,8 @@ add() {
     local name=$1 status=$2 option
     shift 2
     for option in "" --optimize; do
-        if compile $option -o "$DIR/root/tests/$name$option" "$@" -lpthread; then
+        if compile $option -o "$DIR/root/tests/$name$option" "$@" -lm \
+            -lpthread; then
             echo "$name$option $status" >> "$expected"
         else
             fail "$name $option didn't compile"

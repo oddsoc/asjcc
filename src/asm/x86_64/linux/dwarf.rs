@@ -38,8 +38,8 @@ use crate::mir::x86_64::sysv::mir::{Cfi, Register};
 use crate::symtab::ScopeId;
 use crate::types::{
     CONST, EnumType, RESTRICT, StructType, TypeKind, TypeRef, VOLATILE,
-    as_base_type, has_variable_size, is_signed, qualifiers_of, size_of,
-    unqualified_type,
+    as_base_type, has_variable_size, is_complex_type, is_signed, qualifiers_of,
+    size_of, unqualified_type,
 };
 
 const PRODUCER: &str = "asjcc 0.1.0";
@@ -568,11 +568,21 @@ impl Types {
 // The name of an arithmetic type, and how it's encoded.
 fn base_type(ty: &TypeRef) -> (&'static str, u64) {
     const BOOLEAN: u64 = 0x02;
+    const COMPLEX_FLOAT: u64 = 0x03;
     const FLOAT: u64 = 0x04;
     const SIGNED: u64 = 0x05;
     const SIGNED_CHAR: u64 = 0x06;
     const UNSIGNED: u64 = 0x07;
     const UNSIGNED_CHAR: u64 = 0x08;
+
+    if is_complex_type(ty) {
+        let name = match as_base_type(ty).kind {
+            TypeKind::Float => "complex float",
+            TypeKind::Double => "complex double",
+            _ => "complex long double",
+        };
+        return (name, COMPLEX_FLOAT);
+    }
 
     match (&ty.kind, is_signed(ty)) {
         (TypeKind::Char, _) => ("char", SIGNED_CHAR),

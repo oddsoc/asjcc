@@ -163,6 +163,8 @@ pub enum AstKind {
     ConstFloat(f32),
     ConstDouble(f64),
     ConstLongDouble(LongDouble),
+    // The real part and the imaginary one, whichever type they have.
+    ConstComplex([LongDouble; 2]),
     // The bytes of the elements, without the zero at the end.
     ConstString(Encoding, Vec<u8>),
     // An object without a name, which is made where it's used.
@@ -354,6 +356,11 @@ pub enum AstKind {
         list: AstId,
         // What a list is copied from.
         src: Option<AstId>,
+    },
+    // Makes a complex number from its parts.
+    Complex {
+        real: AstId,
+        imaginary: AstId,
     },
     VaArg {
         list: AstId,

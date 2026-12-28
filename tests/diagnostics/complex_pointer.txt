@@ -1,0 +1,5 @@
+tests/diagnostics/complex_pointer.c:3:20: error: cannot cast pointer to floating point
+ 1 │  /* These can't be converted to pointers, or from them. */
+ 2 │  void *pointer(double _Complex z) {
+ 3 │      return (void *)z;
+   │                     ^

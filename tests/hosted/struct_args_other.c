@@ -21,11 +21,35 @@ SAME(struct bytes, bytes)
 SAME(struct aligned, aligned)
 SAME(struct big, big)
 SAME(union either, either)
+SAME(struct with_complex, with_complex)
+SAME(struct long_complex, long_complex)
+SAME(float _Complex, narrow)
+SAME(double _Complex, normal)
+SAME(long double _Complex, wide)
 
 double many(struct mixed a, struct pointer b, struct bytes c, struct big d,
             struct mixed e, struct bytes f, struct aligned g, struct floats h) {
     return a.d + a.s + *b.p + b.f + c.v[0] + c.v[10] + d.v[2] + e.d + e.s
         + f.v[0] + f.v[10] + g.l + h.x + h.y;
+}
+
+double _Complex many_complex(double _Complex a, float _Complex b,
+    double _Complex c, long double _Complex d, double _Complex e,
+    double _Complex f, float _Complex g) {
+    return a - b + c - d + e - f + g;
+}
+
+double _Complex variadic_complex(int n, ...) {
+    va_list args;
+    va_start(args, n);
+    double _Complex result = n;
+    for (int i = 0; i < 3; i++) {
+        result += va_arg(args, double _Complex);
+        result -= va_arg(args, float _Complex);
+        result += va_arg(args, long double _Complex);
+    }
+    va_end(args);
+    return result;
 }
 
 double variadic(int n, ...) {

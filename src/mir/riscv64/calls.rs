@@ -29,7 +29,7 @@ use crate::abi::abi;
 use crate::air::tac::{self, Tac, TacId};
 use crate::types::{
     BitField, TypeKind, TypeRef, alignment_of, as_base_type, has_pointer,
-    is_fp_type, is_function_type, is_scalar_type, is_signed, is_struct_type,
+    is_fp_type, is_function_type, is_in_parts, is_scalar_type, is_signed,
     size_of,
 };
 
@@ -110,6 +110,12 @@ fn flatten(ty: &TypeRef, off: usize, fields: &mut Vec<Field>) -> bool {
                 let off = off + idx * size_of(&elem_ty);
                 size_of(&elem_ty) == 0 || flatten(&elem_ty, off, fields)
             })
+        }
+        TypeKind::Complex => {
+            let part_ty = as_base_type(ty);
+            [0, size_of(&part_ty)]
+                .iter()
+                .all(|part| flatten(&part_ty, off + part, fields))
         }
         // Pointers don't count as integers here.
         TypeKind::LongDouble | TypeKind::Pointer | TypeKind::IntCap => false,
@@ -236,7 +242,7 @@ impl Assigner {
 }
 
 fn is_returned_in_memory(ty: &TypeRef) -> bool {
-    is_struct_type(ty) && size_of(ty) > 16
+    is_in_parts(ty) && size_of(ty) > 16
 }
 
 impl MirGenerator<'_> {

@@ -289,6 +289,7 @@ fn is_type_spec(tag: Tag) -> bool {
             | Tag::Long
             | Tag::Float
             | Tag::Double
+            | Tag::_Complex
             | Tag::VaList
             | Tag::IntCap
             | Tag::Void
@@ -1325,6 +1326,20 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     }
 
     fn combined_type(specs: &[Tag]) -> Option<(AstKind, TypeRef)> {
+        if specs.contains(&Tag::_Complex) {
+            let part_ty = match specs.len() {
+                2 if specs.contains(&Tag::Float) => float_type(),
+                2 if specs.contains(&Tag::Double) => double_type(),
+                3 if specs.contains(&Tag::Long)
+                    && specs.contains(&Tag::Double) =>
+                {
+                    long_double_type()
+                }
+                _ => return None,
+            };
+            return Some((AstKind::Double, complex_type(&part_ty)));
+        }
+
         let count = |tag: Tag| specs.iter().filter(|t| **t == tag).count();
         let nr_ints = count(Tag::Int);
         let nr_longs = count(Tag::Long);
@@ -3483,6 +3498,12 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 AstKind::VaArg { list, type_spec }
             }
             BuiltinFn::OffsetOf => self.offset_of()?,
+            BuiltinFn::Complex => {
+                let real = self.assignment_expr()?;
+                expect!(self, Tag::Comma);
+                let imaginary = self.assignment_expr()?;
+                AstKind::Complex { real, imaginary }
+            }
             BuiltinFn::Atomic(function) => self.atomic_builtin(function)?,
             BuiltinFn::Capability(function) => {
                 let value = self.assignment_expr()?;

@@ -129,17 +129,7 @@ impl<'a> TacGenerator<'a> {
         }
 
         let param_tys = args.iter().map(|arg| self.operand_type(*arg));
-        let func_ty = function_type(param_tys.collect(), return_ty.clone());
-        let func = self.operand(Operand::Sym(func_ty, name.to_string()));
-        let result = self.tmp_var(return_ty.clone());
-        self.emit_op(Op::Call {
-            dst: (!is_void_type(&return_ty)).then_some(result),
-            ty: return_ty,
-            func,
-            args,
-            nr_named: None,
-        });
-        result
+        self.call_function(name, param_tys.collect(), args, return_ty)
     }
 
     pub(super) fn atomic_load(

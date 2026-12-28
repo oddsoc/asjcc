@@ -231,6 +231,22 @@ impl LongDouble {
         }
     }
 
+    pub fn is_nan(self) -> bool {
+        matches!(self.magnitude, Magnitude::Nan)
+    }
+
+    pub fn is_infinite(self) -> bool {
+        matches!(self.magnitude, Magnitude::Infinite)
+    }
+
+    pub fn is_negative(self) -> bool {
+        self.is_negative
+    }
+
+    pub fn is_finite(self) -> bool {
+        matches!(self.magnitude, Magnitude::Finite(..))
+    }
+
     pub fn is_zero(self) -> bool {
         matches!(self.magnitude, Magnitude::Finite(0, _))
     }

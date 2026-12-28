@@ -1,0 +1,5 @@
+tests/diagnostics/complex_step.c:4:5: error: a complex number can't be used here
+ 2 │  void step(float _Complex z) {
+ 3 │      z += 1;
+ 4 │      z++;
+   │      ^

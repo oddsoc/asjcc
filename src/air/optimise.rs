@@ -200,7 +200,7 @@ fn is_volatile_access(tac: &TacArena, op: &Op) -> bool {
 // Whether a value of one type can be used in place of the other. The code
 // generated can depend on the type of an operand, so the signs must match.
 pub(super) fn is_interchangeable(ty0: &TypeRef, ty1: &TypeRef) -> bool {
-    if is_struct_type(ty0) || is_struct_type(ty1) {
+    if is_in_parts(ty0) || is_in_parts(ty1) {
         return is_unqualified_match(ty0, ty1);
     }
 

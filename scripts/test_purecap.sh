@@ -54,6 +54,7 @@ $ASSEMBLE -o $OUT/start.o $BARE/start.S || exit 1
 files="$(tests_in purecap) $(tests_in portable)"
 if [ "$PURECAP_LIBS" != "" ]; then
     files+=" $(ls tests/hosted/{conditions,addressing,own_headers,struct_args}.c)"
+    files+=" tests/hosted/complex_numbers.c"
 fi
 
 for option in "" --optimize; do

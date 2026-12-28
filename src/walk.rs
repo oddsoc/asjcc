@@ -176,6 +176,10 @@ impl AstArena<'_> {
                 list: left,
                 type_spec: right,
             }
+            | AstKind::Complex {
+                real: left,
+                imaginary: right,
+            }
             | AstKind::Binary { left, right, .. }
             | AstKind::LogicAnd { left, right }
             | AstKind::LogicOr { left, right }

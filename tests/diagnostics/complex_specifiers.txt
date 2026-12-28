@@ -1,0 +1,10 @@
+tests/diagnostics/complex_specifiers.c:3:14: error: invalid type specifier
+ 1 │  /* The parts have to be floating point. */
+ 2 │  long _Complex double valid;
+ 3 │  _Complex int invalid;
+   │               ~~~~~~^
+tests/diagnostics/complex_specifiers.c:4:10: error: invalid type specifier
+ 2 │  long _Complex double valid;
+ 3 │  _Complex int invalid;
+ 4 │  _Complex unspecified;
+   │           ~~~~~~~~~~^

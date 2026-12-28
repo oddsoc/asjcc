@@ -68,10 +68,37 @@ int others(void) {
     return 0;
 }
 
+#define COMPLEX_KIND(x) _Generic((x), float complex: 1, double complex: 2, \
+    long double complex: 3, default: 0)
+#define COMPLEX1(name, function, x) \
+    (COMPLEX_KIND(name(x##F * I)) == 1 && COMPLEX_KIND(name(x * I)) == 2 \
+        && COMPLEX_KIND(name(x##L * I)) == 3 \
+        && name(x * I) == (function)(x * I))
+
+int complex_numbers(void) {
+    if (!COMPLEX1(acos, cacos, 0.7) || !COMPLEX1(asin, casin, 0.7)) return 30;
+    if (!COMPLEX1(atan, catan, 0.7) || !COMPLEX1(acosh, cacosh, 0.7)) return 31;
+    if (!COMPLEX1(asinh, casinh, 0.7) || !COMPLEX1(atanh, catanh, 0.7))
+        return 32;
+    if (!COMPLEX1(cos, ccos, 0.7) || !COMPLEX1(sin, csin, 0.7)) return 33;
+    if (!COMPLEX1(tan, ctan, 0.7) || !COMPLEX1(cosh, ccosh, 0.7)) return 34;
+    if (!COMPLEX1(sinh, csinh, 0.7) || !COMPLEX1(tanh, ctanh, 0.7)) return 35;
+    if (!COMPLEX1(exp, cexp, 0.7) || !COMPLEX1(log, clog, 0.7)) return 36;
+    if (!COMPLEX1(sqrt, csqrt, 0.7) || !COMPLEX1(conj, conj, 0.7)) return 37;
+    if (!COMPLEX1(cproj, cproj, 0.7)) return 38;
+    if (!SAME(fabs(3 + 4.0 * I), 5.0) || !SAME(creal(2.0f + I), 2.0f)) return 39;
+    if (!SAME(cimag(2.0L + I), 1.0L) || !SAME(carg(1.0f), 0.0f)) return 40;
+    if (COMPLEX_KIND(pow(2.0f, 1.0f * I)) != 1) return 41;
+    if (COMPLEX_KIND(pow(I, 2)) != 2 || pow(I, 2) != (cpow)(I, 2)) return 42;
+    if (COMPLEX_KIND(pow(2.0L, I)) != 3 || KIND(pow(2, 2)) != 2) return 43;
+    return 0;
+}
+
 int main(void) {
     int failed = one();
     if (!failed) failed = two();
     if (!failed) failed = others();
+    if (!failed) failed = complex_numbers();
     if (failed) return failed;
 
     /* Integers of any size are used as doubles. */
