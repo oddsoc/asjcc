@@ -23,6 +23,7 @@
 
 use crate::air::cfg;
 use crate::air::tac::*;
+use crate::ast::BinaryOp;
 use crate::types::*;
 
 #[derive(Clone, Copy)]
@@ -87,112 +88,62 @@ fn constant(tac: &TacArena, id: TacId) -> Option<Const> {
     }
 }
 
-fn is_true(op: &Op, ordering: Option<std::cmp::Ordering>) -> bool {
-    match op {
-        Op::Equal { .. } => ordering.is_some_and(|o| o.is_eq()),
-        Op::NotEq { .. } => ordering.is_none_or(|o| o.is_ne()),
-        Op::Less { .. } => ordering.is_some_and(|o| o.is_lt()),
-        Op::LessOrEq { .. } => ordering.is_some_and(|o| o.is_le()),
-        Op::Greater { .. } => ordering.is_some_and(|o| o.is_gt()),
-        Op::GreaterOrEq { .. } => ordering.is_some_and(|o| o.is_ge()),
-        _ => unreachable!(),
-    }
-}
-
-fn fold_fp_binary(op: &Op, lhs: f64, rhs: f64) -> Option<Const> {
-    let value = match op {
-        Op::Add { .. } => lhs + rhs,
-        Op::Sub { .. } => lhs - rhs,
-        Op::Mul { .. } => lhs * rhs,
-        Op::Div { .. } => lhs / rhs,
-        Op::Xor { .. } => f64::from_bits(lhs.to_bits() ^ rhs.to_bits()),
-        Op::Equal { .. }
-        | Op::NotEq { .. }
-        | Op::Less { .. }
-        | Op::LessOrEq { .. }
-        | Op::Greater { .. }
-        | Op::GreaterOrEq { .. } => {
-            return Some(Const::bool(is_true(op, lhs.partial_cmp(&rhs))));
+fn fold_binary(
+    op: BinaryOp,
+    ty: &TypeRef,
+    lhs: Const,
+    rhs: Const,
+) -> Option<Const> {
+    let fold_fp = |lhs: f64, rhs: f64| {
+        if op.is_comparison() {
+            return Some(Const::bool(op.is_true(lhs.partial_cmp(&rhs))));
         }
-        _ => return None,
-    };
-
-    Some(Const::Double(value))
-}
-
-fn fold_divide(
-    lhs: u64,
-    rhs: u64,
-    size: usize,
-    signed: bool,
-    remainder: bool,
-) -> Option<u64> {
-    if !signed {
-        return if remainder {
-            lhs.checked_rem(rhs)
-        } else {
-            lhs.checked_div(rhs)
+        let value = match op {
+            BinaryOp::Xor => f64::from_bits(lhs.to_bits() ^ rhs.to_bits()),
+            _ => op.fold_fp(lhs, rhs)?,
         };
-    }
-
-    let (lhs, rhs) = (lhs as i64, rhs as i64);
-    let quotient = lhs.checked_div(rhs)?;
-
-    // Dividing the most negative value by -1 traps, so leave it to do that.
-    if extend(quotient as u64, size, true) != quotient as u64 {
-        return None;
-    }
-
-    Some(if remainder { lhs % rhs } else { quotient } as u64)
-}
-
-fn fold_int_binary(op: &Op, lhs: u64, rhs: u64, size: usize) -> Option<Const> {
-    let signed = match op {
-        Op::Div { ty, .. }
-        | Op::Mod { ty, .. }
-        | Op::RightShift { ty, .. }
-        | Op::Less { ty, .. }
-        | Op::LessOrEq { ty, .. }
-        | Op::Greater { ty, .. }
-        | Op::GreaterOrEq { ty, .. } => is_signed(ty),
-        _ => false,
+        Some(Const::Double(value))
     };
-    // The processor ignores the upper bits of a shift count.
-    let count = rhs as u32 & (size.max(4) as u32 * 8 - 1);
-    let (lhs, rhs) = (extend(lhs, size, signed), extend(rhs, size, signed));
 
-    let bits = match op {
-        Op::Add { .. } => lhs.wrapping_add(rhs),
-        Op::Sub { .. } => lhs.wrapping_sub(rhs),
-        Op::Mul { .. } => lhs.wrapping_mul(rhs),
-        Op::Div { .. } => fold_divide(lhs, rhs, size, signed, false)?,
-        Op::Mod { .. } => fold_divide(lhs, rhs, size, signed, true)?,
-        Op::LeftShift { .. } => lhs << count,
-        Op::RightShift { .. } if signed => ((lhs as i64) >> count) as u64,
-        Op::RightShift { .. } => lhs >> count,
-        Op::And { .. } => lhs & rhs,
-        Op::Or { .. } => lhs | rhs,
-        Op::Xor { .. } => lhs ^ rhs,
-        Op::AddPtr { scale, .. } => {
-            lhs.wrapping_add(rhs.wrapping_mul(*scale as u64))
+    match (lhs, rhs) {
+        (Const::Double(lhs), Const::Double(rhs)) => fold_fp(lhs, rhs),
+        // Rounding the result for doubles gives the one for floats.
+        (Const::Float(lhs), Const::Float(rhs)) => {
+            match fold_fp(lhs as f64, rhs as f64) {
+                Some(Const::Double(value)) => Some(Const::Float(value as f32)),
+                value => value,
+            }
         }
-        Op::Equal { .. }
-        | Op::NotEq { .. }
-        | Op::Less { .. }
-        | Op::LessOrEq { .. }
-        | Op::Greater { .. }
-        | Op::GreaterOrEq { .. } => {
-            let ordering = if signed {
-                (lhs as i64).cmp(&(rhs as i64))
-            } else {
-                lhs.cmp(&rhs)
+        (Const::Int { bits: lhs, size }, Const::Int { bits: rhs, .. }) => {
+            let signed = is_signed(ty);
+            let lhs = extend(lhs, size, signed);
+            let rhs = match op {
+                // The processor ignores the upper bits of a shift count.
+                BinaryOp::LeftShift | BinaryOp::RightShift => {
+                    rhs & (size.max(4) as u64 * 8 - 1)
+                }
+                _ => extend(rhs, size, signed),
             };
-            return Some(Const::bool(is_true(op, Some(ordering))));
-        }
-        _ => return None,
-    };
 
-    Some(Const::Int { bits, size })
+            // Dividing the most negative value by -1 traps, so leave it to do
+            // that.
+            if matches!(op, BinaryOp::Divide | BinaryOp::Modulo)
+                && signed
+                && rhs == u64::MAX
+                && lhs == extend(1 << (size * 8 - 1), size, true)
+            {
+                return None;
+            }
+
+            let bits = op.fold_int(lhs, rhs, signed)?;
+            Some(if op.is_comparison() {
+                Const::bool(bits != 0)
+            } else {
+                Const::Int { bits, size }
+            })
+        }
+        _ => None,
+    }
 }
 
 // Out of range conversions are left alone as their result is undefined.
@@ -206,26 +157,27 @@ fn fp_to_int(value: f64, size: usize) -> Option<Const> {
     })
 }
 
-fn fold_unary(tac: &TacArena, op: &Op, src: TacId) -> Option<Const> {
+fn fold_unary(
+    tac: &TacArena,
+    op: UnaryOp,
+    src: TacId,
+    dst: TacId,
+) -> Option<Const> {
     let value = constant(tac, src)?;
 
     // Conversions to a long double are left until run time.
-    let dst = op.target()?;
-    if is_long_double_type(&tac.operand_type(dst)) {
+    let dst_ty = tac.operand_type(dst);
+    if is_long_double_type(&dst_ty) {
         return None;
     }
 
-    if let Op::Not { .. } = op {
+    if op == UnaryOp::Not {
         return Some(Const::bool(value.is_zero()));
     }
 
     let fold_fp = |value: f64| match op {
-        Op::FpToInt { ty, .. } | Op::FpToUlong { ty, .. } => {
-            fp_to_int(value, size_of(ty))
-        }
-        Op::FpToFp { dst, .. } => {
-            Some(Const::fp(&tac.operand_type(*dst), value))
-        }
+        UnaryOp::FpToInt => fp_to_int(value, size_of(&dst_ty)),
+        UnaryOp::FpToFp => Some(Const::fp(&dst_ty, value)),
         _ => None,
     };
 
@@ -236,53 +188,50 @@ fn fold_unary(tac: &TacArena, op: &Op, src: TacId) -> Option<Const> {
             let signed = is_signed(&tac.operand_type(src));
             let value = extend(bits, size, signed);
 
-            Some(match op {
-                Op::Inv { .. } => Const::Int { bits: !value, size },
-                Op::Neg { .. } => Const::Int {
-                    bits: value.wrapping_neg(),
-                    size,
-                },
-                Op::SignExt { .. } | Op::ZeroExt { .. } => Const::Int {
-                    bits: value,
-                    size: 8,
-                },
-                Op::Truncate { .. } => Const::Int { bits: value, size },
-                Op::IntToFp { dst, .. } => {
+            let bits = match op {
+                UnaryOp::Complement => !value,
+                UnaryOp::Negate => value.wrapping_neg(),
+                UnaryOp::Truncate => value,
+                UnaryOp::SignExt | UnaryOp::ZeroExt => {
+                    return Some(Const::Int {
+                        bits: value,
+                        size: 8,
+                    });
+                }
+                UnaryOp::IntToFp => {
                     // Going via double could round to a float twice.
-                    match (is_float_type(&tac.operand_type(*dst)), signed) {
+                    return Some(match (is_float_type(&dst_ty), signed) {
                         (true, true) => Const::Float(value as i64 as f32),
                         (true, false) => Const::Float(value as f32),
                         (false, true) => Const::Double(value as i64 as f64),
                         (false, false) => Const::Double(value as f64),
-                    }
-                }
-                Op::Copy { dst, .. } => {
-                    // Give the constant the type of what it's copied to.
-                    let dst_ty = tac.operand_type(*dst);
-                    if super::is_interchangeable(
-                        &tac.operand_type(src),
-                        &dst_ty,
-                    ) {
-                        return None;
-                    }
-                    Const::Int { bits: value, size }
+                    });
                 }
                 _ => return None,
-            })
+            };
+            Some(Const::Int { bits, size })
         }
     }
 }
 
+// Gives a constant the type of what it's copied to.
+fn fold_copy(tac: &TacArena, src: TacId, dst: TacId) -> Option<Const> {
+    let Const::Int { bits, size } = constant(tac, src)? else {
+        return None;
+    };
+    let (src_ty, dst_ty) = (tac.operand_type(src), tac.operand_type(dst));
+    let bits = extend(bits, size, is_signed(&src_ty));
+
+    (!is_long_double_type(&dst_ty)
+        && !super::is_interchangeable(&src_ty, &dst_ty))
+    .then_some(Const::Int { bits, size })
+}
+
 fn fold(tac: &TacArena, op: &Op) -> Folded {
     let value = match op {
-        Op::JumpOnZero { expr, label } => {
+        Op::JumpIf { expr, when, label } => {
             return constant(tac, *expr).map_or(Folded::No, |c| {
-                Folded::Jump(c.is_zero().then_some(*label))
-            });
-        }
-        Op::JumpOnNotZero { expr, label } => {
-            return constant(tac, *expr).map_or(Folded::No, |c| {
-                Folded::Jump((!c.is_zero()).then_some(*label))
+                Folded::Jump((c.is_zero() != *when).then_some(*label))
             });
         }
         Op::Switch {
@@ -298,66 +247,27 @@ fn fold(tac: &TacArena, op: &Op) -> Folded {
             let case = cases.iter().find(|(case, _)| *case == value);
             return Folded::Jump(Some(case.map_or(*default, |c| c.1)));
         }
-        Op::FpToInt { src, .. }
-        | Op::FpToUlong { src, .. }
-        | Op::FpToFp { src, .. }
-        | Op::IntToFp { src, .. }
-        | Op::SignExt { src, .. }
-        | Op::ZeroExt { src, .. }
-        | Op::Truncate { src, .. }
-        | Op::Inv { src, .. }
-        | Op::Neg { src, .. }
-        | Op::Not { src, .. }
-        | Op::Copy { src, .. } => fold_unary(tac, op, *src),
-        Op::Mul { lhs, rhs, .. }
-        | Op::Div { lhs, rhs, .. }
-        | Op::Mod { lhs, rhs, .. }
-        | Op::Add { lhs, rhs, .. }
-        | Op::AddPtr { lhs, rhs, .. }
-        | Op::Sub { lhs, rhs, .. }
-        | Op::LeftShift { lhs, rhs, .. }
-        | Op::RightShift { lhs, rhs, .. }
-        | Op::And { lhs, rhs, .. }
-        | Op::Or { lhs, rhs, .. }
-        | Op::Xor { lhs, rhs, .. }
-        | Op::Equal { lhs, rhs, .. }
-        | Op::NotEq { lhs, rhs, .. }
-        | Op::Less { lhs, rhs, .. }
-        | Op::LessOrEq { lhs, rhs, .. }
-        | Op::Greater { lhs, rhs, .. }
-        | Op::GreaterOrEq { lhs, rhs, .. } => {
-            match (constant(tac, *lhs), constant(tac, *rhs)) {
-                (Some(Const::Double(lhs)), Some(Const::Double(rhs))) => {
-                    fold_fp_binary(op, lhs, rhs)
-                }
-                // Rounding the result for doubles gives the one for floats.
-                (Some(Const::Float(lhs)), Some(Const::Float(rhs))) => {
-                    match fold_fp_binary(op, lhs as f64, rhs as f64) {
-                        Some(Const::Double(value)) => {
-                            Some(Const::Float(value as f32))
-                        }
-                        value => value,
-                    }
-                }
-                (
-                    Some(Const::Int { bits: lhs, size }),
-                    Some(Const::Int { bits: rhs, .. }),
-                ) => fold_int_binary(op, lhs, rhs, size),
-                _ => None,
+        Op::Unary { op, src, dst } => fold_unary(tac, *op, *src, *dst),
+        Op::Copy { src, dst } => fold_copy(tac, *src, *dst),
+        Op::Binary {
+            op, ty, lhs, rhs, ..
+        } => constant(tac, *lhs)
+            .zip(constant(tac, *rhs))
+            .and_then(|(lhs, rhs)| fold_binary(*op, ty, lhs, rhs)),
+        Op::AddPtr {
+            lhs, rhs, scale, ..
+        } => match (constant(tac, *lhs), constant(tac, *rhs)) {
+            (
+                Some(Const::Int { bits: lhs, size }),
+                Some(Const::Int { bits: rhs, .. }),
+            ) => {
+                let off = extend(rhs, size, false).wrapping_mul(*scale as u64);
+                let bits = extend(lhs, size, false).wrapping_add(off);
+                Some(Const::Int { bits, size })
             }
-        }
-        Op::Call { .. }
-        | Op::CopyToOffset { .. }
-        | Op::CopyFromOffset { .. }
-        | Op::Jump(_)
-        | Op::Return(..)
-        | Op::GetAddr { .. }
-        | Op::Load { .. }
-        | Op::Store { .. }
-        | Op::Capability { .. }
-        | Op::VaStart { .. }
-        | Op::VaArg { .. }
-        | Op::Phi { .. } => None,
+            _ => None,
+        },
+        _ => None,
     };
 
     value.map_or(Folded::No, Folded::Value)
@@ -389,12 +299,12 @@ pub fn run(tac: &mut TacArena, body: &mut Vec<TacId>) -> bool {
                     Const::Float(value) => Operand::Float(value),
                     Const::Double(value) => Operand::Double(value),
                     Const::Int { bits, .. } => Operand::Integer {
-                        ty: ty.clone(),
                         value: extend(bits, size_of(&ty), is_signed(&ty)),
+                        ty,
                     },
                 };
                 let src = tac.alloc(Tac::Operand(operand));
-                Op::Copy { ty, src, dst }
+                Op::Copy { src, dst }
             }
         };
 

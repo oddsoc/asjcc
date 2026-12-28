@@ -1199,10 +1199,8 @@ fn bit_field_width(arena: &AstArena, id: AstId) -> Option<usize> {
         AstKind::Assign { left: expr, .. }
         | AstKind::CompoundAssign { left: expr, .. }
         | AstKind::Comma { right: expr, .. }
-        | AstKind::PreIncr { expr }
-        | AstKind::PreDecr { expr }
-        | AstKind::PostIncr { expr }
-        | AstKind::PostDecr { expr } => bit_field_width(arena, *expr),
+        | AstKind::PreStep { expr, .. }
+        | AstKind::PostStep { expr, .. } => bit_field_width(arena, *expr),
         _ => None,
     }
 }
@@ -2031,203 +2029,8 @@ impl TypeAnnotator {
                 }
             }
 
-            AstKind::Add { left, right } => {
-                let (lhs, lhs_ty) =
-                    self.annotate_and_convert(arena, symtab, *left)?;
-                let (rhs, rhs_ty) =
-                    self.annotate_and_convert(arena, symtab, *right)?;
-
-                expect_scalar(arena, id, &lhs_ty)?;
-
-                expect_scalar(arena, id, &rhs_ty)?;
-
-                expect_arithmetic_pointer(arena, id, &lhs_ty)?;
-                expect_arithmetic_pointer(arena, id, &rhs_ty)?;
-
-                if is_arithmetic_type(&lhs_ty) && is_arithmetic_type(&rhs_ty) {
-                    let common_ty = get_common_type(arena, lhs, rhs);
-
-                    replace_with_cast(arena, *left, lhs, &common_ty);
-                    replace_with_cast(arena, *right, rhs, &common_ty);
-
-                    node_ty = common_ty;
-                } else if is_pointer_type(&lhs_ty) && is_int_type(&rhs_ty) {
-                    replace_with_cast(arena, *right, rhs, &long_type(true));
-                    node_ty = lhs_ty;
-                } else if is_int_type(&lhs_ty) && is_pointer_type(&rhs_ty) {
-                    put_pointer_first(arena, (*left, lhs), (*right, rhs));
-                    node_ty = rhs_ty;
-                } else {
-                    return Err(type_error(
-                        arena,
-                        id,
-                        TypeCheckingError::InvalidAddOperands,
-                    ));
-                }
-            }
-
-            AstKind::Subtract { left, right } => {
-                let (lhs, lhs_ty) =
-                    self.annotate_and_convert(arena, symtab, *left)?;
-                let (rhs, rhs_ty) =
-                    self.annotate_and_convert(arena, symtab, *right)?;
-
-                expect_scalar(arena, id, &lhs_ty)?;
-
-                expect_scalar(arena, id, &rhs_ty)?;
-
-                expect_arithmetic_pointer(arena, id, &lhs_ty)?;
-                expect_arithmetic_pointer(arena, id, &rhs_ty)?;
-
-                if is_arithmetic_type(&lhs_ty) && is_arithmetic_type(&rhs_ty) {
-                    let common_ty = get_common_type(arena, lhs, rhs);
-
-                    replace_with_cast(arena, *left, lhs, &common_ty);
-                    replace_with_cast(arena, *right, rhs, &common_ty);
-
-                    node_ty = common_ty;
-                } else if is_pointer_type(&lhs_ty) && is_int_type(&rhs_ty) {
-                    replace_with_cast(arena, *right, rhs, &long_type(true));
-                    node_ty = lhs_ty;
-                } else if is_pointer_type(&lhs_ty) && is_pointer_type(&rhs_ty) {
-                    if !is_pointee_match(&lhs_ty, &rhs_ty) {
-                        return Err(type_error(
-                            arena,
-                            id,
-                            TypeCheckingError::SubtractingDifferingPointers,
-                        ));
-                    }
-                    node_ty = long_type(true);
-                } else {
-                    return Err(type_error(
-                        arena,
-                        id,
-                        TypeCheckingError::InvalidSubtractOperands,
-                    ));
-                }
-            }
-
-            AstKind::Multiply { left, right }
-            | AstKind::Divide { left, right } => {
-                let (lhs, lhs_ty) =
-                    self.annotate_and_convert(arena, symtab, *left)?;
-                let (rhs, rhs_ty) =
-                    self.annotate_and_convert(arena, symtab, *right)?;
-
-                expect_arithmetic(arena, id, &lhs_ty)?;
-
-                expect_arithmetic(arena, id, &rhs_ty)?;
-
-                let common_ty = get_common_type(arena, lhs, rhs);
-
-                replace_with_cast(arena, *left, lhs, &common_ty);
-                replace_with_cast(arena, *right, rhs, &common_ty);
-
-                node_ty = common_ty;
-            }
-
-            AstKind::Modulo { left, right }
-            | AstKind::And { left, right }
-            | AstKind::Or { left, right }
-            | AstKind::Xor { left, right } => {
-                let (lhs, lhs_ty) =
-                    self.annotate_and_convert(arena, symtab, *left)?;
-                let (rhs, rhs_ty) =
-                    self.annotate_and_convert(arena, symtab, *right)?;
-
-                expect_integer(arena, id, &lhs_ty)?;
-
-                expect_integer(arena, id, &rhs_ty)?;
-
-                let common_ty = get_common_type(arena, lhs, rhs);
-
-                replace_with_cast(arena, *left, lhs, &common_ty);
-                replace_with_cast(arena, *right, rhs, &common_ty);
-
-                node_ty = common_ty;
-            }
-
-            AstKind::LeftShift { left, right }
-            | AstKind::RightShift { left, right } => {
-                let (lhs, lhs_ty) =
-                    self.annotate_and_convert(arena, symtab, *left)?;
-                let (rhs, rhs_ty) =
-                    self.annotate_and_convert(arena, symtab, *right)?;
-
-                expect_integer(arena, id, &lhs_ty)?;
-
-                expect_integer(arena, id, &rhs_ty)?;
-
-                let lhs_ty = promoted_type(arena, lhs);
-                replace_with_cast(arena, *left, lhs, &lhs_ty);
-                let rhs_ty = promoted_type(arena, rhs);
-                replace_with_cast(arena, *right, rhs, &rhs_ty);
-
-                node_ty = lhs_ty;
-            }
-
-            AstKind::Equal { left, right }
-            | AstKind::NotEq { left, right }
-            | AstKind::Less { left, right }
-            | AstKind::LessOrEq { left, right }
-            | AstKind::Greater { left, right }
-            | AstKind::GreaterOrEq { left, right } => {
-                let (lhs, lhs_ty) =
-                    self.annotate_and_convert(arena, symtab, *left)?;
-                let (rhs, rhs_ty) =
-                    self.annotate_and_convert(arena, symtab, *right)?;
-
-                if !is_scalar_type(&lhs_ty) || !is_scalar_type(&rhs_ty) {
-                    return Err(type_error(
-                        arena,
-                        id,
-                        TypeCheckingError::ExpectedScalarType,
-                    ));
-                }
-
-                let is_equality = matches!(
-                    arena[id].kind,
-                    AstKind::Equal { .. } | AstKind::NotEq { .. }
-                );
-
-                let mut is_null = |expr| {
-                    is_equality
-                        && is_null_pointer_const_expr(arena, symtab, expr)
-                };
-
-                let common_ty = match (
-                    is_pointer_type(&lhs_ty),
-                    is_pointer_type(&rhs_ty),
-                ) {
-                    (false, false) => get_common_type(arena, lhs, rhs),
-                    (true, true)
-                        if is_equality
-                            || is_pointee_match(&lhs_ty, &rhs_ty) =>
-                    {
-                        get_common_pointer_type(arena, symtab, lhs, rhs)?
-                    }
-                    (true, true) => {
-                        return Err(type_error(
-                            arena,
-                            id,
-                            TypeCheckingError::IncompatibleExprTypes,
-                        ));
-                    }
-                    (true, false) if is_null(*right) => lhs_ty,
-                    (false, true) if is_null(*left) => rhs_ty,
-                    _ => {
-                        return Err(type_error(
-                            arena,
-                            id,
-                            TypeCheckingError::ComparePointerNonZeroInteger,
-                        ));
-                    }
-                };
-
-                replace_with_cast(arena, *left, lhs, &common_ty);
-                replace_with_cast(arena, *right, rhs, &common_ty);
-
-                node_ty = int_type(true);
+            AstKind::Binary { op, left, right } => {
+                node_ty = self.binary(arena, symtab, id, *op, *left, *right)?;
             }
 
             AstKind::Ternary {
@@ -2375,10 +2178,8 @@ impl TypeAnnotator {
                 node_ty = inner_ty;
             }
 
-            AstKind::PreIncr { expr: inner }
-            | AstKind::PreDecr { expr: inner }
-            | AstKind::PostIncr { expr: inner }
-            | AstKind::PostDecr { expr: inner } => {
+            AstKind::PreStep { expr: inner, .. }
+            | AstKind::PostStep { expr: inner, .. } => {
                 let (new_inner, inner_ty) =
                     self.annotate_and_convert(arena, symtab, *inner)?;
 
@@ -2896,6 +2697,107 @@ impl TypeAnnotator {
         }
 
         Err(type_error(arena, pointer, TypeCheckingError::InvalidAtomic))
+    }
+
+    fn binary(
+        &mut self,
+        arena: &mut AstArena,
+        symtab: &SymTab,
+        id: AstId,
+        op: BinaryOp,
+        left: AstId,
+        right: AstId,
+    ) -> Result<TypeRef, Error> {
+        let (lhs, lhs_ty) = self.annotate_and_convert(arena, symtab, left)?;
+        let (rhs, rhs_ty) = self.annotate_and_convert(arena, symtab, right)?;
+        let are_pointers = (is_pointer_type(&lhs_ty), is_pointer_type(&rhs_ty));
+
+        let expect = match op {
+            BinaryOp::Multiply | BinaryOp::Divide => expect_arithmetic,
+            BinaryOp::Modulo
+            | BinaryOp::And
+            | BinaryOp::Or
+            | BinaryOp::Xor
+            | BinaryOp::LeftShift
+            | BinaryOp::RightShift => expect_integer,
+            _ => expect_scalar,
+        };
+        expect(arena, id, &lhs_ty)?;
+        expect(arena, id, &rhs_ty)?;
+
+        let common_ty = match op {
+            BinaryOp::Add | BinaryOp::Subtract => {
+                expect_arithmetic_pointer(arena, id, &lhs_ty)?;
+                expect_arithmetic_pointer(arena, id, &rhs_ty)?;
+
+                let error = match (op, are_pointers) {
+                    (_, (true, false)) if is_int_type(&rhs_ty) => {
+                        replace_with_cast(arena, right, rhs, &long_type(true));
+                        return Ok(lhs_ty);
+                    }
+                    (BinaryOp::Add, (false, true)) if is_int_type(&lhs_ty) => {
+                        put_pointer_first(arena, (left, lhs), (right, rhs));
+                        return Ok(rhs_ty);
+                    }
+                    (BinaryOp::Subtract, (true, true)) => {
+                        if is_pointee_match(&lhs_ty, &rhs_ty) {
+                            return Ok(long_type(true));
+                        }
+                        TypeCheckingError::SubtractingDifferingPointers
+                    }
+                    (_, (false, false)) => {
+                        let common_ty = get_common_type(arena, lhs, rhs);
+                        replace_with_cast(arena, left, lhs, &common_ty);
+                        replace_with_cast(arena, right, rhs, &common_ty);
+                        return Ok(common_ty);
+                    }
+                    (BinaryOp::Add, _) => TypeCheckingError::InvalidAddOperands,
+                    _ => TypeCheckingError::InvalidSubtractOperands,
+                };
+                return Err(type_error(arena, id, error));
+            }
+            BinaryOp::LeftShift | BinaryOp::RightShift => {
+                let lhs_ty = promoted_type(arena, lhs);
+                replace_with_cast(arena, left, lhs, &lhs_ty);
+                let rhs_ty = promoted_type(arena, rhs);
+                replace_with_cast(arena, right, rhs, &rhs_ty);
+                return Ok(lhs_ty);
+            }
+            _ => {
+                let mut is_null = |expr| {
+                    op.is_equality()
+                        && is_null_pointer_const_expr(arena, symtab, expr)
+                };
+                match are_pointers {
+                    (false, false) => get_common_type(arena, lhs, rhs),
+                    (true, true)
+                        if op.is_equality()
+                            || is_pointee_match(&lhs_ty, &rhs_ty) =>
+                    {
+                        get_common_pointer_type(arena, symtab, lhs, rhs)?
+                    }
+                    (true, false) if is_null(right) => lhs_ty,
+                    (false, true) if is_null(left) => rhs_ty,
+                    _ => {
+                        let error = if are_pointers == (true, true) {
+                            TypeCheckingError::IncompatibleExprTypes
+                        } else {
+                            TypeCheckingError::ComparePointerNonZeroInteger
+                        };
+                        return Err(type_error(arena, id, error));
+                    }
+                }
+            }
+        };
+
+        replace_with_cast(arena, left, lhs, &common_ty);
+        replace_with_cast(arena, right, rhs, &common_ty);
+
+        Ok(if op.is_comparison() {
+            int_type(true)
+        } else {
+            common_ty
+        })
     }
 
     fn annotate_and_convert(

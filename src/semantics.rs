@@ -125,10 +125,7 @@ impl Pass for Analyser {
             {
                 SemanticError::NotAFunction
             }
-            AstKind::PreIncr { expr }
-            | AstKind::PreDecr { expr }
-            | AstKind::PostIncr { expr }
-            | AstKind::PostDecr { expr }
+            AstKind::PreStep { expr, .. } | AstKind::PostStep { expr, .. }
                 if !is_lvalue(arena, *expr) =>
             {
                 SemanticError::NotAnLvalue

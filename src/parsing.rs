@@ -319,8 +319,11 @@ pub fn supports_attribute(name: &str) -> bool {
     matches!(attribute_name(name), "aligned" | "packed")
 }
 
-fn precedence_of(tag: &Tag) -> i32 {
-    match tag {
+const ASSIGNMENT_PRECEDENCE: i32 = 1;
+
+// How tightly what comes after an expression binds, if it carries it on.
+fn precedence_of(tag: &Tag) -> Option<i32> {
+    Some(match tag {
         Tag::Asterisk | Tag::ForwardSlash | Tag::Percent => 50,
         Tag::Plus | Tag::Minus => 45,
         Tag::LeftShift | Tag::RightShift => 40,
@@ -342,8 +345,31 @@ fn precedence_of(tag: &Tag) -> i32 {
         | Tag::XorEq
         | Tag::AndEq
         | Tag::LeftShiftEq
-        | Tag::RightShiftEq => 1,
-        _ => 0,
+        | Tag::RightShiftEq => ASSIGNMENT_PRECEDENCE,
+        Tag::Comma => 0,
+        _ => return None,
+    })
+}
+
+fn binary_op(tag: &Tag) -> BinaryOp {
+    match tag {
+        Tag::Asterisk | Tag::MultEq => BinaryOp::Multiply,
+        Tag::ForwardSlash | Tag::DivideEq => BinaryOp::Divide,
+        Tag::Percent | Tag::ModEq => BinaryOp::Modulo,
+        Tag::Plus | Tag::PlusEq => BinaryOp::Add,
+        Tag::Minus | Tag::MinusEq => BinaryOp::Subtract,
+        Tag::LeftShift | Tag::LeftShiftEq => BinaryOp::LeftShift,
+        Tag::RightShift | Tag::RightShiftEq => BinaryOp::RightShift,
+        Tag::Ampersand | Tag::AndEq => BinaryOp::And,
+        Tag::Bar | Tag::OrEq => BinaryOp::Or,
+        Tag::Caret | Tag::XorEq => BinaryOp::Xor,
+        Tag::Eq => BinaryOp::Equal,
+        Tag::NotEq => BinaryOp::NotEq,
+        Tag::Less => BinaryOp::Less,
+        Tag::LessOrEq => BinaryOp::LessOrEq,
+        Tag::Greater => BinaryOp::Greater,
+        Tag::GreaterOrEq => BinaryOp::GreaterOrEq,
+        _ => unreachable!(),
     }
 }
 
@@ -3506,333 +3532,81 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
     // An expression which stops at a comma, for lists of expressions.
     fn assignment_expr(&mut self) -> Result<AstId, Error> {
-        self.expr(precedence_of(&Tag::Assign))
+        self.expr(ASSIGNMENT_PRECEDENCE)
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
     fn expr(&mut self, min_prec: i32) -> Result<AstId, Error> {
         let mut left = self.factor()?;
-        let mut prec: i32;
 
-        while {
-            prec = precedence_of(&peek_tag!(self));
-            self.peek_binop() && prec >= min_prec
-        } {
-            if accept!(self, Tag::Assign) {
-                let right = self.expr(prec)?;
-                left = self.assignment(left, right)?;
-            } else if accept!(self, Tag::PlusEq) {
-                let right = self.expr(prec)?;
-                left = self.plus_eq(left, right)?;
-            } else if accept!(self, Tag::MinusEq) {
-                let right = self.expr(prec)?;
-                left = self.minus_eq(left, right)?;
-            } else if accept!(self, Tag::MultEq) {
-                let right = self.expr(prec)?;
-                left = self.mult_eq(left, right)?;
-            } else if accept!(self, Tag::DivideEq) {
-                let right = self.expr(prec)?;
-                left = self.div_eq(left, right)?;
-            } else if accept!(self, Tag::ModEq) {
-                let right = self.expr(prec)?;
-                left = self.mod_eq(left, right)?;
-            } else if accept!(self, Tag::AndEq) {
-                let right = self.expr(prec)?;
-                left = self.and_eq(left, right)?;
-            } else if accept!(self, Tag::OrEq) {
-                let right = self.expr(prec)?;
-                left = self.or_eq(left, right)?;
-            } else if accept!(self, Tag::XorEq) {
-                let right = self.expr(prec)?;
-                left = self.xor_eq(left, right)?;
-            } else if accept!(self, Tag::LeftShiftEq) {
-                let right = self.expr(prec)?;
-                left = self.lshift_eq(left, right)?;
-            } else if accept!(self, Tag::RightShiftEq) {
-                let right = self.expr(prec)?;
-                left = self.rshift_eq(left, right)?;
-            } else if accept!(self, Tag::Question) {
+        loop {
+            let tag = peek_tag!(self);
+            let Some(prec) = precedence_of(&tag).filter(|p| *p >= min_prec)
+            else {
+                return Ok(left);
+            };
+            self.advance()?;
+
+            if let Tag::Question = tag {
                 left = self.conditional(left, prec)?;
-            } else if accept!(self, Tag::Comma) {
-                let right = self.assignment_expr()?;
-                left = self.alloc(AstKind::Comma { left, right });
-            } else {
-                left = self.binop(left, precedence_of(&peek_tag!(self)) + 1)?;
+                continue;
             }
+            // Only assignments are grouped from the right.
+            let is_assignment = prec == ASSIGNMENT_PRECEDENCE;
+            let right = self.expr(prec + !is_assignment as i32)?;
+            let kind = match tag {
+                Tag::Comma => AstKind::Comma { left, right },
+                Tag::Assign => AstKind::Assign { left, right },
+                Tag::LAnd => AstKind::LogicAnd { left, right },
+                Tag::LOr => AstKind::LogicOr { left, right },
+                _ if is_assignment => {
+                    let object = left;
+                    let left = self.arena.alloc_clone(object);
+                    let op = binary_op(&tag);
+                    let value = self.alloc(AstKind::Binary { op, left, right });
+                    AstKind::CompoundAssign {
+                        left: object,
+                        right: value,
+                    }
+                }
+                _ => AstKind::Binary {
+                    op: binary_op(&tag),
+                    left,
+                    right,
+                },
+            };
+            left = self.alloc(kind);
         }
-
-        Ok(left)
-    }
-
-    fn peek_binop(&self) -> bool {
-        matches!(
-            peek_tag!(self),
-            Tag::Asterisk
-                | Tag::ForwardSlash
-                | Tag::Percent
-                | Tag::Plus
-                | Tag::Minus
-                | Tag::LeftShift
-                | Tag::RightShift
-                | Tag::Ampersand
-                | Tag::Bar
-                | Tag::Caret
-                | Tag::LAnd
-                | Tag::LOr
-                | Tag::Eq
-                | Tag::NotEq
-                | Tag::Less
-                | Tag::LessOrEq
-                | Tag::Greater
-                | Tag::GreaterOrEq
-                | Tag::PlusEq
-                | Tag::MinusEq
-                | Tag::MultEq
-                | Tag::DivideEq
-                | Tag::ModEq
-                | Tag::AndEq
-                | Tag::OrEq
-                | Tag::XorEq
-                | Tag::LeftShiftEq
-                | Tag::RightShiftEq
-                | Tag::Assign
-                | Tag::Question
-                | Tag::Comma
-        )
-    }
-
-    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-    fn binop(&mut self, left: AstId, prec: i32) -> Result<AstId, Error> {
-        if accept!(self, Tag::Asterisk) {
-            let right = self.expr(prec + 1)?;
-            Ok(self.alloc(AstKind::Multiply { left, right }))
-        } else if accept!(self, Tag::ForwardSlash) {
-            let right = self.expr(prec + 1)?;
-            Ok(self.alloc(AstKind::Divide { left, right }))
-        } else if accept!(self, Tag::Percent) {
-            let right = self.expr(prec + 1)?;
-            Ok(self.alloc(AstKind::Modulo { left, right }))
-        } else if accept!(self, Tag::Plus) {
-            let right = self.expr(prec + 1)?;
-            Ok(self.alloc(AstKind::Add { left, right }))
-        } else if accept!(self, Tag::Minus) {
-            let right = self.expr(prec + 1)?;
-            Ok(self.alloc(AstKind::Subtract { left, right }))
-        } else if accept!(self, Tag::LeftShift) {
-            let right = self.expr(prec + 1)?;
-            Ok(self.alloc(AstKind::LeftShift { left, right }))
-        } else if accept!(self, Tag::RightShift) {
-            let right = self.expr(prec + 1)?;
-            Ok(self.alloc(AstKind::RightShift { left, right }))
-        } else if accept!(self, Tag::Ampersand) {
-            let right = self.expr(prec + 1)?;
-            Ok(self.alloc(AstKind::And { left, right }))
-        } else if accept!(self, Tag::Bar) {
-            let right = self.expr(prec + 1)?;
-            Ok(self.alloc(AstKind::Or { left, right }))
-        } else if accept!(self, Tag::Caret) {
-            let right = self.expr(prec + 1)?;
-            Ok(self.alloc(AstKind::Xor { left, right }))
-        } else if accept!(self, Tag::LAnd) {
-            let right = self.expr(prec + 1)?;
-            Ok(self.alloc(AstKind::LogicAnd { left, right }))
-        } else if accept!(self, Tag::LOr) {
-            let right = self.expr(prec + 1)?;
-            Ok(self.alloc(AstKind::LogicOr { left, right }))
-        } else if accept!(self, Tag::Eq) {
-            let right = self.expr(prec + 1)?;
-            Ok(self.alloc(AstKind::Equal { left, right }))
-        } else if accept!(self, Tag::NotEq) {
-            let right = self.expr(prec + 1)?;
-            Ok(self.alloc(AstKind::NotEq { left, right }))
-        } else if accept!(self, Tag::Less) {
-            let right = self.expr(prec + 1)?;
-            Ok(self.alloc(AstKind::Less { left, right }))
-        } else if accept!(self, Tag::LessOrEq) {
-            let right = self.expr(prec + 1)?;
-            Ok(self.alloc(AstKind::LessOrEq { left, right }))
-        } else if accept!(self, Tag::Greater) {
-            let right = self.expr(prec + 1)?;
-            Ok(self.alloc(AstKind::Greater { left, right }))
-        } else if accept!(self, Tag::GreaterOrEq) {
-            let right = self.expr(prec + 1)?;
-            Ok(self.alloc(AstKind::GreaterOrEq { left, right }))
-        } else {
-            Err(self.error_at_next(ParsingError::MalformedBinaryExpression))
-        }
-    }
-
-    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-    fn assignment(
-        &mut self,
-        left: AstId,
-        right: AstId,
-    ) -> Result<AstId, Error> {
-        Ok(self.alloc(AstKind::Assign { left, right }))
-    }
-
-    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-    fn addr_of(&mut self, expr: AstId) -> Result<AstId, Error> {
-        Ok(self.alloc(AstKind::AddrOf { expr }))
-    }
-
-    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-    fn deref(&mut self, expr: AstId) -> Result<AstId, Error> {
-        Ok(self.alloc(AstKind::Deref { expr }))
-    }
-
-    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-    fn pre_incr(&mut self, expr: AstId) -> Result<AstId, Error> {
-        Ok(self.alloc(AstKind::PreIncr { expr }))
-    }
-
-    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-    fn pre_decr(&mut self, expr: AstId) -> Result<AstId, Error> {
-        Ok(self.alloc(AstKind::PreDecr { expr }))
-    }
-
-    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-    fn plus_eq(&mut self, left: AstId, right: AstId) -> Result<AstId, Error> {
-        let cloned = self.arena.alloc_clone(left);
-        let inner = self.alloc(AstKind::Add {
-            left: cloned,
-            right,
-        });
-        Ok(self.alloc(AstKind::CompoundAssign { left, right: inner }))
-    }
-
-    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-    fn minus_eq(&mut self, left: AstId, right: AstId) -> Result<AstId, Error> {
-        let cloned = self.arena.alloc_clone(left);
-        let inner = self.alloc(AstKind::Subtract {
-            left: cloned,
-            right,
-        });
-        Ok(self.alloc(AstKind::CompoundAssign { left, right: inner }))
-    }
-
-    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-    fn mult_eq(&mut self, left: AstId, right: AstId) -> Result<AstId, Error> {
-        let cloned = self.arena.alloc_clone(left);
-        let inner = self.alloc(AstKind::Multiply {
-            left: cloned,
-            right,
-        });
-        Ok(self.alloc(AstKind::CompoundAssign { left, right: inner }))
-    }
-
-    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-    fn div_eq(&mut self, left: AstId, right: AstId) -> Result<AstId, Error> {
-        let cloned = self.arena.alloc_clone(left);
-        let inner = self.alloc(AstKind::Divide {
-            left: cloned,
-            right,
-        });
-        Ok(self.alloc(AstKind::CompoundAssign { left, right: inner }))
-    }
-
-    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-    fn mod_eq(&mut self, left: AstId, right: AstId) -> Result<AstId, Error> {
-        let cloned = self.arena.alloc_clone(left);
-        let inner = self.alloc(AstKind::Modulo {
-            left: cloned,
-            right,
-        });
-        Ok(self.alloc(AstKind::CompoundAssign { left, right: inner }))
-    }
-
-    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-    fn and_eq(&mut self, left: AstId, right: AstId) -> Result<AstId, Error> {
-        let cloned = self.arena.alloc_clone(left);
-        let inner = self.alloc(AstKind::And {
-            left: cloned,
-            right,
-        });
-        Ok(self.alloc(AstKind::CompoundAssign { left, right: inner }))
-    }
-
-    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-    fn or_eq(&mut self, left: AstId, right: AstId) -> Result<AstId, Error> {
-        let cloned = self.arena.alloc_clone(left);
-        let inner = self.alloc(AstKind::Or {
-            left: cloned,
-            right,
-        });
-        Ok(self.alloc(AstKind::CompoundAssign { left, right: inner }))
-    }
-
-    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-    fn xor_eq(&mut self, left: AstId, right: AstId) -> Result<AstId, Error> {
-        let cloned = self.arena.alloc_clone(left);
-        let inner = self.alloc(AstKind::Xor {
-            left: cloned,
-            right,
-        });
-        Ok(self.alloc(AstKind::CompoundAssign { left, right: inner }))
-    }
-
-    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-    fn lshift_eq(&mut self, left: AstId, right: AstId) -> Result<AstId, Error> {
-        let cloned = self.arena.alloc_clone(left);
-        let inner = self.alloc(AstKind::LeftShift {
-            left: cloned,
-            right,
-        });
-        Ok(self.alloc(AstKind::CompoundAssign { left, right: inner }))
-    }
-
-    #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-    fn rshift_eq(&mut self, left: AstId, right: AstId) -> Result<AstId, Error> {
-        let cloned = self.arena.alloc_clone(left);
-        let inner = self.alloc(AstKind::RightShift {
-            left: cloned,
-            right,
-        });
-        Ok(self.alloc(AstKind::CompoundAssign { left, right: inner }))
-    }
-
-    fn peek_postfix_op(&self) -> bool {
-        matches!(
-            peek_tag!(self),
-            Tag::Incr
-                | Tag::Decr
-                | Tag::LeftParen
-                | Tag::LeftBracket
-                | Tag::Dot
-                | Tag::Arrow
-        )
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
     fn postfix(&mut self, mut expr: AstId) -> Result<AstId, Error> {
-        while self.peek_postfix_op() {
+        loop {
             if accept!(self, Tag::LeftParen) {
                 expr = self.call(expr)?;
             } else if peek!(self, Tag::LeftBracket) {
                 expr = self.subscript(expr)?;
             } else if accept!(self, Tag::Incr) {
-                expr = self.alloc(AstKind::PostIncr { expr });
+                let op = BinaryOp::Add;
+                expr = self.alloc(AstKind::PostStep { op, expr });
             } else if accept!(self, Tag::Decr) {
-                expr = self.alloc(AstKind::PostDecr { expr });
+                let op = BinaryOp::Subtract;
+                expr = self.alloc(AstKind::PostStep { op, expr });
             } else if accept!(self, Tag::Dot) {
                 expr = self.member(expr)?;
             } else if accept!(self, Tag::Arrow) {
                 // p->x is another way to write (*p).x
-                let object = self.deref(expr)?;
+                let object = self.alloc(AstKind::Deref { expr });
                 expr = self.member(object)?;
             } else {
-                return Err(error(Parsing(
-                    ParsingError::InvalidPostfixExpression,
-                )));
+                return Ok(expr);
             }
         }
-
-        Ok(expr)
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
     fn factor(&mut self) -> Result<AstId, Error> {
-        let mut expr = if let Some(number) = self.number()? {
+        let expr = if let Some(number) = self.number()? {
             number
         } else if peek!(self, Tag::ConstString, _) {
             self.const_string()?
@@ -3841,29 +3615,29 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         } else if accept!(self, Tag::True) {
             self.const_bool(true)
         } else if accept!(self, Tag::Tilde) {
-            let subexpr = self.factor()?;
-            return Ok(self.alloc(AstKind::Complement { expr: subexpr }));
+            let expr = self.factor()?;
+            return Ok(self.alloc(AstKind::Complement { expr }));
         } else if accept!(self, Tag::Minus) {
-            let subexpr = self.factor()?;
-            return Ok(self.alloc(AstKind::Negate { expr: subexpr }));
+            let expr = self.factor()?;
+            return Ok(self.alloc(AstKind::Negate { expr }));
         } else if accept!(self, Tag::Plus) {
-            let subexpr = self.factor()?;
-            return Ok(self.alloc(AstKind::Plus { expr: subexpr }));
+            let expr = self.factor()?;
+            return Ok(self.alloc(AstKind::Plus { expr }));
         } else if accept!(self, Tag::Bang) {
-            let subexpr = self.factor()?;
-            return Ok(self.alloc(AstKind::Not { expr: subexpr }));
+            let expr = self.factor()?;
+            return Ok(self.alloc(AstKind::Not { expr }));
         } else if accept!(self, Tag::Ampersand) {
-            let subexpr = self.factor()?;
-            return self.addr_of(subexpr);
+            let expr = self.factor()?;
+            return Ok(self.alloc(AstKind::AddrOf { expr }));
         } else if accept!(self, Tag::Asterisk) {
-            let subexpr = self.factor()?;
-            return self.deref(subexpr);
+            let expr = self.factor()?;
+            return Ok(self.alloc(AstKind::Deref { expr }));
         } else if accept!(self, Tag::Incr) {
-            let subexpr = self.factor()?;
-            return self.pre_incr(subexpr);
+            let (op, expr) = (BinaryOp::Add, self.factor()?);
+            return Ok(self.alloc(AstKind::PreStep { op, expr }));
         } else if accept!(self, Tag::Decr) {
-            let subexpr = self.factor()?;
-            return self.pre_decr(subexpr);
+            let (op, expr) = (BinaryOp::Subtract, self.factor()?);
+            return Ok(self.alloc(AstKind::PreStep { op, expr }));
         } else if peek!(self, Tag::Extension) {
             self.skip_extension()?;
             return self.factor();
@@ -3926,11 +3700,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             return Err(self.error_at_next(ParsingError::MalformedExpression));
         };
 
-        while self.peek_postfix_op() {
-            expr = self.postfix(expr)?;
-        }
-
-        Ok(expr)
+        self.postfix(expr)
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]

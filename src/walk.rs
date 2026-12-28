@@ -116,10 +116,8 @@ impl AstArena<'_> {
             | AstKind::Negate { expr }
             | AstKind::Plus { expr }
             | AstKind::Not { expr }
-            | AstKind::PreIncr { expr }
-            | AstKind::PreDecr { expr }
-            | AstKind::PostIncr { expr }
-            | AstKind::PostDecr { expr }
+            | AstKind::PreStep { expr, .. }
+            | AstKind::PostStep { expr, .. }
             | AstKind::AddrOf { expr }
             | AstKind::Deref { expr }
             | AstKind::Member { expr, .. } => [Some(*expr), None, None, None],
@@ -149,24 +147,9 @@ impl AstArena<'_> {
                 pointer: left,
                 value: right,
             }
-            | AstKind::Add { left, right }
-            | AstKind::Subtract { left, right }
-            | AstKind::Multiply { left, right }
-            | AstKind::Divide { left, right }
-            | AstKind::Modulo { left, right }
-            | AstKind::LeftShift { left, right }
-            | AstKind::RightShift { left, right }
-            | AstKind::And { left, right }
-            | AstKind::Or { left, right }
-            | AstKind::Xor { left, right }
+            | AstKind::Binary { left, right, .. }
             | AstKind::LogicAnd { left, right }
             | AstKind::LogicOr { left, right }
-            | AstKind::Equal { left, right }
-            | AstKind::NotEq { left, right }
-            | AstKind::Less { left, right }
-            | AstKind::LessOrEq { left, right }
-            | AstKind::Greater { left, right }
-            | AstKind::GreaterOrEq { left, right }
             | AstKind::Assign { left, right }
             | AstKind::CompoundAssign { left, right }
             | AstKind::Comma { left, right }

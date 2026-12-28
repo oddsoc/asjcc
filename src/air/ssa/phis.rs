@@ -179,8 +179,7 @@ impl PhiRemover<'_> {
     }
 
     fn copy(&mut self, src: TacId, dst: TacId) -> TacId {
-        let ty = self.tac.operand_type(dst);
-        self.tac.alloc(Tac::Op(Op::Copy { ty, src, dst }))
+        self.tac.alloc(Tac::Op(Op::Copy { src, dst }))
     }
 
     // Makes copies which act as if they all happen at once.
@@ -406,6 +405,7 @@ mod tests {
     use super::*;
     use crate::abi::set_abi;
     use crate::air::ssa::build;
+    use crate::ast::BinaryOp;
     use crate::target::Target;
     use crate::types::int_type;
 
@@ -462,14 +462,21 @@ mod tests {
         }
 
         fn copy(&mut self, dst: &str, src: TacId) {
-            let (ty, dst) = (int_type(true), self.var(dst));
-            self.op(Op::Copy { ty, src, dst });
+            let dst = self.var(dst);
+            self.op(Op::Copy { src, dst });
         }
 
         fn sub(&mut self, dst: &str, lhs: &str, rhs: TacId) {
             let (lhs, dst) = (self.var(lhs), self.var(dst));
             let ty = int_type(true);
-            self.op(Op::Sub { ty, lhs, rhs, dst });
+            let op = BinaryOp::Subtract;
+            self.op(Op::Binary {
+                op,
+                ty,
+                lhs,
+                rhs,
+                dst,
+            });
         }
 
         fn phi(&mut self, dst: &str, srcs: &[(usize, TacId)]) {
@@ -483,7 +490,11 @@ mod tests {
 
         fn jump_if(&mut self, expr: &str, label: usize) {
             let (expr, label) = (self.var(expr), self.label(label));
-            self.op(Op::JumpOnNotZero { expr, label });
+            self.op(Op::JumpIf {
+                expr,
+                when: true,
+                label,
+            });
         }
 
         fn ret(&mut self, value: &str) {
@@ -564,14 +575,14 @@ mod tests {
                         continue;
                     }
                     Tac::Op(Op::Copy { src, dst, .. }) => (*dst, get(*src)),
-                    Tac::Op(Op::Sub { lhs, rhs, dst, .. }) => {
+                    Tac::Op(Op::Binary { lhs, rhs, dst, .. }) => {
                         (*dst, get(*lhs) - get(*rhs))
                     }
                     Tac::Op(Op::Jump(label)) => {
                         pos = jump(*label);
                         continue;
                     }
-                    Tac::Op(Op::JumpOnNotZero { expr, label }) => {
+                    Tac::Op(Op::JumpIf { expr, label, .. }) => {
                         pos = if get(*expr) != 0 {
                             jump(*label)
                         } else {

@@ -27,11 +27,13 @@ use super::calls::has_pointer;
 use super::mir::*;
 use super::{STACK_ALIGNMENT, frame};
 use crate::air::ssa;
-use crate::air::tac::{self, AirStage, Section, Tac, TacArena, TacId};
+use crate::air::tac::{self, AirStage, Section, Tac, TacArena, TacId, UnaryOp};
+use crate::ast::BinaryOp;
 use crate::mir::MirGenerator as AbstractMirGenerator;
 use crate::mir::abi::abi;
 use crate::mir::addressing::{
-    aliased_variables, count_uses, find_foldable, pseudo_name,
+    aliased_variables, as_compare_and_jump, count_uses, find_foldable,
+    pseudo_name,
 };
 use crate::mir::switches::{MAX_CASES_IN_TURN, group_cases};
 use crate::types::{
@@ -901,37 +903,28 @@ impl MirGenerator {
         self.set_result(dst, target, &ty);
     }
 
-    fn arithmetic(
-        &mut self,
-        lhs: TacId,
-        rhs: TacId,
-        dst: TacId,
-        op: AluOp,
-        fp_op: FpOp,
-    ) {
+    fn fp_binary(&mut self, op: FpOp, lhs: TacId, rhs: TacId, dst: TacId) {
         if self.is_long_double(dst) {
-            let name = match fp_op {
+            let name = match op {
                 FpOp::Add => "__addtf3",
                 FpOp::Sub => "__subtf3",
                 FpOp::Mul => "__multf3",
                 FpOp::Div => "__divtf3",
             };
-            self.long_double_binary(name, lhs, rhs, dst);
-        } else if self.is_fp(dst) {
-            let size = size_of(&self.operand_type(dst));
-            let (v0, v1) = (self.value(lhs), self.value(rhs));
-            let target = self.target(dst);
-            self.emit(Op::Fp {
-                op: fp_op,
-                dst: target,
-                lhs: v0,
-                rhs: v1,
-                size,
-            });
-            self.set(dst, target);
-        } else {
-            self.int_binary(op, lhs, rhs, dst);
+            return self.long_double_binary(name, lhs, rhs, dst);
         }
+
+        let size = size_of(&self.operand_type(dst));
+        let (v0, v1) = (self.value(lhs), self.value(rhs));
+        let target = self.target(dst);
+        self.emit(Op::Fp {
+            op,
+            dst: target,
+            lhs: v0,
+            rhs: v1,
+            size,
+        });
+        self.set(dst, target);
     }
 
     // The only use for this with floating point is to change the sign.
@@ -1052,25 +1045,23 @@ impl MirGenerator {
 
     // Does a comparison, returning when it's true.
     fn comparison(&mut self, op: &tac::Op) -> Test {
+        let (op, ty, lhs, rhs) = match op {
+            tac::Op::Unary { src, .. } => return self.is_zero(*src),
+            tac::Op::Binary {
+                op, ty, lhs, rhs, ..
+            } => (op, ty, *lhs, *rhs),
+            _ => unreachable!(),
+        };
         match op {
-            tac::Op::Not { src, .. } => self.is_zero(*src),
-            tac::Op::Equal { lhs, rhs, .. } => self.is_equal(*lhs, *rhs),
-            tac::Op::NotEq { lhs, rhs, .. } => {
-                let (cond, v0, v1) = self.is_equal(*lhs, *rhs);
+            BinaryOp::Equal => self.is_equal(lhs, rhs),
+            BinaryOp::NotEq => {
+                let (cond, v0, v1) = self.is_equal(lhs, rhs);
                 (cond.negated(), v0, v1)
             }
-            tac::Op::Less { ty, lhs, rhs, .. } => {
-                self.is_less(ty, *lhs, *rhs, false)
-            }
-            tac::Op::LessOrEq { ty, lhs, rhs, .. } => {
-                self.is_less(ty, *lhs, *rhs, true)
-            }
-            tac::Op::Greater { ty, lhs, rhs, .. } => {
-                self.is_less(ty, *rhs, *lhs, false)
-            }
-            tac::Op::GreaterOrEq { ty, lhs, rhs, .. } => {
-                self.is_less(ty, *rhs, *lhs, true)
-            }
+            BinaryOp::Less => self.is_less(ty, lhs, rhs, false),
+            BinaryOp::LessOrEq => self.is_less(ty, lhs, rhs, true),
+            BinaryOp::Greater => self.is_less(ty, rhs, lhs, false),
+            BinaryOp::GreaterOrEq => self.is_less(ty, rhs, lhs, true),
             _ => unreachable!(),
         }
     }
@@ -1107,6 +1098,16 @@ impl MirGenerator {
         self.set(dst, target);
     }
 
+    fn branch_when(
+        &mut self,
+        (cond, lhs, rhs): Test,
+        when: bool,
+        label: TacId,
+    ) {
+        let cond = if when { cond } else { cond.negated() };
+        self.branch((cond, lhs, rhs), self.label(label));
+    }
+
     fn branch(&mut self, (cond, lhs, rhs): Test, label: usize) {
         self.emit(Op::Branch {
             cond,
@@ -1114,43 +1115,6 @@ impl MirGenerator {
             rhs,
             label,
         });
-    }
-
-    fn jump_if_zero(&mut self, expr: TacId, label: TacId, is_zero: bool) {
-        let (cond, v0, v1) = self.is_zero(expr);
-        let cond = if is_zero { cond } else { cond.negated() };
-        self.branch((cond, v0, v1), self.label(label));
-    }
-
-    // A comparison only needs its result to be stored if it's used by anything
-    // other than a jump which comes straight after.
-    fn compare_and_jump(&mut self, id: TacId, next: Option<TacId>) -> bool {
-        let (Tac::Op(op), Some(Tac::Op(jump))) =
-            (&self.tac[id], next.map(|next| &self.tac[next]))
-        else {
-            return false;
-        };
-        let (expr, label, when) = match jump {
-            tac::Op::JumpOnZero { expr, label } => (*expr, *label, false),
-            tac::Op::JumpOnNotZero { expr, label } => (*expr, *label, true),
-            _ => return false,
-        };
-        let is_only_use = op.is_comparison()
-            && op.target().is_some_and(|dst| {
-                pseudo_name(&self.tac, dst).is_some_and(|name| {
-                    pseudo_name(&self.tac, expr) == Some(name)
-                        && self.function.nr_uses.get(name) == Some(&1)
-                })
-            });
-        if !is_only_use {
-            return false;
-        }
-
-        let op = op.clone();
-        let (cond, v0, v1) = self.comparison(&op);
-        let cond = if when { cond } else { cond.negated() };
-        self.branch((cond, v0, v1), self.label(label));
-        true
     }
 
     fn switch(
@@ -1269,25 +1233,21 @@ impl MirGenerator {
         self.emit(Op::JumpReg(target, labels));
     }
 
-    fn op(&mut self, op: &tac::Op) {
+    fn unary(&mut self, op: UnaryOp, src: TacId, dst: TacId) {
+        let ty = self.operand_type(dst);
         match op {
-            tac::Op::Inv { src, dst } => {
-                let ty = self.operand_type(*dst);
-                let value = self.value_as(*src, &ty);
-                let target = self.target(*dst);
+            UnaryOp::Complement => {
+                let value = self.value_as(src, &ty);
+                let target = self.target(dst);
                 self.alu_imm(AluOp::Xor, target, value, -1);
-                self.set_result(*dst, target, &ty);
+                self.set_result(dst, target, &ty);
             }
-            tac::Op::Neg { src, dst, .. } if self.is_long_double(*dst) => {
-                self.negate_long_double(*src, *dst)
+            UnaryOp::Negate if is_long_double_type(&ty) => {
+                self.negate_long_double(src, dst)
             }
-            tac::Op::Neg { src, dst, .. } if self.is_fp(*dst) => {
-                self.negate_fp(*src, *dst)
-            }
-            tac::Op::Neg { src, dst, .. } => {
-                let ty = self.operand_type(*dst);
-                let value = self.value_as(*src, &ty);
-                let target = self.target(*dst);
+            UnaryOp::Negate => {
+                let value = self.value_as(src, &ty);
+                let target = self.target(dst);
                 self.emit(Op::Alu {
                     op: AluOp::Sub,
                     dst: target,
@@ -1295,56 +1255,79 @@ impl MirGenerator {
                     rhs: value,
                     is_word: size_of(&ty) < 8,
                 });
-                self.set_result(*dst, target, &ty);
+                self.set_result(dst, target, &ty);
             }
-            tac::Op::Add { lhs, rhs, dst, .. } => {
-                self.arithmetic(*lhs, *rhs, *dst, AluOp::Add, FpOp::Add)
+            UnaryOp::Truncate | UnaryOp::ZeroExt | UnaryOp::SignExt => {
+                let from = self.operand_type(src);
+                let value = self.value(src);
+                let target = self.target(dst);
+                self.convert_int(target, value, &from, &ty);
+                self.set(dst, target);
             }
-            tac::Op::Sub { lhs, rhs, dst, .. } => {
-                self.arithmetic(*lhs, *rhs, *dst, AluOp::Sub, FpOp::Sub)
+            UnaryOp::FpToInt => self.fp_to_int(&ty, src, dst),
+            UnaryOp::FpToFp => self.fp_to_fp(src, dst),
+            UnaryOp::IntToFp => self.int_to_fp(src, dst),
+            UnaryOp::Not => unreachable!(),
+        }
+    }
+
+    fn binary(
+        &mut self,
+        op: BinaryOp,
+        is_signed: bool,
+        lhs: TacId,
+        rhs: TacId,
+        dst: TacId,
+    ) {
+        if self.is_fp(dst) {
+            return match op {
+                BinaryOp::Add => self.fp_binary(FpOp::Add, lhs, rhs, dst),
+                BinaryOp::Subtract => self.fp_binary(FpOp::Sub, lhs, rhs, dst),
+                BinaryOp::Multiply => self.fp_binary(FpOp::Mul, lhs, rhs, dst),
+                BinaryOp::Divide => self.fp_binary(FpOp::Div, lhs, rhs, dst),
+                _ => self.negate_fp(lhs, dst),
+            };
+        }
+
+        let op = match op {
+            BinaryOp::Add => AluOp::Add,
+            BinaryOp::Subtract => AluOp::Sub,
+            BinaryOp::Multiply => AluOp::Mul,
+            BinaryOp::Divide if is_signed => AluOp::Div,
+            BinaryOp::Divide => AluOp::DivUnsigned,
+            BinaryOp::Modulo if is_signed => AluOp::Rem,
+            BinaryOp::Modulo => AluOp::RemUnsigned,
+            BinaryOp::And => AluOp::And,
+            BinaryOp::Or => AluOp::Or,
+            BinaryOp::Xor => AluOp::Xor,
+            BinaryOp::LeftShift => {
+                return self.shift(AluOp::ShiftLeft, lhs, rhs, dst);
             }
-            tac::Op::Mul { lhs, rhs, dst, .. } => {
-                self.arithmetic(*lhs, *rhs, *dst, AluOp::Mul, FpOp::Mul)
+            BinaryOp::RightShift if is_signed => {
+                return self.shift(AluOp::ShiftRightSigned, lhs, rhs, dst);
             }
-            tac::Op::Div { ty, lhs, rhs, dst } => {
-                let op = if is_signed(ty) {
-                    AluOp::Div
-                } else {
-                    AluOp::DivUnsigned
-                };
-                self.arithmetic(*lhs, *rhs, *dst, op, FpOp::Div)
+            BinaryOp::RightShift => {
+                return self.shift(AluOp::ShiftRight, lhs, rhs, dst);
             }
-            tac::Op::Mod { ty, lhs, rhs, dst } => {
-                let op = if is_signed(ty) {
-                    AluOp::Rem
-                } else {
-                    AluOp::RemUnsigned
-                };
-                self.int_binary(op, *lhs, *rhs, *dst)
+            _ => unreachable!(),
+        };
+        self.int_binary(op, lhs, rhs, dst);
+    }
+
+    fn op(&mut self, op: &tac::Op) {
+        match op {
+            _ if op.is_comparison() => {
+                let test = self.comparison(op);
+                self.store_test(test, op.target().unwrap());
             }
-            tac::Op::Xor { lhs, dst, .. } if self.is_fp(*dst) => {
-                self.negate_fp(*lhs, *dst)
-            }
-            tac::Op::Xor { lhs, rhs, dst, .. } => {
-                self.int_binary(AluOp::Xor, *lhs, *rhs, *dst)
-            }
-            tac::Op::And { lhs, rhs, dst, .. } => {
-                self.int_binary(AluOp::And, *lhs, *rhs, *dst)
-            }
-            tac::Op::Or { lhs, rhs, dst, .. } => {
-                self.int_binary(AluOp::Or, *lhs, *rhs, *dst)
-            }
-            tac::Op::LeftShift { lhs, rhs, dst } => {
-                self.shift(AluOp::ShiftLeft, *lhs, *rhs, *dst)
-            }
-            tac::Op::RightShift { ty, lhs, rhs, dst } => {
-                let op = if is_signed(ty) {
-                    AluOp::ShiftRightSigned
-                } else {
-                    AluOp::ShiftRight
-                };
-                self.shift(op, *lhs, *rhs, *dst)
-            }
+            tac::Op::Unary { op, src, dst } => self.unary(*op, *src, *dst),
+            tac::Op::Binary {
+                op,
+                ty,
+                lhs,
+                rhs,
+                dst,
+            } => self.binary(*op, is_signed(ty), *lhs, *rhs, *dst),
             tac::Op::AddPtr {
                 lhs,
                 rhs,
@@ -1368,18 +1351,7 @@ impl MirGenerator {
                 });
                 self.set(*dst, result);
             }
-            tac::Op::Not { dst, .. }
-            | tac::Op::Equal { dst, .. }
-            | tac::Op::NotEq { dst, .. }
-            | tac::Op::Less { dst, .. }
-            | tac::Op::LessOrEq { dst, .. }
-            | tac::Op::Greater { dst, .. }
-            | tac::Op::GreaterOrEq { dst, .. } => {
-                let test = self.comparison(op);
-                self.store_test(test, *dst);
-            }
-            // The type of the operation isn't always that of the operands.
-            tac::Op::Copy { src, dst, .. } => {
+            tac::Op::Copy { src, dst } => {
                 let ty = self.operand_type(*dst);
                 if is_in_memory(&ty) {
                     let to = self.address_of(*dst);
@@ -1408,28 +1380,10 @@ impl MirGenerator {
             tac::Op::GetAddr { src, dst, .. } => self.get_addr(*src, *dst),
             tac::Op::VaStart { list } => self.va_start(*list),
             tac::Op::VaArg { ty, list, dst } => self.va_arg(ty, *list, *dst),
-            tac::Op::Truncate { src, dst, .. }
-            | tac::Op::ZeroExt { src, dst, .. }
-            | tac::Op::SignExt { src, dst, .. } => {
-                let from = self.operand_type(*src);
-                let to = self.operand_type(*dst);
-                let value = self.value(*src);
-                let target = self.target(*dst);
-                self.convert_int(target, value, &from, &to);
-                self.set(*dst, target);
-            }
-            tac::Op::FpToInt { ty, src, dst }
-            | tac::Op::FpToUlong { ty, src, dst } => {
-                self.fp_to_int(ty, *src, *dst)
-            }
-            tac::Op::FpToFp { src, dst } => self.fp_to_fp(*src, *dst),
-            tac::Op::IntToFp { src, dst } => self.int_to_fp(*src, *dst),
             tac::Op::Jump(label) => self.emit(Op::Jump(self.label(*label))),
-            tac::Op::JumpOnZero { expr, label } => {
-                self.jump_if_zero(*expr, *label, true)
-            }
-            tac::Op::JumpOnNotZero { expr, label } => {
-                self.jump_if_zero(*expr, *label, false)
+            tac::Op::JumpIf { expr, when, label } => {
+                let is_zero = self.is_zero(*expr);
+                self.branch_when(is_zero, !when, *label);
             }
             tac::Op::Switch {
                 ty,
@@ -1491,7 +1445,13 @@ impl MirGenerator {
 
         let mut ops = body.iter().copied().peekable();
         while let Some(id) = ops.next() {
-            if self.compare_and_jump(id, ops.peek().copied()) {
+            let next = ops.peek().copied();
+            let nr_uses = &self.function.nr_uses;
+            if let Some((op, when, label)) =
+                as_compare_and_jump(&self.tac, id, next, nr_uses)
+            {
+                let test = self.comparison(&op);
+                self.branch_when(test, when, label);
                 ops.next();
             } else {
                 self.lower_node(id);

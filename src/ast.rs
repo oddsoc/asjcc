@@ -111,8 +111,41 @@ pub enum VaOp {
     End,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinaryOp {
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+    Modulo,
+    LeftShift,
+    RightShift,
+    And,
+    Or,
+    Xor,
+    Equal,
+    NotEq,
+    Less,
+    LessOrEq,
+    Greater,
+    GreaterOrEq,
+}
+
+impl BinaryOp {
+    pub fn is_equality(self) -> bool {
+        matches!(self, Self::Equal | Self::NotEq)
+    }
+
+    pub fn is_comparison(self) -> bool {
+        self.is_equality()
+            || matches!(
+                self,
+                Self::Less | Self::LessOrEq | Self::Greater | Self::GreaterOrEq
+            )
+    }
+}
+
 #[derive(Debug, Clone)]
-#[allow(unused)]
 pub enum AstKind {
     Initialiser {
         type_spec: AstId,
@@ -266,87 +299,25 @@ pub enum AstKind {
     Not {
         expr: AstId,
     },
-    PreIncr {
+    Binary {
+        op: BinaryOp,
+        left: AstId,
+        right: AstId,
+    },
+    // These add or subtract one, and have the value from after or before that.
+    PreStep {
+        op: BinaryOp,
         expr: AstId,
     },
-    PreDecr {
+    PostStep {
+        op: BinaryOp,
         expr: AstId,
-    },
-    PostIncr {
-        expr: AstId,
-    },
-    PostDecr {
-        expr: AstId,
-    },
-    Add {
-        left: AstId,
-        right: AstId,
-    },
-    Subtract {
-        left: AstId,
-        right: AstId,
-    },
-    Multiply {
-        left: AstId,
-        right: AstId,
-    },
-    Divide {
-        left: AstId,
-        right: AstId,
-    },
-    Modulo {
-        left: AstId,
-        right: AstId,
-    },
-    LeftShift {
-        left: AstId,
-        right: AstId,
-    },
-    RightShift {
-        left: AstId,
-        right: AstId,
-    },
-    And {
-        left: AstId,
-        right: AstId,
-    },
-    Or {
-        left: AstId,
-        right: AstId,
-    },
-    Xor {
-        left: AstId,
-        right: AstId,
     },
     LogicAnd {
         left: AstId,
         right: AstId,
     },
     LogicOr {
-        left: AstId,
-        right: AstId,
-    },
-    Equal {
-        left: AstId,
-        right: AstId,
-    },
-    NotEq {
-        left: AstId,
-        right: AstId,
-    },
-    Less {
-        left: AstId,
-        right: AstId,
-    },
-    LessOrEq {
-        left: AstId,
-        right: AstId,
-    },
-    Greater {
-        left: AstId,
-        right: AstId,
-    },
-    GreaterOrEq {
         left: AstId,
         right: AstId,
     },
@@ -506,87 +477,32 @@ impl<'src> std::ops::IndexMut<AstId> for AstArena<'src> {
 }
 
 impl<'src> AstArena<'src> {
+    // The token which best says where a node is, or where its first part is.
     pub fn key_token(&self, id: AstId) -> Option<Token> {
-        let kind = &self[id].kind;
-        match kind {
-            AstKind::Function { name, .. } => *name,
-            AstKind::Struct { tag, .. } => *tag,
-            AstKind::Member { name, .. } => Some(*name),
-            AstKind::Variable { name, .. } => Some(*name),
-            AstKind::Typedef { name, .. } => Some(*name),
-            AstKind::BitField { name, .. } => *name,
-            AstKind::Parameter { name, .. } => Some(*name),
-            AstKind::Identifier { name, .. } => Some(*name),
-            AstKind::GoTo { label } => Some(*label),
-            AstKind::Label { name, .. } => Some(*name),
-            AstKind::Return { expr } => expr.and_then(|e| self.key_token(e)),
-            AstKind::If { cond, .. } => self.key_token(*cond),
-            AstKind::While { cond, .. } => self.key_token(*cond),
-            AstKind::DoWhile { cond, .. } => self.key_token(*cond),
+        match &self[id].kind {
+            AstKind::Function { name, .. }
+            | AstKind::Struct { tag: name, .. }
+            | AstKind::BitField { name, .. } => *name,
+            AstKind::Member { name, .. }
+            | AstKind::Variable { name, .. }
+            | AstKind::Typedef { name, .. }
+            | AstKind::Parameter { name, .. }
+            | AstKind::Identifier { name, .. }
+            | AstKind::GoTo { label: name }
+            | AstKind::Label { name, .. } => Some(*name),
             AstKind::For { init, cond, .. } => init
                 .and_then(|i| self.key_token(i))
                 .or_else(|| cond.and_then(|c| self.key_token(c))),
-            AstKind::Switch { cond, .. } => self.key_token(*cond),
-            AstKind::ExprStmt { expr } => self.key_token(*expr),
-            AstKind::Case { expr, .. } => self.key_token(*expr),
-            AstKind::Default { stmt } => self.key_token(*stmt),
-            AstKind::Block { body } => {
-                body.first().and_then(|&id| self.key_token(id))
-            }
-            AstKind::Ternary { left, .. } => self.key_token(*left),
-            AstKind::Assign { left, .. } => self.key_token(*left),
-            AstKind::CompoundAssign { left, .. } => self.key_token(*left),
-            AstKind::Comma { left, .. } => self.key_token(*left),
-            AstKind::LogicAnd { left, .. } => self.key_token(*left),
-            AstKind::LogicOr { left, .. } => self.key_token(*left),
-            AstKind::Equal { left, .. } => self.key_token(*left),
-            AstKind::NotEq { left, .. } => self.key_token(*left),
-            AstKind::Less { left, .. } => self.key_token(*left),
-            AstKind::LessOrEq { left, .. } => self.key_token(*left),
-            AstKind::Greater { left, .. } => self.key_token(*left),
-            AstKind::GreaterOrEq { left, .. } => self.key_token(*left),
-            AstKind::Add { left, .. } => self.key_token(*left),
-            AstKind::Subtract { left, .. } => self.key_token(*left),
-            AstKind::Multiply { left, .. } => self.key_token(*left),
-            AstKind::Divide { left, .. } => self.key_token(*left),
-            AstKind::Modulo { left, .. } => self.key_token(*left),
-            AstKind::And { left, .. } => self.key_token(*left),
-            AstKind::Or { left, .. } => self.key_token(*left),
-            AstKind::Xor { left, .. } => self.key_token(*left),
-            AstKind::LeftShift { left, .. } => self.key_token(*left),
-            AstKind::RightShift { left, .. } => self.key_token(*left),
-            AstKind::Subscript { left, .. } => self.key_token(*left),
-            AstKind::Call { expr, .. } => self.key_token(*expr),
-            AstKind::Cast { expr, .. } => self.key_token(*expr),
-            AstKind::Complement { expr } => self.key_token(*expr),
-            AstKind::Negate { expr } => self.key_token(*expr),
-            AstKind::Plus { expr } => self.key_token(*expr),
-            AstKind::Not { expr } => self.key_token(*expr),
-            AstKind::SizeOf { operand, .. } => self.key_token(*operand),
-            AstKind::AlignOf { type_spec, .. } => self.key_token(*type_spec),
-            AstKind::AtomicLoad { pointer }
-            | AstKind::AtomicStore { pointer, .. } => self.key_token(*pointer),
-            AstKind::Capability { value, .. } => self.key_token(*value),
-            AstKind::VaOp { list, .. } => self.key_token(*list),
-            AstKind::VaArg { list, .. } => self.key_token(*list),
-            AstKind::AddrOf { expr } => self.key_token(*expr),
-            AstKind::Deref { expr } => self.key_token(*expr),
-            AstKind::PreIncr { expr } => self.key_token(*expr),
-            AstKind::PreDecr { expr } => self.key_token(*expr),
-            AstKind::PostIncr { expr } => self.key_token(*expr),
-            AstKind::PostDecr { expr } => self.key_token(*expr),
-            AstKind::Initialiser { value, .. } => {
-                value.and_then(|v| self.key_token(v))
-            }
-            AstKind::CompoundInitialiser(inner) => {
-                self.key_token(inner.type_spec)
-            }
-            AstKind::CompoundLiteral { init, .. } => self.key_token(*init),
-            AstKind::Array { type_spec, .. } => self.key_token(*type_spec),
-            AstKind::Pointer { base_type_spec, .. } => {
-                self.key_token(*base_type_spec)
-            }
-            _ => None,
+            AstKind::CompoundInitialiser(CompoundInitialiser {
+                type_spec,
+                ..
+            })
+            | AstKind::Array { type_spec, .. }
+            | AstKind::Pointer {
+                base_type_spec: type_spec,
+                ..
+            } => self.key_token(*type_spec),
+            _ => self.child(id, 0).and_then(|child| self.key_token(child)),
         }
     }
 

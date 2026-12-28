@@ -149,11 +149,9 @@ pub enum ParsingError {
     UnknownStorageClassSpecifier,
     LoopInitialDeclarationIsInvalid,
     LabelAlreadyDefined(String),
-    InvalidPostfixExpression,
     UndeclaredIdentifier(String),
     ADeclaratorListCannotContainFunctionDefinition,
     AbstractDeclaratorCannotHaveIdentifier,
-    MalformedBinaryExpression,
     MalformedExpression,
     MissingName,
     MissingParameterType(String),
@@ -587,9 +585,6 @@ impl ParsingError {
             ParsingError::LabelAlreadyDefined(label) => {
                 format!("'{}' label already defined", label)
             }
-            ParsingError::InvalidPostfixExpression => {
-                "invalid postfix expression".to_string()
-            }
             ParsingError::UndeclaredIdentifier(ident) => {
                 format!("'{}' undeclared", ident)
             }
@@ -599,9 +594,6 @@ impl ParsingError {
             }
             ParsingError::AbstractDeclaratorCannotHaveIdentifier => {
                 "abstract declarator cannot have an identifier".to_string()
-            }
-            ParsingError::MalformedBinaryExpression => {
-                "malformed binary expression".to_string()
             }
             ParsingError::MalformedExpression => {
                 "malformed expression".to_string()

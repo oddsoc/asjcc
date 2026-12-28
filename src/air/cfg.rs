@@ -54,7 +54,7 @@ pub fn build(tac: &TacArena, body: &[TacId]) -> Vec<Block> {
             Tac::Op(Op::Jump(_) | Op::Switch { .. } | Op::Return(..)) => {
                 Flow::Jump(jump_targets(tac, *id), false)
             }
-            Tac::Op(Op::JumpOnZero { .. } | Op::JumpOnNotZero { .. }) => {
+            Tac::Op(Op::JumpIf { .. }) => {
                 Flow::Jump(jump_targets(tac, *id), true)
             }
             _ => Flow::Next,

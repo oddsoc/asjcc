@@ -21,6 +21,9 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
+use std::cmp::Ordering;
+use std::ops::{Add, Div, Mul, Sub};
+
 use crate::ast::*;
 use crate::errors::Error;
 use crate::long_double::LongDouble;
@@ -159,105 +162,100 @@ fn clamped_bits(value: i128, ty: &TypeRef) -> u64 {
     value.clamp(min, max) as u64
 }
 
-fn fold_arithmetic(kind: &AstKind, lhs: Value, rhs: Value) -> Option<Value> {
-    match (lhs, rhs) {
-        (Value::Signed(l), Value::Signed(r)) => {
-            let value = match kind {
-                AstKind::Add { .. } => l.wrapping_add(r),
-                AstKind::Subtract { .. } => l.wrapping_sub(r),
-                AstKind::Multiply { .. } => l.wrapping_mul(r),
-                AstKind::Divide { .. } if r != 0 => l.wrapping_div(r),
-                AstKind::Modulo { .. } if r != 0 => l.wrapping_rem(r),
-                AstKind::And { .. } => l & r,
-                AstKind::Or { .. } => l | r,
-                AstKind::Xor { .. } => l ^ r,
-                _ => return None,
-            };
-            Some(Value::Signed(value))
+impl BinaryOp {
+    // Whether a comparison is true, given the order of its operands. There
+    // isn't one when either is a NaN.
+    pub fn is_true(self, order: Option<Ordering>) -> bool {
+        match self {
+            Self::Equal => order.is_some_and(|o| o.is_eq()),
+            Self::NotEq => order.is_none_or(|o| o.is_ne()),
+            Self::Less => order.is_some_and(|o| o.is_lt()),
+            Self::LessOrEq => order.is_some_and(|o| o.is_le()),
+            Self::Greater => order.is_some_and(|o| o.is_gt()),
+            Self::GreaterOrEq => order.is_some_and(|o| o.is_ge()),
+            _ => unreachable!(),
         }
-        (Value::Unsigned(l), Value::Unsigned(r)) => {
-            let value = match kind {
-                AstKind::Add { .. } => l.wrapping_add(r),
-                AstKind::Subtract { .. } => l.wrapping_sub(r),
-                AstKind::Multiply { .. } => l.wrapping_mul(r),
-                AstKind::Divide { .. } if r != 0 => l / r,
-                AstKind::Modulo { .. } if r != 0 => l % r,
-                AstKind::And { .. } => l & r,
-                AstKind::Or { .. } => l | r,
-                AstKind::Xor { .. } => l ^ r,
-                _ => return None,
-            };
-            Some(Value::Unsigned(value))
+    }
+
+    // The integers are extended to 64 bits, and so is the result.
+    pub fn fold_int(self, lhs: u64, rhs: u64, is_signed: bool) -> Option<u64> {
+        let (l, r) = (lhs as i64, rhs as i64);
+
+        Some(match self {
+            Self::Add => lhs.wrapping_add(rhs),
+            Self::Subtract => lhs.wrapping_sub(rhs),
+            Self::Multiply => lhs.wrapping_mul(rhs),
+            Self::Divide | Self::Modulo if rhs == 0 => return None,
+            Self::Divide if is_signed => l.wrapping_div(r) as u64,
+            Self::Divide => lhs / rhs,
+            Self::Modulo if is_signed => l.wrapping_rem(r) as u64,
+            Self::Modulo => lhs % rhs,
+            Self::LeftShift => lhs << rhs,
+            Self::RightShift if is_signed => (l >> rhs) as u64,
+            Self::RightShift => lhs >> rhs,
+            Self::And => lhs & rhs,
+            Self::Or => lhs | rhs,
+            Self::Xor => lhs ^ rhs,
+            _ if is_signed => self.is_true(Some(l.cmp(&r))) as u64,
+            _ => self.is_true(Some(lhs.cmp(&rhs))) as u64,
+        })
+    }
+
+    pub fn fold_fp<T>(self, lhs: T, rhs: T) -> Option<T>
+    where
+        T: Add<Output = T>
+            + Sub<Output = T>
+            + Mul<Output = T>
+            + Div<Output = T>,
+    {
+        match self {
+            Self::Add => Some(lhs + rhs),
+            Self::Subtract => Some(lhs - rhs),
+            Self::Multiply => Some(lhs * rhs),
+            Self::Divide => Some(lhs / rhs),
+            _ => None,
         }
-        (Value::Double(l), Value::Double(r)) => {
-            let value = match kind {
-                AstKind::Add { .. } => l + r,
-                AstKind::Subtract { .. } => l - r,
-                AstKind::Multiply { .. } => l * r,
-                AstKind::Divide { .. } => l / r,
-                _ => return None,
-            };
-            Some(Value::Double(value))
-        }
-        (Value::LongDouble(l), Value::LongDouble(r)) => {
-            let value = match kind {
-                AstKind::Add { .. } => l + r,
-                AstKind::Subtract { .. } => l - r,
-                AstKind::Multiply { .. } => l * r,
-                AstKind::Divide { .. } => l / r,
-                _ => return None,
-            };
-            Some(Value::LongDouble(value))
-        }
-        _ => None,
     }
 }
 
-fn fold_shift(
-    kind: &AstKind,
+fn fold_binary(
+    op: BinaryOp,
     ty: &TypeRef,
     lhs: Value,
     rhs: Value,
 ) -> Option<Value> {
-    let count = rhs.bits()? as u32 % (size_of(ty).min(8) as u32 * 8);
+    let is_signed = matches!(lhs, Value::Signed(_));
 
-    match (kind, lhs) {
-        (AstKind::LeftShift { .. }, Value::Signed(n)) => {
-            Some(Value::Signed(n << count))
+    if let (Some(l), Some(mut r)) = (lhs.bits(), rhs.bits()) {
+        if matches!(op, BinaryOp::LeftShift | BinaryOp::RightShift) {
+            r %= size_of(ty).min(8) as u64 * 8;
         }
-        (AstKind::LeftShift { .. }, Value::Unsigned(n)) => {
-            Some(Value::Unsigned(n << count))
+        let bits = op.fold_int(l, r, is_signed)?;
+        return Some(if is_signed || op.is_comparison() {
+            Value::Signed(bits as i64)
+        } else {
+            Value::Unsigned(bits)
+        });
+    }
+
+    if op.is_comparison() {
+        let order = match (lhs, rhs) {
+            (Value::Double(l), Value::Double(r)) => l.partial_cmp(&r),
+            (Value::LongDouble(l), Value::LongDouble(r)) => l.partial_cmp(&r),
+            _ => return None,
+        };
+        return Some(Value::Signed(op.is_true(order) as i64));
+    }
+
+    match (lhs, rhs) {
+        (Value::Double(l), Value::Double(r)) => {
+            op.fold_fp(l, r).map(Value::Double)
         }
-        (AstKind::RightShift { .. }, Value::Signed(n)) => {
-            Some(Value::Signed(n >> count))
-        }
-        (AstKind::RightShift { .. }, Value::Unsigned(n)) => {
-            Some(Value::Unsigned(n >> count))
+        (Value::LongDouble(l), Value::LongDouble(r)) => {
+            op.fold_fp(l, r).map(Value::LongDouble)
         }
         _ => None,
     }
-}
-
-fn fold_comparison(kind: &AstKind, lhs: Value, rhs: Value) -> Option<Value> {
-    let order = match (lhs, rhs) {
-        (Value::Signed(l), Value::Signed(r)) => Some(l.cmp(&r)),
-        (Value::Unsigned(l), Value::Unsigned(r)) => Some(l.cmp(&r)),
-        // There is no order when either is a NaN.
-        (Value::Double(l), Value::Double(r)) => l.partial_cmp(&r),
-        (Value::LongDouble(l), Value::LongDouble(r)) => l.partial_cmp(&r),
-        _ => return None,
-    };
-    let result = match kind {
-        AstKind::Equal { .. } => order.is_some_and(|o| o.is_eq()),
-        AstKind::NotEq { .. } => order.is_none_or(|o| o.is_ne()),
-        AstKind::Less { .. } => order.is_some_and(|o| o.is_lt()),
-        AstKind::LessOrEq { .. } => order.is_some_and(|o| o.is_le()),
-        AstKind::Greater { .. } => order.is_some_and(|o| o.is_gt()),
-        AstKind::GreaterOrEq { .. } => order.is_some_and(|o| o.is_ge()),
-        _ => return None,
-    };
-
-    Some(Value::Signed(result as i64))
 }
 
 // The value of an expression whose operands have already been folded.
@@ -275,32 +273,9 @@ fn fold_value(arena: &AstArena, id: AstId) -> Option<Value> {
                 || Value::of(arena, *right)?.is_non_zero();
             Some(Value::Signed(value as i64))
         }
-        AstKind::Add { left, right }
-        | AstKind::Subtract { left, right }
-        | AstKind::Multiply { left, right }
-        | AstKind::Divide { left, right }
-        | AstKind::Modulo { left, right }
-        | AstKind::And { left, right }
-        | AstKind::Or { left, right }
-        | AstKind::Xor { left, right } => fold_arithmetic(
-            kind,
-            Value::of(arena, *left)?,
-            Value::of(arena, *right)?,
-        ),
-        AstKind::LeftShift { left, right }
-        | AstKind::RightShift { left, right } => fold_shift(
-            kind,
+        AstKind::Binary { op, left, right } => fold_binary(
+            *op,
             &arena[id].ty,
-            Value::of(arena, *left)?,
-            Value::of(arena, *right)?,
-        ),
-        AstKind::Equal { left, right }
-        | AstKind::NotEq { left, right }
-        | AstKind::Less { left, right }
-        | AstKind::LessOrEq { left, right }
-        | AstKind::Greater { left, right }
-        | AstKind::GreaterOrEq { left, right } => fold_comparison(
-            kind,
             Value::of(arena, *left)?,
             Value::of(arena, *right)?,
         ),
@@ -537,20 +512,15 @@ pub fn const_address(
                 offset,
             })
         }
-        AstKind::Add { left, right } => {
-            if let Some(count) = const_offset(arena, *right) {
-                let address = const_address(arena, symtab, *left)?;
-                Some(address.add(count, step_size(ty)))
-            } else {
-                let count = const_offset(arena, *left)?;
-                let address = const_address(arena, symtab, *right)?;
-                Some(address.add(count, step_size(ty)))
-            }
-        }
-        AstKind::Subtract { left, right } => {
-            let count = const_offset(arena, *right)?;
-            let address = const_address(arena, symtab, *left)?;
-            Some(address.add(count.wrapping_neg(), step_size(ty)))
+        AstKind::Binary { op, left, right } => {
+            let (pointer, count) = match (op, const_offset(arena, *right)) {
+                (BinaryOp::Add, Some(count)) => (*left, count),
+                (BinaryOp::Add, None) => (*right, const_offset(arena, *left)?),
+                (BinaryOp::Subtract, count) => (*left, count?.wrapping_neg()),
+                _ => return None,
+            };
+            let address = const_address(arena, symtab, pointer)?;
+            Some(address.add(count, step_size(ty)))
         }
         _ => Some(Address {
             base: AddressBase::None,

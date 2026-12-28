@@ -39,6 +39,27 @@ pub fn pseudo_name(tac: &TacArena, id: TacId) -> Option<&str> {
     }
 }
 
+// A comparison followed by a jump, if nothing else uses its result. It only has
+// to be stored otherwise. Also gives whether to jump if it's true, and where to.
+pub fn as_compare_and_jump(
+    tac: &TacArena,
+    id: TacId,
+    next: Option<TacId>,
+    nr_uses: &HashMap<String, usize>,
+) -> Option<(Op, bool, TacId)> {
+    let (Tac::Op(op), Tac::Op(Op::JumpIf { expr, when, label })) =
+        (&tac[id], &tac[next?])
+    else {
+        return None;
+    };
+    let result = pseudo_name(tac, op.target()?)?;
+
+    (op.is_comparison()
+        && pseudo_name(tac, *expr) == Some(result)
+        && nr_uses.get(result) == Some(&1))
+    .then(|| (op.clone(), *when, *label))
+}
+
 // The pointer which an instruction reads or writes through, or adds to.
 fn address_used(op: &Op) -> Option<TacId> {
     match op {

@@ -59,6 +59,21 @@ pub enum CapabilityOp {
     IsSame,
 }
 
+// The types are those of the operands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnaryOp {
+    FpToInt,
+    // Between the floating point types.
+    FpToFp,
+    IntToFp,
+    SignExt,
+    ZeroExt,
+    Truncate,
+    Complement,
+    Negate,
+    Not,
+}
+
 #[derive(Debug, Clone)]
 pub enum Op {
     Capability {
@@ -75,73 +90,15 @@ pub enum Op {
         nr_named: Option<usize>,
         dst: Option<TacId>,
     },
-    FpToInt {
-        ty: TypeRef,
+    Unary {
+        op: UnaryOp,
         src: TacId,
         dst: TacId,
     },
-    FpToUlong {
-        ty: TypeRef,
-        src: TacId,
-        dst: TacId,
-    },
-    // Between the floating point types.
-    FpToFp {
-        src: TacId,
-        dst: TacId,
-    },
-    IntToFp {
-        src: TacId,
-        dst: TacId,
-    },
-    SignExt {
-        ty: TypeRef,
-        src: TacId,
-        dst: TacId,
-    },
-    ZeroExt {
-        ty: TypeRef,
-        src: TacId,
-        dst: TacId,
-    },
-    Truncate {
-        ty: TypeRef,
-        src: TacId,
-        dst: TacId,
-    },
-    Inv {
-        src: TacId,
-        dst: TacId,
-    },
-    Neg {
-        ty: TypeRef,
-        src: TacId,
-        dst: TacId,
-    },
-    Not {
-        ty: TypeRef,
-        src: TacId,
-        dst: TacId,
-    },
-    Mul {
-        ty: TypeRef,
-        lhs: TacId,
-        rhs: TacId,
-        dst: TacId,
-    },
-    Div {
-        ty: TypeRef,
-        lhs: TacId,
-        rhs: TacId,
-        dst: TacId,
-    },
-    Mod {
-        ty: TypeRef,
-        lhs: TacId,
-        rhs: TacId,
-        dst: TacId,
-    },
-    Add {
+    // The type is that of the left operand, which the result of a comparison
+    // doesn't have.
+    Binary {
+        op: BinaryOp,
         ty: TypeRef,
         lhs: TacId,
         rhs: TacId,
@@ -153,79 +110,7 @@ pub enum Op {
         scale: usize,
         dst: TacId,
     },
-    Sub {
-        ty: TypeRef,
-        lhs: TacId,
-        rhs: TacId,
-        dst: TacId,
-    },
-    LeftShift {
-        lhs: TacId,
-        rhs: TacId,
-        dst: TacId,
-    },
-    RightShift {
-        ty: TypeRef,
-        lhs: TacId,
-        rhs: TacId,
-        dst: TacId,
-    },
-    And {
-        ty: TypeRef,
-        lhs: TacId,
-        rhs: TacId,
-        dst: TacId,
-    },
-    Or {
-        ty: TypeRef,
-        lhs: TacId,
-        rhs: TacId,
-        dst: TacId,
-    },
-    Xor {
-        ty: TypeRef,
-        lhs: TacId,
-        rhs: TacId,
-        dst: TacId,
-    },
-    Equal {
-        ty: TypeRef,
-        lhs: TacId,
-        rhs: TacId,
-        dst: TacId,
-    },
-    NotEq {
-        ty: TypeRef,
-        lhs: TacId,
-        rhs: TacId,
-        dst: TacId,
-    },
-    Less {
-        ty: TypeRef,
-        lhs: TacId,
-        rhs: TacId,
-        dst: TacId,
-    },
-    LessOrEq {
-        ty: TypeRef,
-        lhs: TacId,
-        rhs: TacId,
-        dst: TacId,
-    },
-    Greater {
-        ty: TypeRef,
-        lhs: TacId,
-        rhs: TacId,
-        dst: TacId,
-    },
-    GreaterOrEq {
-        ty: TypeRef,
-        lhs: TacId,
-        rhs: TacId,
-        dst: TacId,
-    },
     Copy {
-        ty: TypeRef,
         src: TacId,
         dst: TacId,
     },
@@ -242,12 +127,10 @@ pub enum Op {
         dst: TacId,
     },
     Jump(TacId),
-    JumpOnZero {
+    // Jumps if an expression is true, or if it isn't.
+    JumpIf {
         expr: TacId,
-        label: TacId,
-    },
-    JumpOnNotZero {
-        expr: TacId,
+        when: bool,
         label: TacId,
     },
     // Jumps to the label of the case with the same value as the expression.
@@ -259,7 +142,6 @@ pub enum Op {
     },
     Return(TypeRef, Option<TacId>),
     GetAddr {
-        ty: TypeRef,
         src: TacId,
         dst: TacId,
     },
@@ -299,42 +181,17 @@ macro_rules! sources {
             Self::Call { func, args, .. } => {
                 std::iter::once(func).chain(args).collect()
             }
-            Self::FpToInt { src, .. }
-            | Self::FpToUlong { src, .. }
-            | Self::FpToFp { src, .. }
-            | Self::IntToFp { src, .. }
-            | Self::SignExt { src, .. }
-            | Self::ZeroExt { src, .. }
-            | Self::Truncate { src, .. }
-            | Self::Inv { src, .. }
-            | Self::Neg { src, .. }
-            | Self::Not { src, .. }
+            Self::Unary { src, .. }
             | Self::Copy { src, .. }
             | Self::CopyToOffset { src, .. }
             | Self::CopyFromOffset { src, .. }
             | Self::Load { src, .. } => vec![src],
             Self::Store { src, dst, .. } => vec![src, dst],
             Self::VaStart { list } | Self::VaArg { list, .. } => vec![list],
-            Self::Mul { lhs, rhs, .. }
-            | Self::Div { lhs, rhs, .. }
-            | Self::Mod { lhs, rhs, .. }
-            | Self::Add { lhs, rhs, .. }
-            | Self::AddPtr { lhs, rhs, .. }
-            | Self::Sub { lhs, rhs, .. }
-            | Self::LeftShift { lhs, rhs, .. }
-            | Self::RightShift { lhs, rhs, .. }
-            | Self::And { lhs, rhs, .. }
-            | Self::Or { lhs, rhs, .. }
-            | Self::Xor { lhs, rhs, .. }
-            | Self::Equal { lhs, rhs, .. }
-            | Self::NotEq { lhs, rhs, .. }
-            | Self::Less { lhs, rhs, .. }
-            | Self::LessOrEq { lhs, rhs, .. }
-            | Self::Greater { lhs, rhs, .. }
-            | Self::GreaterOrEq { lhs, rhs, .. } => vec![lhs, rhs],
-            Self::JumpOnZero { expr, .. }
-            | Self::JumpOnNotZero { expr, .. }
-            | Self::Switch { expr, .. } => vec![expr],
+            Self::Binary { lhs, rhs, .. } | Self::AddPtr { lhs, rhs, .. } => {
+                vec![lhs, rhs]
+            }
+            Self::JumpIf { expr, .. } | Self::Switch { expr, .. } => vec![expr],
             Self::Return(_, expr) => expr.into_iter().collect(),
             Self::Phi { srcs, .. } => {
                 srcs.into_iter().map(|(_, src)| src).collect()
@@ -351,16 +208,7 @@ macro_rules! target {
     ($op:expr) => {
         match $op {
             Self::Call { dst, .. } => dst.into_iter().next(),
-            Self::FpToInt { dst, .. }
-            | Self::FpToUlong { dst, .. }
-            | Self::FpToFp { dst, .. }
-            | Self::IntToFp { dst, .. }
-            | Self::SignExt { dst, .. }
-            | Self::ZeroExt { dst, .. }
-            | Self::Truncate { dst, .. }
-            | Self::Inv { dst, .. }
-            | Self::Neg { dst, .. }
-            | Self::Not { dst, .. }
+            Self::Unary { dst, .. }
             | Self::Copy { dst, .. }
             | Self::CopyToOffset { dst, .. }
             | Self::CopyFromOffset { dst, .. }
@@ -368,29 +216,13 @@ macro_rules! target {
             | Self::Capability { dst, .. }
             | Self::Load { dst, .. }
             | Self::VaArg { dst, .. }
-            | Self::Mul { dst, .. }
-            | Self::Div { dst, .. }
-            | Self::Mod { dst, .. }
-            | Self::Add { dst, .. }
+            | Self::Binary { dst, .. }
             | Self::AddPtr { dst, .. }
-            | Self::Sub { dst, .. }
-            | Self::LeftShift { dst, .. }
-            | Self::RightShift { dst, .. }
-            | Self::And { dst, .. }
-            | Self::Or { dst, .. }
-            | Self::Xor { dst, .. }
-            | Self::Equal { dst, .. }
-            | Self::NotEq { dst, .. }
-            | Self::Less { dst, .. }
-            | Self::LessOrEq { dst, .. }
-            | Self::Greater { dst, .. }
-            | Self::GreaterOrEq { dst, .. }
             | Self::Phi { dst, .. } => Some(dst),
             Self::Store { .. }
             | Self::VaStart { .. }
             | Self::Jump(_)
-            | Self::JumpOnZero { .. }
-            | Self::JumpOnNotZero { .. }
+            | Self::JumpIf { .. }
             | Self::Switch { .. }
             | Self::Return(..) => None,
         }
@@ -400,9 +232,7 @@ macro_rules! target {
 macro_rules! jump_labels {
     ($op:expr) => {
         match $op {
-            Self::Jump(label)
-            | Self::JumpOnZero { label, .. }
-            | Self::JumpOnNotZero { label, .. } => vec![label],
+            Self::Jump(label) | Self::JumpIf { label, .. } => vec![label],
             Self::Switch { cases, default, .. } => cases
                 .into_iter()
                 .map(|(_, label)| label)
@@ -415,16 +245,11 @@ macro_rules! jump_labels {
 
 impl Op {
     pub fn is_comparison(&self) -> bool {
-        matches!(
-            self,
-            Self::Not { .. }
-                | Self::Equal { .. }
-                | Self::NotEq { .. }
-                | Self::Less { .. }
-                | Self::LessOrEq { .. }
-                | Self::Greater { .. }
-                | Self::GreaterOrEq { .. }
-        )
+        match self {
+            Self::Unary { op, .. } => *op == UnaryOp::Not,
+            Self::Binary { op, .. } => op.is_comparison(),
+            _ => false,
+        }
     }
 
     // The values which are read. Not what GetAddr points at, as only its
@@ -879,9 +704,66 @@ impl<'src> TacGenerator<'src> {
         self.emit(id);
     }
 
-    fn emit_copy(&mut self, ty: &TypeRef, src: TacId, dst: TacId) {
+    fn emit_copy(&mut self, src: TacId, dst: TacId) {
+        self.emit_op(Op::Copy { src, dst });
+    }
+
+    fn emit_unary(&mut self, op: UnaryOp, src: TacId, dst: TacId) {
+        self.emit_op(Op::Unary { op, src, dst });
+    }
+
+    // Does something which has a result of this type.
+    fn unary(&mut self, op: UnaryOp, ty: &TypeRef, src: TacId) -> TacId {
+        let dst = self.tmp_var(ty.clone());
+        self.emit_unary(op, src, dst);
+        dst
+    }
+
+    // Does something with a left operand of this type.
+    fn binary(
+        &mut self,
+        op: BinaryOp,
+        ty: &TypeRef,
+        lhs: TacId,
+        rhs: TacId,
+    ) -> TacId {
+        if op.is_comparison() {
+            let dst = self.tmp_var(int_type(true));
+            self.emit_binary(op, ty, lhs, rhs, dst);
+            return dst;
+        }
+
+        let dst = self.tmp_var(ty.clone());
+        if is_pointer_type(ty) {
+            self.pointer_op(op, size_of(&as_base_type(ty)), lhs, rhs, dst);
+        } else if is_intcap_type(ty) {
+            self.intcap_op(op, ty, lhs, rhs, dst);
+        } else {
+            self.emit_binary(op, ty, lhs, rhs, dst);
+        }
+        dst
+    }
+
+    fn emit_binary(
+        &mut self,
+        op: BinaryOp,
+        ty: &TypeRef,
+        lhs: TacId,
+        rhs: TacId,
+        dst: TacId,
+    ) {
         let ty = ty.clone();
-        self.emit_op(Op::Copy { ty, src, dst });
+        self.emit_op(Op::Binary {
+            op,
+            ty,
+            lhs,
+            rhs,
+            dst,
+        });
+    }
+
+    fn jump_when(&mut self, expr: TacId, when: bool, label: TacId) {
+        self.emit_op(Op::JumpIf { expr, when, label });
     }
 
     fn scopes(&self) -> &SymTab {
@@ -1012,32 +894,6 @@ impl<'src> TacGenerator<'src> {
         }
     }
 
-    fn binop(
-        &mut self,
-        arena: &AstArena,
-        node: &Ast,
-        lhs: AstId,
-        rhs: AstId,
-    ) -> (TacId, TacId, TacId) {
-        let lhs_val = self.expr_and_convert(arena, lhs);
-        let rhs_val = self.expr_and_convert(arena, rhs);
-        let dst = self.tmp_var(node.ty.clone());
-
-        (lhs_val, rhs_val, dst)
-    }
-
-    fn unop(
-        &mut self,
-        arena: &AstArena,
-        ty: &TypeRef,
-        lhs: AstId,
-    ) -> (TacId, TacId) {
-        let src = self.expr_and_convert(arena, lhs);
-        let dst = self.tmp_var(ty.clone());
-
-        (src, dst)
-    }
-
     // Stores a value in an object, returning an operand for the value stored.
     fn store_to(&mut self, loc: TacId, ty: &TypeRef, src: TacId) -> TacId {
         if let Tac::Operand(Operand::BitField { object, bits }) =
@@ -1051,7 +907,7 @@ impl<'src> TacGenerator<'src> {
 
         let op = match &self.arena[loc.0] {
             Tac::Operand(Operand::PlainOperand(obj)) => {
-                self.emit_copy(&ty, src, *obj);
+                self.emit_copy(src, *obj);
 
                 // Using the result mustn't read the object again.
                 if is_volatile {
@@ -1086,8 +942,9 @@ impl<'src> TacGenerator<'src> {
         }))
     }
 
-    fn shift_left_by(
+    fn shift_by(
         &mut self,
+        op: BinaryOp,
         ty: &TypeRef,
         val: TacId,
         count: usize,
@@ -1096,31 +953,12 @@ impl<'src> TacGenerator<'src> {
             return val;
         }
         let count = self.integer(&int_type(true), count as u64);
-        let dst = self.tmp_var(ty.clone());
-        self.emit_shl(val, count, dst);
-        dst
-    }
-
-    fn shift_right_by(
-        &mut self,
-        ty: &TypeRef,
-        val: TacId,
-        count: usize,
-    ) -> TacId {
-        if count == 0 {
-            return val;
-        }
-        let count = self.integer(&int_type(true), count as u64);
-        let dst = self.tmp_var(ty.clone());
-        self.emit_shr(ty, val, count, dst);
-        dst
+        self.binary(op, ty, val, count)
     }
 
     fn mask(&mut self, ty: &TypeRef, val: TacId, mask: u64) -> TacId {
         let mask = self.integer(ty, mask);
-        let dst = self.tmp_var(ty.clone());
-        self.emit_and(ty, val, mask, dst);
-        dst
+        self.binary(BinaryOp::And, ty, val, mask)
     }
 
     // Gets some of the bits of an unsigned value, as the value of a bit-field.
@@ -1132,7 +970,12 @@ impl<'src> TacGenerator<'src> {
         ty: &TypeRef,
     ) -> TacId {
         let nr_bits = size_of(val_ty) * 8;
-        let high = self.shift_left_by(val_ty, val, nr_bits - bits.end());
+        let high = self.shift_by(
+            BinaryOp::LeftShift,
+            val_ty,
+            val,
+            nr_bits - bits.end(),
+        );
 
         // This copies the sign into the bits above it, if there is one.
         let shift_ty = if is_signed(ty) && nr_bits == 64 {
@@ -1143,7 +986,12 @@ impl<'src> TacGenerator<'src> {
             val_ty.clone()
         };
         let high = self.cast(val_ty, &shift_ty, high);
-        let low = self.shift_right_by(&shift_ty, high, nr_bits - bits.width);
+        let low = self.shift_by(
+            BinaryOp::RightShift,
+            &shift_ty,
+            high,
+            nr_bits - bits.width,
+        );
 
         self.cast(&shift_ty, &unqualified_type(ty), low)
     }
@@ -1200,14 +1048,22 @@ impl<'src> TacGenerator<'src> {
             let part = self.convert(unit, &load_ty);
             let part = self.cast(&unit_ty, &val_ty, part);
             let part = if bits.start > pos * 8 {
-                self.shift_right_by(&val_ty, part, bits.start - pos * 8)
+                self.shift_by(
+                    BinaryOp::RightShift,
+                    &val_ty,
+                    part,
+                    bits.start - pos * 8,
+                )
             } else {
-                self.shift_left_by(&val_ty, part, pos * 8 - bits.start)
+                self.shift_by(
+                    BinaryOp::LeftShift,
+                    &val_ty,
+                    part,
+                    pos * 8 - bits.start,
+                )
             };
 
-            let joined = self.tmp_var(val_ty.clone());
-            self.emit_or(&val_ty, val, part, joined);
-            val = joined;
+            val = self.binary(BinaryOp::Or, &val_ty, val, part);
             pos += size;
         }
 
@@ -1240,9 +1096,19 @@ impl<'src> TacGenerator<'src> {
             let end = bits.end().min(unit_start + size * 8) - unit_start;
 
             let mut part = if bits.start > unit_start {
-                self.shift_left_by(&val_ty, val, bits.start - unit_start)
+                self.shift_by(
+                    BinaryOp::LeftShift,
+                    &val_ty,
+                    val,
+                    bits.start - unit_start,
+                )
             } else {
-                self.shift_right_by(&val_ty, val, unit_start - bits.start)
+                self.shift_by(
+                    BinaryOp::RightShift,
+                    &val_ty,
+                    val,
+                    unit_start - bits.start,
+                )
             };
 
             if end - start < size * 8 {
@@ -1251,8 +1117,7 @@ impl<'src> TacGenerator<'src> {
                 let old = self.cast(&unit_ty, &val_ty, old);
                 let old = self.mask(&val_ty, old, !mask);
                 let new = self.mask(&val_ty, part, mask);
-                part = self.tmp_var(val_ty.clone());
-                self.emit_or(&val_ty, old, new, part);
+                part = self.binary(BinaryOp::Or, &val_ty, old, new);
             }
 
             let part = self.cast(&val_ty, &unit_ty, part);
@@ -1282,76 +1147,53 @@ impl<'src> TacGenerator<'src> {
         addr
     }
 
-    fn emit_incr_or_decr(
-        &mut self,
-        ty: &TypeRef,
-        val: TacId,
-        incr: bool,
-    ) -> TacId {
+    // Adds or subtracts one.
+    fn step(&mut self, op: BinaryOp, ty: &TypeRef, val: TacId) -> TacId {
         if is_bool_type(ty) {
             let int_ty = int_type(true);
             let val = self.cast(ty, &int_ty, val);
-            let val = self.emit_incr_or_decr(&int_ty, val, incr);
+            let val = self.step(op, &int_ty, val);
             return self.cast(&int_ty, ty, val);
         }
 
-        let ty = ty.clone();
-        let dst = self.tmp_var(ty.clone());
-
-        let op = if is_pointer_type(&ty) || is_intcap_type(&ty) {
-            let step: i64 = if incr { 1 } else { -1 };
+        if is_pointer_type(ty) || is_intcap_type(ty) {
+            let step: i64 = if op == BinaryOp::Add { 1 } else { -1 };
             let rhs = self.integer(&long_type(true), step as u64);
-            let scale = if is_pointer_type(&ty) {
-                size_of(&as_base_type(&ty))
+            let scale = if is_pointer_type(ty) {
+                size_of(&as_base_type(ty))
             } else {
                 1
             };
-            Op::AddPtr {
+            let dst = self.tmp_var(ty.clone());
+            self.emit_op(Op::AddPtr {
                 lhs: val,
                 rhs,
                 scale,
                 dst,
-            }
+            });
+            return dst;
+        }
+
+        let one = if is_fp_type(ty) {
+            self.const_fp(ty, 1.0)
         } else {
-            let one = if is_fp_type(&ty) {
-                self.const_fp(&ty, 1.0)
-            } else {
-                self.integer(&ty, 1)
-            };
-            if incr {
-                Op::Add {
-                    ty,
-                    lhs: val,
-                    rhs: one,
-                    dst,
-                }
-            } else {
-                Op::Sub {
-                    ty,
-                    lhs: val,
-                    rhs: one,
-                    dst,
-                }
-            }
+            self.integer(ty, 1)
         };
-
-        self.emit_op(op);
-
-        dst
+        self.binary(op, ty, val, one)
     }
 
-    fn pre_incr_or_decr(
+    fn pre_step(
         &mut self,
         arena: &AstArena,
+        op: BinaryOp,
         ty: &TypeRef,
         lhs: AstId,
-        incr: bool,
     ) -> TacId {
         let loc = self.expr(arena, lhs);
         let loc_ty = type_of(arena, lhs);
         let val = self.convert(loc, &loc_ty);
 
-        let new_val = self.emit_incr_or_decr(ty, val, incr);
+        let new_val = self.step(op, ty, val);
         let stored = self.store_to(loc, &loc_ty, new_val);
 
         // The new value might not have fitted in a bit-field.
@@ -1362,21 +1204,21 @@ impl<'src> TacGenerator<'src> {
         new_val
     }
 
-    fn post_incr_or_decr(
+    fn post_step(
         &mut self,
         arena: &AstArena,
+        op: BinaryOp,
         ty: &TypeRef,
         lhs: AstId,
-        incr: bool,
     ) -> TacId {
         let loc = self.expr(arena, lhs);
         let loc_ty = type_of(arena, lhs);
         let val = self.convert(loc, &loc_ty);
 
         let old_val = self.tmp_var(ty.clone());
-        self.emit_copy(ty, val, old_val);
+        self.emit_copy(val, old_val);
 
-        let new_val = self.emit_incr_or_decr(ty, val, incr);
+        let new_val = self.step(op, ty, val);
         self.store_to(loc, &loc_ty, new_val);
 
         old_val
@@ -1401,11 +1243,7 @@ impl<'src> TacGenerator<'src> {
             }
             _ => {
                 let expr = self.expr_and_convert(arena, cond);
-                self.emit_op(if when {
-                    Op::JumpOnNotZero { expr, label }
-                } else {
-                    Op::JumpOnZero { expr, label }
-                });
+                self.jump_when(expr, when, label);
             }
         }
     }
@@ -1455,7 +1293,7 @@ impl<'src> TacGenerator<'src> {
 
     fn copy_bool(&mut self, ty: &TypeRef, value: bool, dst: TacId) {
         let src = self.integer(ty, value as u64);
-        self.emit_copy(ty, src, dst);
+        self.emit_copy(src, dst);
     }
 
     fn assign(&mut self, arena: &AstArena, lhs: AstId, rhs: AstId) -> TacId {
@@ -1466,89 +1304,26 @@ impl<'src> TacGenerator<'src> {
     }
 
     fn compound_assign(&mut self, arena: &AstArena, rhs: AstId) -> TacId {
-        let result_ty = arena[rhs].ty.clone();
-
-        let binop_id = match &arena[rhs].kind {
+        let inner = match &arena[rhs].kind {
             AstKind::Cast { expr, .. } => *expr,
             _ => rhs,
         };
-
-        let inner = &arena[binop_id];
-        let op_ty = inner.ty.clone();
-
-        let (inner_lhs, inner_rhs) = match &inner.kind {
-            AstKind::Add { left, right } => (*left, *right),
-            AstKind::Subtract { left, right } => (*left, *right),
-            AstKind::Multiply { left, right } => (*left, *right),
-            AstKind::Divide { left, right } => (*left, *right),
-            AstKind::Modulo { left, right } => (*left, *right),
-            AstKind::LeftShift { left, right } => (*left, *right),
-            AstKind::RightShift { left, right } => (*left, *right),
-            AstKind::And { left, right } => (*left, *right),
-            AstKind::Or { left, right } => (*left, *right),
-            AstKind::Xor { left, right } => (*left, *right),
-            _ => unreachable!(),
+        let AstKind::Binary { op, left, right } = arena[inner].kind else {
+            unreachable!()
+        };
+        let object = match &arena[left].kind {
+            AstKind::Cast { expr, .. } => *expr,
+            _ => left,
         };
 
-        let loc_val_ty = type_of(arena, inner_lhs);
+        let loc = self.expr(arena, object);
+        let loc_ty = type_of(arena, object);
+        let val = self.convert(loc, &loc_ty);
+        let val = self.cast(&loc_ty, &type_of(arena, left), val);
+        let rhs_val = self.expr_and_convert(arena, right);
 
-        let (loc, loc_ty, val) =
-            if let AstKind::Cast { expr, .. } = &arena[inner_lhs].kind {
-                let inner_ty = type_of(arena, *expr);
-                let loc = self.expr(arena, *expr);
-                let val = self.convert(loc, &inner_ty);
-                let val = self.cast(&inner_ty, &loc_val_ty, val);
-                (loc, inner_ty, val)
-            } else {
-                let loc = self.expr(arena, inner_lhs);
-                let val = self.convert(loc, &loc_val_ty);
-                (loc, loc_val_ty.clone(), val)
-            };
-
-        let rhs_val = self.expr_and_convert(arena, inner_rhs);
-
-        let result = self.tmp_var(op_ty.clone());
-
-        match &inner.kind {
-            AstKind::Add { .. } => {
-                self.emit_add(&op_ty, val, rhs_val, result, &loc_val_ty);
-            }
-            AstKind::Subtract { .. } => {
-                self.emit_sub(&op_ty, val, rhs_val, result, &loc_val_ty);
-            }
-            AstKind::Multiply { .. } => {
-                self.emit_mul(&op_ty, val, rhs_val, result);
-            }
-            AstKind::Divide { .. } => {
-                self.emit_div(&op_ty, val, rhs_val, result);
-            }
-            AstKind::Modulo { .. } => {
-                self.emit_mod(&op_ty, val, rhs_val, result);
-            }
-            AstKind::LeftShift { .. } => {
-                self.emit_shl(val, rhs_val, result);
-            }
-            AstKind::RightShift { .. } => {
-                self.emit_shr(&op_ty, val, rhs_val, result);
-            }
-            AstKind::And { .. } => {
-                self.emit_and(&op_ty, val, rhs_val, result);
-            }
-            AstKind::Or { .. } => {
-                self.emit_or(&op_ty, val, rhs_val, result);
-            }
-            AstKind::Xor { .. } => {
-                self.emit_xor(&op_ty, val, rhs_val, result);
-            }
-            _ => unreachable!(),
-        }
-
-        let result = if binop_id != rhs {
-            self.cast(&op_ty, &result_ty, result)
-        } else {
-            result
-        };
-
+        let result = self.binary(op, &arena[inner].ty, val, rhs_val);
+        let result = self.cast(&arena[inner].ty, &arena[rhs].ty, result);
         self.store_to(loc, &loc_ty, result)
     }
 
@@ -1565,14 +1340,14 @@ impl<'src> TacGenerator<'src> {
         let then_val = self.expr_and_convert(arena, middle);
         let result = self.tmp_var(ty.clone());
         if !is_void_type(ty) {
-            self.emit_copy(ty, then_val, result);
+            self.emit_copy(then_val, result);
         }
         let end_label = self.label();
         self.emit_op(Op::Jump(end_label));
         self.emit(else_label);
         let else_val = self.expr_and_convert(arena, rhs);
         if !is_void_type(ty) {
-            self.emit_copy(ty, else_val, result);
+            self.emit_copy(else_val, result);
         }
         self.emit(end_label);
         result
@@ -1613,8 +1388,7 @@ impl<'src> TacGenerator<'src> {
                 let address = self.cast(&value_ty, ty, value);
                 let base =
                     self.capability_op(ty, CapabilityOp::GetBase, value, None);
-                let dst = self.tmp_var(ty.clone());
-                return self.emit_sub(ty, address, base, dst, ty);
+                return self.binary(BinaryOp::Subtract, ty, address, base);
             }
             CapabilityFn::SetOffset => {
                 let offset = argument.unwrap();
@@ -1624,17 +1398,17 @@ impl<'src> TacGenerator<'src> {
                     value,
                     None,
                 );
-                let address = self.tmp_var(long_ty.clone());
-                self.emit_add(&long_ty, base, offset, address, &long_ty);
+                let address =
+                    self.binary(BinaryOp::Add, &long_ty, base, offset);
                 let op = CapabilityOp::SetAddress;
                 return self.capability_op(ty, op, value, Some(address));
             }
             CapabilityFn::KeepPermissions => {
-                let cleared = self.tmp_var(long_ty);
-                self.emit_op(Op::Inv {
-                    src: argument.unwrap(),
-                    dst: cleared,
-                });
+                let cleared = self.unary(
+                    UnaryOp::Complement,
+                    &long_ty,
+                    argument.unwrap(),
+                );
                 let op = CapabilityOp::ClearPermissions;
                 return self.capability_op(ty, op, value, Some(cleared));
             }
@@ -1664,29 +1438,23 @@ impl<'src> TacGenerator<'src> {
 
     // The address which something that can hold a pointer has.
     fn address_part(&mut self, ty: &TypeRef, val: TacId) -> TacId {
-        let val_ty = self.arena[val.0].operand_type();
-        if !is_intcap_type(&val_ty) {
-            return val;
+        if is_intcap_type(&self.arena[val.0].operand_type()) {
+            self.unary(UnaryOp::Truncate, ty, val)
+        } else {
+            val
         }
-        let dst = self.tmp_var(ty.clone());
-        self.emit_op(Op::Truncate {
-            ty: ty.clone(),
-            src: val,
-            dst,
-        });
-        dst
     }
 
     // Does something with addresses. The result can be used in the same way as
     // the left operand, unless only the right one can have come from a pointer.
     fn intcap_op(
         &mut self,
+        op: BinaryOp,
         ty: &TypeRef,
         lhs: TacId,
         rhs: TacId,
         dst: TacId,
-        emit: impl FnOnce(&mut Self, &TypeRef, TacId, TacId, TacId) -> TacId,
-    ) -> TacId {
+    ) {
         let is_untagged = |id: &TacId| {
             self.untagged.contains(id)
                 || matches!(
@@ -1709,547 +1477,97 @@ impl<'src> TacGenerator<'src> {
         } else {
             (lhs, lhs_address)
         };
-        let result = self.tmp_var(long_ty.clone());
-        emit(self, &long_ty, lhs_address, rhs_address, result);
-        self.move_intcap(source, address, result, dst)
+        let result = self.binary(op, &long_ty, lhs_address, rhs_address);
+        self.move_intcap(source, address, result, dst);
     }
 
     // Changes the address of something which can hold a pointer.
-    fn move_intcap(
-        &mut self,
-        src: TacId,
-        from: TacId,
-        to: TacId,
-        dst: TacId,
-    ) -> TacId {
-        let distance = self.tmp_var(long_type(true));
-        self.emit_op(Op::Sub {
-            ty: long_type(true),
-            lhs: to,
-            rhs: from,
-            dst: distance,
-        });
+    fn move_intcap(&mut self, src: TacId, from: TacId, to: TacId, dst: TacId) {
+        let distance =
+            self.binary(BinaryOp::Subtract, &long_type(true), to, from);
         self.emit_op(Op::AddPtr {
             lhs: src,
             rhs: distance,
             scale: 1,
             dst,
         });
-        dst
     }
 
-    fn intcap_unary_op(
+    fn pointer_op(
         &mut self,
-        ty: &TypeRef,
-        src: TacId,
+        op: BinaryOp,
+        scale: usize,
+        lhs: TacId,
+        mut rhs: TacId,
         dst: TacId,
-        op: impl FnOnce(TypeRef, TacId, TacId) -> Op,
+    ) {
+        if op == BinaryOp::Add {
+            self.emit_op(Op::AddPtr {
+                lhs,
+                rhs,
+                scale,
+                dst,
+            });
+            return;
+        }
+
+        let long_ty = long_type(false);
+        if scale != 1 {
+            let scale = self.integer(&long_ty, scale as u64);
+            rhs = self.binary(BinaryOp::Multiply, &long_ty, rhs, scale);
+        }
+        let rhs = self.unary(UnaryOp::Negate, &long_ty, rhs);
+        self.emit_op(Op::AddPtr {
+            lhs,
+            rhs,
+            scale: 1,
+            dst,
+        });
+    }
+
+    fn unary_expr(
+        &mut self,
+        arena: &AstArena,
+        op: UnaryOp,
+        ty: &TypeRef,
+        lhs: AstId,
     ) -> TacId {
+        let src = self.expr_and_convert(arena, lhs);
+        if !is_intcap_type(ty) {
+            return self.unary(op, ty, src);
+        }
+
+        let dst = self.tmp_var(ty.clone());
         let long_ty = long_type(is_signed(ty));
         let address = self.address_part(&long_ty, src);
-        let result = self.tmp_var(long_ty.clone());
-        self.emit_op(op(long_ty, address, result));
-        self.move_intcap(src, address, result, dst)
+        let result = self.unary(op, &long_ty, address);
+        self.move_intcap(src, address, result, dst);
+        dst
     }
 
-    fn emit_add(
+    fn binary_expr(
         &mut self,
+        arena: &AstArena,
+        op: BinaryOp,
         ty: &TypeRef,
-        lhs: TacId,
-        rhs: TacId,
-        dst: TacId,
-        lhs_ty: &TypeRef,
+        lhs: AstId,
+        rhs: AstId,
     ) -> TacId {
-        if is_pointer_type(lhs_ty) {
-            let base_ty = as_base_type(lhs_ty);
-            let elem_size = size_of(&base_ty);
-            self.emit_op(Op::AddPtr {
-                lhs,
-                rhs,
-                scale: elem_size,
-                dst,
-            });
-        } else if is_intcap_type(ty) {
-            self.intcap_op(ty, lhs, rhs, dst, |tac, ty, l, r, d| {
-                tac.emit_add(ty, l, r, d, ty)
-            });
+        let lhs_ty = type_of(arena, lhs);
+        let lhs_val = self.expr_and_convert(arena, lhs);
+        let rhs_val = self.expr_and_convert(arena, rhs);
+
+        if op.is_comparison() {
+            self.binary(op, &lhs_ty, lhs_val, rhs_val)
+        } else if is_pointer_type(&type_of(arena, rhs)) {
+            // How many elements apart two pointers are.
+            let size = size_of(&as_base_type(&lhs_ty));
+            let size = self.integer(ty, size as u64);
+            let distance = self.binary(op, ty, lhs_val, rhs_val);
+            self.binary(BinaryOp::Divide, ty, distance, size)
         } else {
-            self.emit_op(Op::Add {
-                ty: ty.clone(),
-                lhs,
-                rhs,
-                dst,
-            });
+            self.binary(op, ty, lhs_val, rhs_val)
         }
-        dst
-    }
-
-    fn emit_sub(
-        &mut self,
-        ty: &TypeRef,
-        lhs: TacId,
-        rhs: TacId,
-        dst: TacId,
-        lhs_ty: &TypeRef,
-    ) -> TacId {
-        if is_pointer_type(lhs_ty) {
-            let base_ty = as_base_type(lhs_ty);
-            let elem_size = size_of(&base_ty);
-            let byte_offset = if elem_size == 1 {
-                rhs
-            } else {
-                let scale = self.integer(&long_type(false), elem_size as u64);
-                let scaled = self.tmp_var(long_type(false));
-                self.emit_op(Op::Mul {
-                    ty: long_type(false),
-                    lhs: rhs,
-                    rhs: scale,
-                    dst: scaled,
-                });
-                scaled
-            };
-            let neg = self.tmp_var(long_type(false));
-            self.emit_op(Op::Neg {
-                ty: long_type(false),
-                src: byte_offset,
-                dst: neg,
-            });
-            self.emit_op(Op::AddPtr {
-                lhs,
-                rhs: neg,
-                scale: 1,
-                dst,
-            });
-        } else if is_intcap_type(ty) {
-            self.intcap_op(ty, lhs, rhs, dst, |tac, ty, l, r, d| {
-                tac.emit_sub(ty, l, r, d, ty)
-            });
-        } else {
-            self.emit_op(Op::Sub {
-                ty: ty.clone(),
-                lhs,
-                rhs,
-                dst,
-            });
-        }
-        dst
-    }
-
-    fn emit_mul(
-        &mut self,
-        ty: &TypeRef,
-        lhs: TacId,
-        rhs: TacId,
-        dst: TacId,
-    ) -> TacId {
-        if is_intcap_type(ty) {
-            return self.intcap_op(ty, lhs, rhs, dst, Self::emit_mul);
-        }
-        self.emit_op(Op::Mul {
-            ty: ty.clone(),
-            lhs,
-            rhs,
-            dst,
-        });
-        dst
-    }
-
-    fn emit_div(
-        &mut self,
-        ty: &TypeRef,
-        lhs: TacId,
-        rhs: TacId,
-        dst: TacId,
-    ) -> TacId {
-        if is_intcap_type(ty) {
-            return self.intcap_op(ty, lhs, rhs, dst, Self::emit_div);
-        }
-        self.emit_op(Op::Div {
-            ty: ty.clone(),
-            lhs,
-            rhs,
-            dst,
-        });
-        dst
-    }
-
-    fn emit_mod(
-        &mut self,
-        ty: &TypeRef,
-        lhs: TacId,
-        rhs: TacId,
-        dst: TacId,
-    ) -> TacId {
-        if is_intcap_type(ty) {
-            return self.intcap_op(ty, lhs, rhs, dst, Self::emit_mod);
-        }
-        self.emit_op(Op::Mod {
-            ty: ty.clone(),
-            lhs,
-            rhs,
-            dst,
-        });
-        dst
-    }
-
-    fn emit_shl(&mut self, lhs: TacId, rhs: TacId, dst: TacId) -> TacId {
-        let ty = self.arena[dst.0].operand_type();
-        if is_intcap_type(&ty) {
-            return self.intcap_op(&ty, lhs, rhs, dst, |tac, _, l, r, d| {
-                tac.emit_shl(l, r, d)
-            });
-        }
-        self.emit_op(Op::LeftShift { lhs, rhs, dst });
-        dst
-    }
-
-    fn emit_shr(
-        &mut self,
-        ty: &TypeRef,
-        lhs: TacId,
-        rhs: TacId,
-        dst: TacId,
-    ) -> TacId {
-        if is_intcap_type(ty) {
-            return self.intcap_op(ty, lhs, rhs, dst, Self::emit_shr);
-        }
-        self.emit_op(Op::RightShift {
-            ty: ty.clone(),
-            lhs,
-            rhs,
-            dst,
-        });
-        dst
-    }
-
-    fn emit_and(
-        &mut self,
-        ty: &TypeRef,
-        lhs: TacId,
-        rhs: TacId,
-        dst: TacId,
-    ) -> TacId {
-        if is_intcap_type(ty) {
-            return self.intcap_op(ty, lhs, rhs, dst, Self::emit_and);
-        }
-        self.emit_op(Op::And {
-            ty: ty.clone(),
-            lhs,
-            rhs,
-            dst,
-        });
-        dst
-    }
-
-    fn emit_or(
-        &mut self,
-        ty: &TypeRef,
-        lhs: TacId,
-        rhs: TacId,
-        dst: TacId,
-    ) -> TacId {
-        if is_intcap_type(ty) {
-            return self.intcap_op(ty, lhs, rhs, dst, Self::emit_or);
-        }
-        self.emit_op(Op::Or {
-            ty: ty.clone(),
-            lhs,
-            rhs,
-            dst,
-        });
-        dst
-    }
-
-    fn emit_xor(
-        &mut self,
-        ty: &TypeRef,
-        lhs: TacId,
-        rhs: TacId,
-        dst: TacId,
-    ) -> TacId {
-        if is_intcap_type(ty) {
-            return self.intcap_op(ty, lhs, rhs, dst, Self::emit_xor);
-        }
-        self.emit_op(Op::Xor {
-            ty: ty.clone(),
-            lhs,
-            rhs,
-            dst,
-        });
-        dst
-    }
-
-    fn multiply(
-        &mut self,
-        arena: &AstArena,
-        node: &Ast,
-        lhs: AstId,
-        rhs: AstId,
-    ) -> TacId {
-        let (lhs_val, rhs_val, dst) = self.binop(arena, node, lhs, rhs);
-        self.emit_mul(&node.ty, lhs_val, rhs_val, dst)
-    }
-
-    fn divide(
-        &mut self,
-        arena: &AstArena,
-        node: &Ast,
-        lhs: AstId,
-        rhs: AstId,
-    ) -> TacId {
-        let (lhs_val, rhs_val, dst) = self.binop(arena, node, lhs, rhs);
-        self.emit_div(&node.ty, lhs_val, rhs_val, dst)
-    }
-
-    fn modulo(
-        &mut self,
-        arena: &AstArena,
-        node: &Ast,
-        lhs: AstId,
-        rhs: AstId,
-    ) -> TacId {
-        let (lhs_val, rhs_val, dst) = self.binop(arena, node, lhs, rhs);
-        self.emit_mod(&node.ty, lhs_val, rhs_val, dst)
-    }
-
-    fn add(
-        &mut self,
-        arena: &AstArena,
-        node: &Ast,
-        lhs: AstId,
-        rhs: AstId,
-    ) -> TacId {
-        let (lhs_val, rhs_val, dst) = self.binop(arena, node, lhs, rhs);
-        let lhs_ty = type_of(arena, lhs);
-        self.emit_add(&node.ty, lhs_val, rhs_val, dst, &lhs_ty)
-    }
-
-    fn subtract_ptrs(
-        &mut self,
-        arena: &AstArena,
-        node: &Ast,
-        lhs: AstId,
-        rhs: AstId,
-    ) -> TacId {
-        let (lhs_val, rhs_val, dst) = self.binop(arena, node, lhs, rhs);
-
-        let lhs_ty = type_of(arena, lhs);
-        let base_ty = as_base_type(&lhs_ty);
-
-        let elem_size =
-            self.integer(&long_type(true), size_of(&base_ty) as u64);
-
-        let long_ty = long_type(true);
-        let diff = self.tmp_var(long_ty.clone());
-
-        self.emit_op(Op::Sub {
-            ty: long_ty.clone(),
-            lhs: lhs_val,
-            rhs: rhs_val,
-            dst: diff,
-        });
-
-        self.emit_op(Op::Div {
-            ty: long_ty.clone(),
-            lhs: diff,
-            rhs: elem_size,
-            dst,
-        });
-
-        dst
-    }
-
-    fn subtract(
-        &mut self,
-        arena: &AstArena,
-        node: &Ast,
-        lhs: AstId,
-        rhs: AstId,
-    ) -> TacId {
-        let lhs_ty = type_of(arena, lhs);
-        let rhs_ty = type_of(arena, rhs);
-
-        if is_pointer_type(&lhs_ty) && is_pointer_type(&rhs_ty) {
-            return self.subtract_ptrs(arena, node, lhs, rhs);
-        }
-
-        let (lhs_val, rhs_val, dst) = self.binop(arena, node, lhs, rhs);
-        self.emit_sub(&node.ty, lhs_val, rhs_val, dst, &lhs_ty)
-    }
-
-    fn shift_left(
-        &mut self,
-        arena: &AstArena,
-        node: &Ast,
-        lhs: AstId,
-        rhs: AstId,
-    ) -> TacId {
-        let (lhs_val, rhs_val, dst) = self.binop(arena, node, lhs, rhs);
-        self.emit_shl(lhs_val, rhs_val, dst)
-    }
-
-    fn shift_right(
-        &mut self,
-        arena: &AstArena,
-        node: &Ast,
-        lhs: AstId,
-        rhs: AstId,
-    ) -> TacId {
-        let (lhs_val, rhs_val, dst) = self.binop(arena, node, lhs, rhs);
-        self.emit_shr(&node.ty, lhs_val, rhs_val, dst)
-    }
-
-    fn and(
-        &mut self,
-        arena: &AstArena,
-        node: &Ast,
-        lhs: AstId,
-        rhs: AstId,
-    ) -> TacId {
-        let (lhs_val, rhs_val, dst) = self.binop(arena, node, lhs, rhs);
-        self.emit_and(&node.ty, lhs_val, rhs_val, dst)
-    }
-
-    fn or(
-        &mut self,
-        arena: &AstArena,
-        node: &Ast,
-        lhs: AstId,
-        rhs: AstId,
-    ) -> TacId {
-        let (lhs_val, rhs_val, dst) = self.binop(arena, node, lhs, rhs);
-        self.emit_or(&node.ty, lhs_val, rhs_val, dst)
-    }
-
-    fn xor(
-        &mut self,
-        arena: &AstArena,
-        node: &Ast,
-        lhs: AstId,
-        rhs: AstId,
-    ) -> TacId {
-        let (lhs_val, rhs_val, dst) = self.binop(arena, node, lhs, rhs);
-        self.emit_xor(&node.ty, lhs_val, rhs_val, dst)
-    }
-
-    fn equal(
-        &mut self,
-        arena: &AstArena,
-        node: &Ast,
-        lhs: AstId,
-        rhs: AstId,
-    ) -> TacId {
-        let cmp_ty = type_of(arena, lhs);
-        let (lhs_val, rhs_val, dst) = self.binop(arena, node, lhs, rhs);
-
-        self.emit_op(Op::Equal {
-            ty: cmp_ty,
-            lhs: lhs_val,
-            rhs: rhs_val,
-            dst,
-        });
-
-        dst
-    }
-
-    fn not_eq(
-        &mut self,
-        arena: &AstArena,
-        node: &Ast,
-        lhs: AstId,
-        rhs: AstId,
-    ) -> TacId {
-        let cmp_ty = type_of(arena, lhs);
-        let (lhs_val, rhs_val, dst) = self.binop(arena, node, lhs, rhs);
-
-        self.emit_op(Op::NotEq {
-            ty: cmp_ty,
-            lhs: lhs_val,
-            rhs: rhs_val,
-            dst,
-        });
-
-        dst
-    }
-
-    fn less(
-        &mut self,
-        arena: &AstArena,
-        node: &Ast,
-        lhs: AstId,
-        rhs: AstId,
-    ) -> TacId {
-        let cmp_ty = type_of(arena, lhs);
-        let (lhs_val, rhs_val, dst) = self.binop(arena, node, lhs, rhs);
-
-        self.emit_op(Op::Less {
-            ty: cmp_ty,
-            lhs: lhs_val,
-            rhs: rhs_val,
-            dst,
-        });
-
-        dst
-    }
-
-    fn less_or_eq(
-        &mut self,
-        arena: &AstArena,
-        node: &Ast,
-        lhs: AstId,
-        rhs: AstId,
-    ) -> TacId {
-        let (lhs_val, rhs_val, dst) = self.binop(arena, node, lhs, rhs);
-
-        let cmp_ty = type_of(arena, lhs);
-        self.emit_op(Op::LessOrEq {
-            ty: cmp_ty,
-            lhs: lhs_val,
-            rhs: rhs_val,
-            dst,
-        });
-
-        dst
-    }
-
-    fn greater(
-        &mut self,
-        arena: &AstArena,
-        node: &Ast,
-        lhs: AstId,
-        rhs: AstId,
-    ) -> TacId {
-        let cmp_ty = type_of(arena, lhs);
-        let (lhs_val, rhs_val, dst) = self.binop(arena, node, lhs, rhs);
-
-        self.emit_op(Op::Greater {
-            ty: cmp_ty,
-            lhs: lhs_val,
-            rhs: rhs_val,
-            dst,
-        });
-
-        dst
-    }
-
-    fn greater_or_eq(
-        &mut self,
-        arena: &AstArena,
-        node: &Ast,
-        lhs: AstId,
-        rhs: AstId,
-    ) -> TacId {
-        let (lhs_val, rhs_val, dst) = self.binop(arena, node, lhs, rhs);
-
-        let cmp_ty = type_of(arena, lhs);
-        self.emit_op(Op::GreaterOrEq {
-            ty: cmp_ty,
-            lhs: lhs_val,
-            rhs: rhs_val,
-            dst,
-        });
-
-        dst
     }
 
     fn identifier(
@@ -2333,140 +1651,48 @@ impl<'src> TacGenerator<'src> {
     ) {
         let out_of_range = self.label();
         let end = self.label();
-        let upper_bound = self.const_fp(from_ty, (i64::MAX as u64 + 1) as f64);
+        let limit = self.const_fp(from_ty, (i64::MAX as u64 + 1) as f64);
 
-        let too_large = self.tmp_var(int_type(true));
-        self.emit_op(Op::GreaterOrEq {
-            ty: from_ty.clone(),
-            lhs,
-            rhs: upper_bound,
-            dst: too_large,
-        });
-
-        self.emit_op(Op::JumpOnNotZero {
-            expr: too_large,
-            label: out_of_range,
-        });
-
-        self.emit_op(Op::FpToUlong {
-            ty: ty.clone(),
-            src: lhs,
-            dst,
-        });
+        let too_large = self.binary(BinaryOp::GreaterOrEq, from_ty, lhs, limit);
+        self.jump_when(too_large, true, out_of_range);
+        self.emit_unary(UnaryOp::FpToInt, lhs, dst);
         self.emit_op(Op::Jump(end));
 
         self.emit(out_of_range);
-        let reduced = self.tmp_var(from_ty.clone());
-        self.emit_op(Op::Sub {
-            ty: from_ty.clone(),
-            lhs,
-            rhs: upper_bound,
-            dst: reduced,
-        });
-        let converted = self.tmp_var(ty.clone());
-        self.emit_op(Op::FpToUlong {
-            ty: ty.clone(),
-            src: reduced,
-            dst: converted,
-        });
-        let biased = self.tmp_var(ty.clone());
-        let bias = self.integer(ty, 9223372036854775808);
-        self.emit_op(Op::Add {
-            ty: ty.clone(),
-            lhs: converted,
-            rhs: bias,
-            dst: biased,
-        });
-        self.emit_copy(ty, biased, dst);
+        let reduced = self.binary(BinaryOp::Subtract, from_ty, lhs, limit);
+        let converted = self.unary(UnaryOp::FpToInt, ty, reduced);
+        let bias = self.integer(ty, 1 << 63);
+        let biased = self.binary(BinaryOp::Add, ty, converted, bias);
+        self.emit_copy(biased, dst);
         self.emit(end);
     }
 
     fn cast_ulong_to_fp(&mut self, ty: &TypeRef, lhs: TacId, dst: TacId) {
+        let long_ty = long_type(false);
         let out_of_range = self.label();
         let end = self.label();
 
-        let zero = self.integer(&long_type(false), 0);
-        let is_neg = self.tmp_var(int_type(true));
-        self.emit_op(Op::Less {
-            ty: long_type(true),
-            lhs,
-            rhs: zero,
-            dst: is_neg,
-        });
-
-        self.emit_op(Op::JumpOnNotZero {
-            expr: is_neg,
-            label: out_of_range,
-        });
-
-        self.emit_op(Op::IntToFp { src: lhs, dst });
+        let zero = self.integer(&long_ty, 0);
+        let is_neg = self.binary(BinaryOp::Less, &long_type(true), lhs, zero);
+        self.jump_when(is_neg, true, out_of_range);
+        self.emit_unary(UnaryOp::IntToFp, lhs, dst);
         self.emit_op(Op::Jump(end));
 
+        // Halves it, keeping the lowest bit so that it's rounded correctly.
         self.emit(out_of_range);
+        let saved = self.tmp_var(long_ty.clone());
+        self.emit_copy(lhs, saved);
+        let shifted = self.tmp_var(long_ty.clone());
+        self.emit_copy(saved, shifted);
+        let one = self.integer(&long_ty, 1);
+        let high = self.binary(BinaryOp::RightShift, &long_ty, shifted, one);
+        let low = self.mask(&long_ty, saved, 1);
+        let fixed = self.binary(BinaryOp::Or, &long_ty, high, low);
 
-        let saved = self.tmp_var(long_type(false));
-
-        self.emit_copy(&long_type(false), lhs, saved);
-
-        let shifted_src = self.tmp_var(long_type(false));
-        self.emit_copy(&long_type(false), saved, shifted_src);
-        let high = self.tmp_var(long_type(false));
-        let shift_amount = self.integer(&long_type(false), 1);
-        self.emit_op(Op::RightShift {
-            ty: long_type(false),
-            lhs: shifted_src,
-            rhs: shift_amount,
-            dst: high,
-        });
-
-        let low = self.tmp_var(long_type(false));
-        let low_mask = self.integer(&long_type(false), 1);
-        self.emit_op(Op::And {
-            ty: long_type(false),
-            lhs: saved,
-            rhs: low_mask,
-            dst: low,
-        });
-
-        let fixed = self.tmp_var(long_type(false));
-        self.emit_op(Op::Or {
-            ty: long_type(false),
-            lhs: high,
-            rhs: low,
-            dst: fixed,
-        });
-
-        let as_fp = self.tmp_var(ty.clone());
-        self.emit_op(Op::IntToFp {
-            src: fixed,
-            dst: as_fp,
-        });
-
-        let doubled = self.tmp_var(ty.clone());
-        self.emit_op(Op::Add {
-            ty: ty.clone(),
-            lhs: as_fp,
-            rhs: as_fp,
-            dst: doubled,
-        });
-
-        self.emit_copy(ty, doubled, dst);
-
+        let as_fp = self.unary(UnaryOp::IntToFp, ty, fixed);
+        let doubled = self.binary(BinaryOp::Add, ty, as_fp, as_fp);
+        self.emit_copy(doubled, dst);
         self.emit(end);
-    }
-
-    fn cast_fp_to_uint(&mut self, ty: &TypeRef, lhs: TacId, dst: TacId) {
-        let truncated = self.tmp_var(long_type(true));
-        self.emit_op(Op::FpToInt {
-            ty: long_type(true),
-            src: lhs,
-            dst: truncated,
-        });
-        self.emit_op(Op::Truncate {
-            ty: ty.clone(),
-            src: truncated,
-            dst,
-        });
     }
 
     // Anything other than zero is true, so none of the value can be ignored.
@@ -2477,21 +1703,8 @@ impl<'src> TacGenerator<'src> {
             self.integer(&unqualified_type(from_ty), 0)
         };
 
-        let is_true = self.tmp_var(int_type(true));
-        self.emit_op(Op::NotEq {
-            ty: from_ty.clone(),
-            lhs: src,
-            rhs: zero,
-            dst: is_true,
-        });
-
-        let dst = self.tmp_var(bool_type());
-        self.emit_op(Op::Truncate {
-            ty: bool_type(),
-            src: is_true,
-            dst,
-        });
-        dst
+        let is_true = self.binary(BinaryOp::NotEq, from_ty, src, zero);
+        self.unary(UnaryOp::Truncate, &bool_type(), is_true)
     }
 
     fn cast(
@@ -2529,130 +1742,61 @@ impl<'src> TacGenerator<'src> {
             let long_ty = long_type(is_signed(to_ty));
             let address = self.cast(from_ty, &long_ty, src);
             let dst = self.tmp_object(to_ty.clone());
-            self.emit_op(Op::ZeroExt {
-                ty: to_ty.clone(),
-                src: address,
-                dst,
-            });
+            self.emit_unary(UnaryOp::ZeroExt, address, dst);
             self.untagged.insert(dst);
             return dst;
         }
 
         let dst = self.tmp_object(to_ty.clone());
-        let src_is_fp = is_fp_type(from_ty);
-        let dst_is_fp = is_fp_type(to_ty);
-        let src_is_int = is_int_type(from_ty);
-        let dst_is_int = is_int_type(to_ty);
+        let (from_size, to_size) = (size_of(from_ty), size_of(to_ty));
 
-        if src_is_fp && dst_is_int {
-            if is_signed(to_ty) {
-                self.emit_op(Op::FpToInt {
-                    ty: to_ty.clone(),
-                    src,
-                    dst,
-                });
-            } else {
-                if size_of(to_ty) == 8 {
-                    self.cast_fp_to_ulong(from_ty, to_ty, src, dst);
-                } else {
-                    self.cast_fp_to_uint(to_ty, src, dst);
-                }
+        let op = match (is_fp_type(from_ty), is_fp_type(to_ty)) {
+            (true, true) => UnaryOp::FpToFp,
+            (true, false) if is_signed(to_ty) => UnaryOp::FpToInt,
+            (true, false) if to_size == 8 => {
+                self.cast_fp_to_ulong(from_ty, to_ty, src, dst);
+                return dst;
             }
-        } else if src_is_fp && dst_is_fp {
-            self.emit_op(Op::FpToFp { src, dst });
-        } else if src_is_int && dst_is_fp {
+            (true, false) => {
+                let long_ty = long_type(true);
+                let wide = self.unary(UnaryOp::FpToInt, &long_ty, src);
+                self.emit_unary(UnaryOp::Truncate, wide, dst);
+                return dst;
+            }
             // A long double can hold any integer.
-            if is_signed(from_ty) || is_long_double_type(to_ty) {
-                self.emit_op(Op::IntToFp { src, dst });
-            } else {
-                if size_of(from_ty) == 8 {
-                    self.cast_ulong_to_fp(to_ty, src, dst);
-                } else {
-                    let ext = self.tmp_var(from_ty.clone());
-                    self.emit_op(Op::ZeroExt {
-                        ty: from_ty.clone(),
-                        src,
-                        dst: ext,
-                    });
-                    self.emit_op(Op::IntToFp { src: ext, dst });
-                }
+            (false, true)
+                if is_signed(from_ty) || is_long_double_type(to_ty) =>
+            {
+                UnaryOp::IntToFp
             }
-        } else if size_of(to_ty) == size_of(from_ty) {
-            self.emit_copy(to_ty, src, dst);
-        } else if size_of(to_ty) < size_of(from_ty) {
-            self.emit_op(Op::Truncate {
-                ty: to_ty.clone(),
-                src,
-                dst,
-            });
-        } else if is_signed(from_ty) {
-            self.emit_op(Op::SignExt {
-                ty: to_ty.clone(),
-                src,
-                dst,
-            });
-        } else {
-            self.emit_op(Op::ZeroExt {
-                ty: to_ty.clone(),
-                src,
-                dst,
-            });
-        }
-
+            (false, true) if from_size == 8 => {
+                self.cast_ulong_to_fp(to_ty, src, dst);
+                return dst;
+            }
+            (false, true) => {
+                let extended = self.unary(UnaryOp::ZeroExt, from_ty, src);
+                self.emit_unary(UnaryOp::IntToFp, extended, dst);
+                return dst;
+            }
+            (false, false) if to_size == from_size => {
+                self.emit_copy(src, dst);
+                return dst;
+            }
+            (false, false) if to_size < from_size => UnaryOp::Truncate,
+            (false, false) if is_signed(from_ty) => UnaryOp::SignExt,
+            (false, false) => UnaryOp::ZeroExt,
+        };
+        self.emit_unary(op, src, dst);
         dst
     }
 
-    fn complement(
-        &mut self,
-        arena: &AstArena,
-        node: &Ast,
-        lhs: AstId,
-    ) -> TacId {
-        let (src, dst) = self.unop(arena, &node.ty, lhs);
-        if is_intcap_type(&node.ty) {
-            return self.intcap_unary_op(&node.ty, src, dst, |_, src, dst| {
-                Op::Inv { src, dst }
-            });
+    fn negate(&mut self, arena: &AstArena, ty: &TypeRef, lhs: AstId) -> TacId {
+        if !is_fp_type(ty) || is_long_double_type(ty) {
+            return self.unary_expr(arena, UnaryOp::Negate, ty, lhs);
         }
-
-        self.emit_op(Op::Inv { src, dst });
-
-        dst
-    }
-
-    fn negate(&mut self, arena: &AstArena, node: &Ast, lhs: AstId) -> TacId {
-        let ty = node.ty.clone();
-        let (src, dst) = self.unop(arena, &ty, lhs);
-        if is_intcap_type(&ty) {
-            return self.intcap_unary_op(&ty, src, dst, |ty, src, dst| {
-                Op::Neg { ty, src, dst }
-            });
-        }
-
-        if is_fp_type(&ty) && !is_long_double_type(&ty) {
-            let rhs = self.const_fp(&ty, -0.0);
-            self.emit_op(Op::Xor {
-                ty,
-                lhs: src,
-                rhs,
-                dst,
-            });
-        } else {
-            self.emit_op(Op::Neg { ty, src, dst });
-        }
-        dst
-    }
-
-    fn not(&mut self, arena: &AstArena, node: &Ast, lhs: AstId) -> TacId {
-        let (src, dst) = self.unop(arena, &node.ty, lhs);
-
-        self.emit_op(Op::Not {
-            ty: node.ty.clone(),
-            src,
-            dst,
-        });
-
-        dst
+        let src = self.expr_and_convert(arena, lhs);
+        let sign = self.const_fp(ty, -0.0);
+        self.binary(BinaryOp::Xor, ty, src, sign)
     }
 
     fn deref(&mut self, arena: &AstArena, lhs: AstId) -> TacId {
@@ -2679,7 +1823,6 @@ impl<'src> TacGenerator<'src> {
 
         let addr = self.tmp_var(ptr_ty.clone());
         self.emit_op(Op::GetAddr {
-            ty: ptr_ty.clone(),
             src: obj,
             dst: addr,
         });
@@ -2702,63 +1845,36 @@ impl<'src> TacGenerator<'src> {
         }
     }
 
+    // Gets the value which an operand has.
     fn convert(&mut self, operand: TacId, ty: &TypeRef) -> TacId {
-        if let Tac::Operand(Operand::BitField { object, bits }) =
-            &self.arena[operand.0]
-        {
-            return self.load_bits(*object, *bits, ty);
-        }
-
-        let plain_val = match &self.arena[operand.0] {
-            Tac::Operand(Operand::PlainOperand(value)) => Some(*value),
-            _ => None,
-        };
-        if let Some(value) = plain_val {
-            if !is_volatile(ty) {
+        let is_void = is_void_type(ty);
+        match self.arena[operand.0] {
+            Tac::Operand(Operand::BitField { object, bits }) => {
+                return self.load_bits(object, bits, ty);
+            }
+            Tac::Operand(Operand::PlainOperand(value)) if !is_volatile(ty) => {
                 return value;
             }
+            _ => {}
+        }
 
+        let ty = ty.clone();
+        let dst = self.tmp_var(ty.clone());
+        let op = match self.arena[operand.0] {
             // The object is read once, even if the value isn't used.
-            let dst = self.tmp_var(ty.clone());
-            self.emit_copy(ty, value, dst);
-
-            return dst;
-        }
-
-        if let Tac::Operand(Operand::DereferencedPtr(ptr)) =
-            &self.arena[operand.0]
-        {
-            let ptr = *ptr;
-            let dst = self.tmp_var(ty.clone());
+            Tac::Operand(Operand::PlainOperand(src)) => Op::Copy { src, dst },
             // There's nothing to load through a pointer to void.
-            if is_void_type(ty) {
-                return dst;
+            Tac::Operand(Operand::DereferencedPtr(_)) if is_void => return dst,
+            Tac::Operand(Operand::DereferencedPtr(src)) => {
+                Op::Load { ty, src, dst }
             }
-            self.emit_op(Op::Load {
-                ty: ty.clone(),
-                src: ptr,
-                dst,
-            });
-
-            return dst;
-        }
-
-        if let Tac::Operand(Operand::SubObject { base, off }) =
-            &self.arena[operand.0]
-        {
-            let (src, off) = (*base, *off);
-            let dst = self.tmp_var(ty.clone());
-            self.emit_op(Op::CopyFromOffset {
-                ty: ty.clone(),
-                src,
-                off,
-                dst,
-            });
-
-            return dst;
-        }
-
-        unreachable!()
+            Tac::Operand(Operand::SubObject { base: src, off }) => {
+                Op::CopyFromOffset { ty, src, off, dst }
+            }
+            _ => unreachable!(),
+        };
+        self.emit_op(op);
+        dst
     }
 
     fn member(
@@ -2833,281 +1949,89 @@ impl<'src> TacGenerator<'src> {
 
     fn expr(&mut self, arena: &AstArena, expr_id: AstId) -> TacId {
         let node = &arena[expr_id];
-        let ty = type_of(arena, expr_id);
-        let result: TacId;
-        match &node.kind {
-            AstKind::ConstChar(val) => {
-                result = self.integer(&ty, *val as u64);
-            }
-            AstKind::ConstUnsignedChar(val) => {
-                result = self.integer(&ty, *val as u64);
-            }
+        let ty = node.ty.clone();
+
+        if let Some(constant) = const_operand(&node.kind, &ty) {
+            let constant = self.alloc(Tac::Operand(constant));
+            return self.alloc(Tac::Operand(Operand::PlainOperand(constant)));
+        }
+
+        let result = match &node.kind {
             AstKind::ConstString(encoding, bytes) => {
-                result = self.const_string(*encoding, bytes);
+                self.const_string(*encoding, bytes)
             }
-            AstKind::ConstInt(val) => {
-                result = self.integer(&ty, *val as u64);
+            AstKind::Complement { expr } => {
+                self.unary_expr(arena, UnaryOp::Complement, &ty, *expr)
             }
-            AstKind::ConstLong(val) => {
-                result = self.integer(&ty, *val as u64);
+            AstKind::Negate { expr } => self.negate(arena, &ty, *expr),
+            AstKind::Not { expr } => {
+                self.unary_expr(arena, UnaryOp::Not, &ty, *expr)
             }
-            AstKind::ConstUnsignedInt(val) => {
-                result = self.integer(&ty, *val as u64);
+            AstKind::Plus { expr }
+            | AstKind::Initialiser {
+                value: Some(expr), ..
+            } => self.expr_and_convert(arena, *expr),
+            AstKind::PreStep { op, expr } => {
+                self.pre_step(arena, *op, &ty, *expr)
             }
-            AstKind::ConstUnsignedLong(val) => {
-                result = self.integer(&ty, *val);
+            AstKind::PostStep { op, expr } => {
+                self.post_step(arena, *op, &ty, *expr)
             }
-            AstKind::ConstFloat(val) => {
-                result = self.alloc(Tac::Operand(Operand::Float(*val)));
+            AstKind::Binary { op, left, right } => {
+                self.binary_expr(arena, *op, &ty, *left, *right)
             }
-            AstKind::ConstDouble(val) => {
-                result = self.alloc(Tac::Operand(Operand::Double(*val)));
+            AstKind::LogicAnd { left, right } => {
+                self.logical(arena, &ty, *left, *right, false)
             }
-            AstKind::ConstLongDouble(val) => {
-                result = self.alloc(Tac::Operand(Operand::LongDouble(*val)));
-            }
-            AstKind::Complement { expr: lhs } => {
-                result = self.complement(arena, node, *lhs);
-            }
-            AstKind::Negate { expr: lhs } => {
-                result = self.negate(arena, node, *lhs);
-            }
-            AstKind::Plus { expr: lhs } => {
-                result = self.expr_and_convert(arena, *lhs);
-            }
-            AstKind::Not { expr: lhs } => {
-                result = self.not(arena, node, *lhs);
-            }
-            AstKind::PostIncr { expr: lhs } => {
-                result = self.post_incr_or_decr(arena, &node.ty, *lhs, true);
-            }
-            AstKind::PostDecr { expr: lhs } => {
-                result = self.post_incr_or_decr(arena, &node.ty, *lhs, false);
-            }
-            AstKind::PreIncr { expr: lhs } => {
-                result = self.pre_incr_or_decr(arena, &node.ty, *lhs, true);
-            }
-            AstKind::PreDecr { expr: lhs } => {
-                result = self.pre_incr_or_decr(arena, &node.ty, *lhs, false);
-            }
-            AstKind::Multiply {
-                left: lhs,
-                right: rhs,
-            } => {
-                result = self.multiply(arena, node, *lhs, *rhs);
-            }
-            AstKind::Divide {
-                left: lhs,
-                right: rhs,
-            } => {
-                result = self.divide(arena, node, *lhs, *rhs);
-            }
-            AstKind::Modulo {
-                left: lhs,
-                right: rhs,
-            } => {
-                result = self.modulo(arena, node, *lhs, *rhs);
-            }
-            AstKind::Add {
-                left: lhs,
-                right: rhs,
-            } => {
-                result = self.add(arena, node, *lhs, *rhs);
-            }
-            AstKind::Subtract {
-                left: lhs,
-                right: rhs,
-            } => {
-                result = self.subtract(arena, node, *lhs, *rhs);
-            }
-            AstKind::LeftShift {
-                left: lhs,
-                right: rhs,
-            } => {
-                result = self.shift_left(arena, node, *lhs, *rhs);
-            }
-            AstKind::RightShift {
-                left: lhs,
-                right: rhs,
-            } => {
-                result = self.shift_right(arena, node, *lhs, *rhs);
-            }
-            AstKind::And {
-                left: lhs,
-                right: rhs,
-            } => {
-                result = self.and(arena, node, *lhs, *rhs);
-            }
-            AstKind::Or {
-                left: lhs,
-                right: rhs,
-            } => {
-                result = self.or(arena, node, *lhs, *rhs);
-            }
-            AstKind::Xor {
-                left: lhs,
-                right: rhs,
-            } => {
-                result = self.xor(arena, node, *lhs, *rhs);
-            }
-            AstKind::Equal {
-                left: lhs,
-                right: rhs,
-            } => {
-                result = self.equal(arena, node, *lhs, *rhs);
-            }
-            AstKind::NotEq {
-                left: lhs,
-                right: rhs,
-            } => {
-                result = self.not_eq(arena, node, *lhs, *rhs);
-            }
-            AstKind::Less {
-                left: lhs,
-                right: rhs,
-            } => {
-                result = self.less(arena, node, *lhs, *rhs);
-            }
-            AstKind::LessOrEq {
-                left: lhs,
-                right: rhs,
-            } => {
-                result = self.less_or_eq(arena, node, *lhs, *rhs);
-            }
-            AstKind::Greater {
-                left: lhs,
-                right: rhs,
-            } => {
-                result = self.greater(arena, node, *lhs, *rhs);
-            }
-            AstKind::GreaterOrEq {
-                left: lhs,
-                right: rhs,
-            } => {
-                result = self.greater_or_eq(arena, node, *lhs, *rhs);
-            }
-            AstKind::LogicAnd {
-                left: lhs,
-                right: rhs,
-            } => {
-                result = self.logical(arena, &node.ty, *lhs, *rhs, false);
-            }
-            AstKind::LogicOr {
-                left: lhs,
-                right: rhs,
-            } => {
-                result = self.logical(arena, &node.ty, *lhs, *rhs, true);
-            }
-            AstKind::Assign {
-                left: lhs,
-                right: rhs,
-            } => {
-                return self.assign(arena, *lhs, *rhs);
-            }
-            AstKind::CompoundAssign {
-                left: _,
-                right: rhs,
-            } => {
-                return self.compound_assign(arena, *rhs);
+            AstKind::LogicOr { left, right } => {
+                self.logical(arena, &ty, *left, *right, true)
             }
             AstKind::Ternary {
-                left: lhs,
+                left,
                 middle,
-                right: rhs,
-            } => {
-                result = self.ternary(arena, &node.ty, *lhs, *middle, *rhs);
-            }
-            AstKind::Identifier { .. } => {
-                result = self.identifier(arena, node, expr_id);
-            }
+                right,
+            } => self.ternary(arena, &ty, *left, *middle, *right),
+            AstKind::Identifier { .. } => self.identifier(arena, node, expr_id),
             AstKind::CompoundLiteral { .. } => {
-                result = self.compound_literal(arena, expr_id);
+                self.compound_literal(arena, expr_id)
             }
-            AstKind::Comma {
-                left: lhs,
-                right: rhs,
-            } => {
-                self.expr_and_convert(arena, *lhs);
-                result = self.expr_and_convert(arena, *rhs);
+            AstKind::Comma { left, right } => {
+                self.expr_and_convert(arena, *left);
+                self.expr_and_convert(arena, *right)
             }
-            AstKind::Call { expr: lhs, args } => {
-                result = self.call(arena, node, *lhs, args);
-            }
-
-            AstKind::Cast {
-                type_spec: _,
-                expr: lhs,
-            } => {
-                let val = self.expr_and_convert(arena, *lhs);
-                let from_ty = type_of(arena, *lhs);
-                result = if is_void_type(&node.ty) {
-                    self.tmp_var(node.ty.clone())
+            AstKind::Call { expr, args } => self.call(arena, node, *expr, args),
+            AstKind::Cast { expr, .. } => {
+                let val = self.expr_and_convert(arena, *expr);
+                if is_void_type(&ty) {
+                    self.tmp_var(ty)
                 } else {
-                    self.cast(&from_ty, &node.ty, val)
-                };
+                    self.cast(&type_of(arena, *expr), &ty, val)
+                }
             }
-
-            AstKind::Initialiser {
-                type_spec: _,
-                value: Some(lhs),
-            } => {
-                result = self.expr_and_convert(arena, *lhs);
-            }
-
             AstKind::VaOp { op, list, src } => {
                 let list = self.va_list(arena, *list);
                 match op {
-                    VaOp::Start => {
-                        self.emit_op(Op::VaStart { list });
-                    }
-                    VaOp::Copy => {
-                        let src = self.expr_and_convert(arena, src.unwrap());
-                        let list_ty = abi().va_list_type();
-                        let (ty, copy) = if is_array_type(&list_ty) {
-                            let ty = as_base_type(&list_ty);
-                            let copy = self.tmp_var(ty.clone());
-                            self.emit_op(Op::Load {
-                                ty: ty.clone(),
-                                src,
-                                dst: copy,
-                            });
-                            (ty, copy)
-                        } else {
-                            (list_ty, src)
-                        };
-                        self.emit_op(Op::Store {
-                            ty,
-                            src: copy,
-                            dst: list,
-                        });
-                    }
+                    VaOp::Start => self.emit_op(Op::VaStart { list }),
+                    VaOp::Copy => self.va_copy(arena, src.unwrap(), list),
                     VaOp::End => {}
                 }
-                result = self.tmp_var(ty);
+                self.tmp_var(ty)
             }
-
             AstKind::VaArg { list, .. } => {
                 let list = self.va_list(arena, *list);
-                result = self.tmp_var(ty.clone());
-                self.emit_op(Op::VaArg {
-                    ty,
-                    list,
-                    dst: result,
-                });
+                let dst = self.tmp_var(ty.clone());
+                self.emit_op(Op::VaArg { ty, list, dst });
+                dst
             }
-
             // Loading or storing a scalar is always atomic. It's done as a
             // volatile access so that it isn't optimised away.
             AstKind::AtomicLoad { pointer } => {
                 let src = self.expr_and_convert(arena, *pointer);
-                result = self.tmp_var(ty.clone());
-                self.emit_op(Op::Load {
-                    ty: qualified_type(&ty, VOLATILE),
-                    src,
-                    dst: result,
-                });
+                let dst = self.tmp_var(ty.clone());
+                let ty = qualified_type(&ty, VOLATILE);
+                self.emit_op(Op::Load { ty, src, dst });
+                dst
             }
-
             AstKind::AtomicStore { pointer, value } => {
                 let dst = self.expr_and_convert(arena, *pointer);
                 let src = self.expr_and_convert(arena, *value);
@@ -3116,9 +2040,8 @@ impl<'src> TacGenerator<'src> {
                     src,
                     dst,
                 });
-                result = self.tmp_var(ty);
+                self.tmp_var(ty)
             }
-
             AstKind::Capability {
                 function,
                 value,
@@ -3127,41 +2050,46 @@ impl<'src> TacGenerator<'src> {
                 let value = self.expr_and_convert(arena, *value);
                 let argument =
                     argument.map(|arg| self.expr_and_convert(arena, arg));
-                result = self.capability_fn(&ty, *function, value, argument);
+                self.capability_fn(&ty, *function, value, argument)
             }
-
             AstKind::SizeOf { size: value, .. }
             | AstKind::AlignOf {
                 alignment: value, ..
-            } => {
-                result = self.integer(&ty, *value as u64);
+            } => self.integer(&ty, *value as u64),
+            AstKind::Assign { left, right } => {
+                return self.assign(arena, *left, *right);
             }
-
-            AstKind::Deref { expr: lhs } => {
-                return self.deref(arena, *lhs);
+            AstKind::CompoundAssign { right, .. } => {
+                return self.compound_assign(arena, *right);
             }
-
-            AstKind::AddrOf { expr: lhs } => {
-                return self.addr_of(arena, &ty, *lhs);
+            AstKind::Deref { expr } => return self.deref(arena, *expr),
+            AstKind::AddrOf { expr } => return self.addr_of(arena, &ty, *expr),
+            AstKind::Subscript { left, right } => {
+                return self.subscript(arena, *left, *right);
             }
-
-            AstKind::Subscript {
-                left: lhs,
-                right: rhs,
-            } => {
-                return self.subscript(arena, *lhs, *rhs);
+            AstKind::Member { expr, name } => {
+                return self.member(arena, *expr, name);
             }
-
-            AstKind::Member { expr: lhs, name } => {
-                return self.member(arena, *lhs, name);
-            }
-
-            _ => {
-                unreachable!()
-            }
-        }
+            _ => unreachable!(),
+        };
 
         self.alloc(Tac::Operand(Operand::PlainOperand(result)))
+    }
+
+    fn va_copy(&mut self, arena: &AstArena, src: AstId, dst: TacId) {
+        let mut src = self.expr_and_convert(arena, src);
+        let mut ty = abi().va_list_type();
+        if is_array_type(&ty) {
+            ty = as_base_type(&ty);
+            let copy = self.tmp_var(ty.clone());
+            self.emit_op(Op::Load {
+                ty: ty.clone(),
+                src,
+                dst: copy,
+            });
+            src = copy;
+        }
+        self.emit_op(Op::Store { ty, src, dst });
     }
 
     fn function(
@@ -3226,15 +2154,11 @@ impl<'src> TacGenerator<'src> {
             let passed = self.tmp_var(passed_ty.clone());
             tac_params.push(passed);
             let src = self.cast(&passed_ty, &ty, passed);
-            self.emit_copy(&ty, src, param);
+            self.emit_copy(src, param);
         }
 
         self.emit_body_start(arena, *body, node.scope);
-        if let AstKind::Block { body: b } = &arena[*body].kind {
-            for &stmt in b {
-                self.stmt_or_decl(arena, stmt);
-            }
-        }
+        self.stmt_or_decl(arena, *body);
         if let Some(loc) = arena.stmt_loc(*body) {
             self.emit_line(loc.end - 1, node.scope);
         }
@@ -3263,31 +2187,21 @@ impl<'src> TacGenerator<'src> {
         self.emit(func);
     }
 
-    fn block(&mut self, arena: &AstArena, body: &[AstId]) {
-        for &stmt in body {
-            self.stmt_or_decl(arena, stmt);
-        }
-    }
-
     fn if_stmt(
         &mut self,
         arena: &AstArena,
         cond: AstId,
         then: AstId,
-        otherwise: &Option<AstId>,
+        otherwise: Option<AstId>,
     ) {
-        let else_label = if otherwise.is_some() {
-            Some(self.label())
-        } else {
-            None
-        };
+        let else_label = otherwise.map(|_| self.label());
         let end_label = self.label();
         self.jump_if(arena, cond, false, else_label.unwrap_or(end_label));
         self.stmt_or_decl(arena, then);
-        if otherwise.is_some() {
+        if let (Some(otherwise), Some(else_label)) = (otherwise, else_label) {
             self.emit_op(Op::Jump(end_label));
-            self.emit(else_label.unwrap());
-            self.stmt_or_decl(arena, otherwise.unwrap());
+            self.emit(else_label);
+            self.stmt_or_decl(arena, otherwise);
         }
         self.emit(end_label);
     }
@@ -3302,7 +2216,7 @@ impl<'src> TacGenerator<'src> {
         let ty = arena[cond].ty.clone();
         let cond_val = self.expr_and_convert(arena, cond);
         let switch_val = self.tmp_var(ty.clone());
-        self.emit_copy(&ty, cond_val, switch_val);
+        self.emit_copy(cond_val, switch_val);
 
         let break_label = self.break_label(arena[body].scope);
         let mut cases = Vec::new();
@@ -3391,61 +2305,6 @@ impl<'src> TacGenerator<'src> {
         }
         self.emit_op(Op::Jump(start_label));
         self.emit(break_label);
-    }
-
-    fn return_stmt(
-        &mut self,
-        arena: &AstArena,
-        ty: &TypeRef,
-        lhs: Option<AstId>,
-    ) {
-        let ret_val = lhs.map(|expr| self.expr_and_convert(arena, expr));
-        self.emit_op(Op::Return(ty.clone(), ret_val));
-    }
-
-    fn goto_stmt(&mut self, arena: &AstArena, lhs: &Token) {
-        let label = self.named_label(arena.token_str(lhs));
-        self.emit_op(Op::Jump(label));
-    }
-
-    fn labelled_stmt(&mut self, arena: &AstArena, name: &Token, stmt: AstId) {
-        let label = self.named_label(arena.token_str(name));
-        self.emit(label);
-        self.stmt_or_decl(arena, stmt);
-    }
-
-    fn case_stmt(
-        &mut self,
-        arena: &AstArena,
-        node: &Ast,
-        case_id: AstId,
-        stmt: AstId,
-    ) {
-        let label = self.case_label(node.scope, case_id.0);
-        self.emit(label);
-        self.stmt_or_decl(arena, stmt);
-    }
-
-    fn default_stmt(
-        &mut self,
-        arena: &AstArena,
-        node: &Ast,
-        case_id: AstId,
-        stmt: AstId,
-    ) {
-        let label = self.case_label(node.scope, case_id.0);
-        self.emit(label);
-        self.stmt_or_decl(arena, stmt);
-    }
-
-    fn break_stmt(&mut self, node: &Ast) {
-        let label = self.break_label(node.scope);
-        self.emit_op(Op::Jump(label));
-    }
-
-    fn continue_stmt(&mut self, node: &Ast) {
-        let label = self.continue_label(node.scope);
-        self.emit_op(Op::Jump(label));
     }
 
     fn array_string_init<'a>(
@@ -3598,24 +2457,18 @@ impl<'src> TacGenerator<'src> {
         {
             let var = self.variable_operand(sym, node.ty.clone());
             let var = self.alloc(Tac::Operand(var));
-            self.initialise_object(arena, &node.ty, init, var);
+            self.initialise_object(arena, init, var);
         }
     }
 
-    fn initialise_object(
-        &mut self,
-        arena: &AstArena,
-        ty: &TypeRef,
-        init: AstId,
-        dst: TacId,
-    ) {
+    fn initialise_object(&mut self, arena: &AstArena, init: AstId, dst: TacId) {
         if matches!(arena[init].kind, AstKind::CompoundInitialiser(_))
             || Self::array_string_init(arena, init).is_some()
         {
             self.initialise(arena, init, dst, 0);
         } else {
             let src = self.expr_and_convert(arena, init);
-            self.emit_copy(ty, src, dst);
+            self.emit_copy(src, dst);
         }
     }
 
@@ -3640,7 +2493,7 @@ impl<'src> TacGenerator<'src> {
             ty: ty.clone(),
         };
         let object = self.alloc(Tac::Operand(object));
-        self.initialise_object(arena, &ty, init, object);
+        self.initialise_object(arena, init, object);
         object
     }
 
@@ -3709,12 +2562,16 @@ impl<'src> TacGenerator<'src> {
                     self.function(arena, node, ident, *sym, params, block)
                 }
             }
-            AstKind::Block { body } => self.block(arena, body),
+            AstKind::Block { body } => {
+                for stmt in body {
+                    self.stmt_or_decl(arena, *stmt);
+                }
+            }
             AstKind::If {
                 cond,
                 then,
                 otherwise,
-            } => self.if_stmt(arena, *cond, *then, otherwise),
+            } => self.if_stmt(arena, *cond, *then, *otherwise),
             AstKind::Switch { cond, body, cases } => {
                 self.switch_stmt(arena, *cond, *body, cases)
             }
@@ -3730,21 +2587,32 @@ impl<'src> TacGenerator<'src> {
                 post,
                 body,
             } => self.for_stmt(arena, ast, init, cond, post, *body),
-            AstKind::Return { expr, .. } => {
-                self.return_stmt(arena, &node.ty, *expr)
+            AstKind::Return { expr } => {
+                let value = expr.map(|e| self.expr_and_convert(arena, e));
+                self.emit_op(Op::Return(node.ty.clone(), value));
             }
-            AstKind::GoTo { label } => self.goto_stmt(arena, label),
+            AstKind::GoTo { label } => {
+                let label = self.named_label(arena.token_str(label));
+                self.emit_op(Op::Jump(label));
+            }
             AstKind::Label { name, stmt } => {
-                self.labelled_stmt(arena, name, *stmt)
+                let label = self.named_label(arena.token_str(name));
+                self.emit(label);
+                self.stmt_or_decl(arena, *stmt);
             }
-            AstKind::Case { stmt, .. } => {
-                self.case_stmt(arena, node, ast, *stmt)
+            AstKind::Case { stmt, .. } | AstKind::Default { stmt } => {
+                let label = self.case_label(node.scope, ast.0);
+                self.emit(label);
+                self.stmt_or_decl(arena, *stmt);
             }
-            AstKind::Default { stmt, .. } => {
-                self.default_stmt(arena, node, ast, *stmt)
+            AstKind::Break { .. } => {
+                let label = self.break_label(node.scope);
+                self.emit_op(Op::Jump(label));
             }
-            AstKind::Break { .. } => self.break_stmt(node),
-            AstKind::Continue { .. } => self.continue_stmt(node),
+            AstKind::Continue { .. } => {
+                let label = self.continue_label(node.scope);
+                self.emit_op(Op::Jump(label));
+            }
             AstKind::ExprStmt { expr } => {
                 _ = self.expr_and_convert(arena, *expr);
             }
@@ -3967,8 +2835,7 @@ impl<'src> TacGenerator<'src> {
             } => return self.static_init(arena, ty, *expr),
             AstKind::Cast { .. }
             | AstKind::AddrOf { .. }
-            | AstKind::Add { .. }
-            | AstKind::Subtract { .. } => {
+            | AstKind::Binary { .. } => {
                 let Some(address) = const_address(arena, self.scopes(), init)
                 else {
                     let AstKind::Cast { expr, .. } = &arena[init].kind else {
@@ -3993,22 +2860,7 @@ impl<'src> TacGenerator<'src> {
                 // Pointers don't have constants of their own.
                 let kind =
                     convert_const(kind, ty).unwrap_or_else(|| kind.clone());
-                let integer = |value: u64| Operand::Integer {
-                    ty: ty.clone(),
-                    value,
-                };
-                match kind {
-                    AstKind::ConstChar(v) => integer(v as u64),
-                    AstKind::ConstUnsignedChar(v) => integer(v as u64),
-                    AstKind::ConstInt(v) => integer(v as u64),
-                    AstKind::ConstUnsignedInt(v) => integer(v as u64),
-                    AstKind::ConstLong(v) => integer(v as u64),
-                    AstKind::ConstUnsignedLong(v) => integer(v),
-                    AstKind::ConstFloat(v) => Operand::Float(v),
-                    AstKind::ConstDouble(v) => Operand::Double(v),
-                    AstKind::ConstLongDouble(v) => Operand::LongDouble(v),
-                    _ => unreachable!(),
-                }
+                const_operand(&kind, ty).unwrap()
             }
         };
 
@@ -4050,6 +2902,27 @@ impl<'src> TacGenerator<'src> {
         values.extend(self.static_padding(size_of(ty) - pos));
         values
     }
+}
+
+fn const_operand(kind: &AstKind, ty: &TypeRef) -> Option<Operand> {
+    let value = match *kind {
+        AstKind::ConstChar(value) => value as u64,
+        AstKind::ConstUnsignedChar(value) => value as u64,
+        AstKind::ConstInt(value) => value as u64,
+        AstKind::ConstUnsignedInt(value) => value as u64,
+        AstKind::ConstLong(value) => value as u64,
+        AstKind::ConstUnsignedLong(value) => value,
+        AstKind::ConstFloat(value) => return Some(Operand::Float(value)),
+        AstKind::ConstDouble(value) => return Some(Operand::Double(value)),
+        AstKind::ConstLongDouble(value) => {
+            return Some(Operand::LongDouble(value));
+        }
+        _ => return None,
+    };
+    Some(Operand::Integer {
+        ty: ty.clone(),
+        value,
+    })
 }
 
 fn start_of_stmt(arena: &AstArena, stmt: AstId) -> Option<usize> {
