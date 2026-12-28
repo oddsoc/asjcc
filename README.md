@@ -32,10 +32,16 @@ cargo +nightly build -r --features "simd"
 
 `scripts/ci.sh` runs all of the tests described here, and checks the formatting and Clippy's lints too. It takes about ten minutes, and says which of them failed. Name some to only run those, for example `scripts/ci.sh lint test`.
 
-`scripts/docker.sh` runs a command in a container which has everything the tests need, other than the tools for CHERI. It only needs Docker, and makes the container the first time. What's built there is kept in `target/docker`. To run everything:
+`scripts/docker.sh` runs a command in a container which has everything the tests need. It only needs Docker, and makes the container the first time. What's built there is kept in `target/docker`. To run everything other than the tests for CHERI:
 
 ```bash
 scripts/docker.sh scripts/ci.sh
+```
+
+With `CHERI=1` the container also has [the tools for CHERI](#cheri) and CheriBSD, so nothing is left out. They have to be built from source, using [cheribuild](https://github.com/CTSRD-CHERI/cheribuild), so making it takes about three hours the first time:
+
+```bash
+CHERI=1 scripts/docker.sh scripts/ci.sh
 ```
 
 `scripts/book.sh` runs [the book's tests](https://github.com/nlsandler/writing-a-c-compiler-tests), and needs `test_compiler` from there to be in your `PATH`. It can be given a chapter, and a stage of that chapter.

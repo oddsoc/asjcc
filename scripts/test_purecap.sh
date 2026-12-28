@@ -7,7 +7,8 @@
 # extension, and does nothing without them. These can be set:
 #
 #   CC            the compiler to test, instead of a release build of asjcc
-#   PURECAP_LIBS  the functions for long doubles, which some of the tests need
+#   PURECAP_LIBS  the functions for long doubles and complex numbers, which some of the
+#                 tests need
 
 source "$(dirname "$0")/common.sh"
 

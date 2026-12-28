@@ -22,8 +22,7 @@
 # What each step prints goes in target/ci/<step>.log. CSMITH_COUNT and CSMITH_SEED
 # say which programs to try with Csmith.
 #
-# scripts/docker.sh scripts/ci.sh runs this with everything other than the tools for
-# CHERI installed.
+# CHERI=1 scripts/docker.sh scripts/ci.sh runs this with everything it needs installed.
 
 source "$(dirname "$0")/common.sh"
 
