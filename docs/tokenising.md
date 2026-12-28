@@ -10,7 +10,7 @@ There's a benchmark for the tokeniser, and the main README has some numbers from
 
 The source has padding after it, so the tokeniser can always read a few bytes ahead. That allows unchecked indexing in the inner loops. If you change how the text is loaded, keep the padding, because reading past the end without it is undefined behaviour.
 
-Identifiers are the most common token. Before looking one up in the table of keywords, its first letter is checked to see whether any keyword starts with it. An identifier containing `\u` escapes goes down a separate, slower path, which leaves the usual one alone.
+Identifiers are the most common token. Before looking one up in the table of keywords, its first letter is checked to see whether any keyword starts with it. `\u` escapes in identifiers have already been replaced by the preprocessor.
 
 With the `simd` feature, whitespace, comments and identifiers are scanned a vector at a time. It uses `portable_simd`, so it needs nightly Rust. Both versions have to give the same tokens.
 

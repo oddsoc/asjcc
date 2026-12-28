@@ -21,14 +21,14 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
+use std::borrow::Cow;
 use std::mem;
 use std::rc::Rc;
-
-use unicode_ident::{is_xid_continue, is_xid_start};
 
 use super::PADDING;
 use super::source::{ContextId, FileId, Origin, SourceFile};
 use crate::errors::{Error, SourceLoc, TokenisingError, error_at};
+use crate::identifiers::{can_continue, can_start};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -187,6 +187,38 @@ impl Scanner {
         self.first = true;
         Ok(())
     }
+}
+
+// Reads one such as \u00e9 from the start of some text, and returns how long it is.
+fn escaped_char(text: &str) -> Option<(char, usize)> {
+    let len = match text.as_bytes() {
+        [b'\\', b'u', ..] => 6,
+        [b'\\', b'U', ..] => 10,
+        _ => return None,
+    };
+    let digits = text.get(2..len)?;
+    if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let value = u32::from_str_radix(digits, 16).ok()?;
+    Some((char::from_u32(value)?, len))
+}
+
+// A name can be written in a few ways, as \u00e9 is the same as \u00E9 and the
+// character itself. This gives the last of those.
+pub fn plain_name(text: &str) -> Cow<'_, str> {
+    if !text.contains('\\') {
+        return text.into();
+    }
+
+    let mut name = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(ch) = rest.chars().next() {
+        let (ch, len) = escaped_char(rest).unwrap_or((ch, ch.len_utf8()));
+        name.push(ch);
+        rest = &rest[len..];
+    }
+    name.into()
 }
 
 // The kind of token which some padded text is, if it's just one.
@@ -383,20 +415,10 @@ impl<'a> Cursor<'a> {
     }
 
     fn escaped_char_len(&self, allowed: fn(char) -> bool) -> usize {
-        let nr_digits = match self.peek(1) {
-            b'u' => 4,
-            b'U' => 8,
-            _ => return 0,
-        };
-        let start = self.pos + 2;
-
-        self.text
-            .get(start..start + nr_digits)
-            .filter(|digits| digits.bytes().all(|b| b.is_ascii_hexdigit()))
-            .and_then(|digits| u32::from_str_radix(digits, 16).ok())
-            .and_then(char::from_u32)
-            .filter(|&ch| allowed(ch))
-            .map_or(0, |_| 2 + nr_digits)
+        match escaped_char(&self.text[self.pos..]) {
+            Some((ch, len)) if !ch.is_ascii() && allowed(ch) => len,
+            _ => 0,
+        }
     }
 
     // A quote without a partner isn't an error here, as it could be in the text
@@ -463,14 +485,14 @@ impl<'a> Cursor<'a> {
 fn is_name_start(ch: char) -> bool {
     match ch {
         'a'..='z' | 'A'..='Z' | '_' | '$' => true,
-        _ => !ch.is_ascii() && is_xid_start(ch),
+        _ => !ch.is_ascii() && can_start(ch),
     }
 }
 
 fn is_name_continue(ch: char) -> bool {
     match ch {
         'a'..='z' | 'A'..='Z' | '0'..='9' | '_' | '$' => true,
-        _ => !ch.is_ascii() && is_xid_continue(ch),
+        _ => !ch.is_ascii() && can_continue(ch),
     }
 }
 
@@ -514,7 +536,14 @@ mod tests {
             &[(Name, "\u{e9}t\u{e9}"), (Name, "a$b")],
         );
         check(r"a\u00e9b", &[(Name, r"a\u00e9b")]);
+        check(r"a\u0062", &[(Name, "a"), (Other, r"\"), (Name, "u0062")]);
         check(r"a\u00e", &[(Name, "a"), (Other, r"\"), (Name, "u00e")]);
+    }
+
+    #[test]
+    fn finds_plain_names() {
+        assert_eq!(plain_name("abc"), "abc");
+        assert_eq!(plain_name(r"\u00e9t\U000000E9_"), "\u{e9}t\u{e9}_");
     }
 
     #[test]

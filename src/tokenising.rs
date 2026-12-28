@@ -30,9 +30,9 @@ use crate::abi::abi;
 use crate::errors::{
     Error, ErrorClass::Tokenising, TokenisingError, error, error_at,
 };
+use crate::identifiers::{can_continue, can_start};
 use crate::long_double;
 use crate::standard::Standard;
-use unicode_ident::{is_xid_continue, is_xid_start};
 
 #[derive(Debug, PartialEq, Clone)]
 pub struct Tokeniser<'buf> {
@@ -157,145 +157,12 @@ fn combine_char(encoding: Encoding, value: u32, ch: u32, count: u32) -> u32 {
     }
 }
 
-#[cold]
-#[inline(never)]
-fn keyword_map_ucn(source: &str, standard: Standard) -> Tag {
-    use TokenTag::*;
-    let is_c23 = standard >= Standard::C23;
-    let mut buf = [0u8; 22];
-    let mut len = 0;
-    let mut chars = source.bytes();
-
-    while let Some(b) = chars.next() {
-        if b != b'\\' {
-            if len >= buf.len() || !b.is_ascii() {
-                return UcnIdentifier;
-            }
-            buf[len] = b;
-            len += 1;
-            continue;
-        }
-
-        let cp = match chars.next() {
-            Some(b'u') => {
-                let a = chars.next().map(hex_digit);
-                let b = chars.next().map(hex_digit);
-                let c = chars.next().map(hex_digit);
-                let d = chars.next().map(hex_digit);
-                match (a, b, c, d) {
-                    (Some(a), Some(b), Some(c), Some(d)) => {
-                        (a << 12) | (b << 8) | (c << 4) | d
-                    }
-                    _ => return UcnIdentifier,
-                }
-            }
-            Some(b'U') => {
-                let hex = [0; 8].map(|_| chars.next().map(hex_digit));
-                match hex {
-                    [
-                        Some(a),
-                        Some(b),
-                        Some(c),
-                        Some(d),
-                        Some(e),
-                        Some(f),
-                        Some(g),
-                        Some(h),
-                    ] => {
-                        (a << 28)
-                            | (b << 24)
-                            | (c << 20)
-                            | (d << 16)
-                            | (e << 12)
-                            | (f << 8)
-                            | (g << 4)
-                            | h
-                    }
-                    _ => return UcnIdentifier,
-                }
-            }
-            _ => return UcnIdentifier,
-        };
-
-        if cp > 0x7F || len >= buf.len() {
-            return UcnIdentifier;
-        }
-
-        buf[len] = cp as u8;
-        len += 1;
-    }
-
-    match &buf[..len] {
-        b"auto" => Auto,
-        b"break" => Break,
-        b"case" => Case,
-        b"char" => Char,
-        b"const" | b"__const" | b"__const__" => Const,
-        b"continue" => Continue,
-        b"default" => Default,
-        b"do" => Do,
-        b"double" => Double,
-        b"else" => Else,
-        b"enum" => Enum,
-        b"extern" => Extern,
-        b"float" => Float,
-        b"for" => For,
-        b"goto" => GoTo,
-        b"if" => If,
-        b"inline" | b"__inline" | b"__inline__" => Inline,
-        b"_Noreturn" => NoReturn,
-        b"int" => Int,
-        b"long" => Long,
-        b"register" => Register,
-        b"restrict" | b"__restrict" | b"__restrict__" => Restrict,
-        b"return" => Return,
-        b"short" => Short,
-        b"signed" | b"__signed" | b"__signed__" => Signed,
-        b"sizeof" => SizeOf,
-        b"static" => Static,
-        b"struct" => Struct,
-        b"switch" => Switch,
-        b"typedef" => TypeDef,
-        b"union" => Union,
-        b"unsigned" => Unsigned,
-        b"void" => Void,
-        b"volatile" | b"__volatile" | b"__volatile__" => Volatile,
-        b"while" => While,
-        b"_Bool" => _Bool,
-        b"bool" if is_c23 => _Bool,
-        b"false" if is_c23 => False,
-        b"true" if is_c23 => True,
-        b"_Complex" => _Complex,
-        b"_Imaginary" => _Imaginary,
-        b"__builtin_va_list" => VaList,
-        b"__intcap" => IntCap,
-        b"__extension__" => Extension,
-        b"__attribute" | b"__attribute__" => Attribute,
-        b"_Alignas" => AlignAs,
-        b"_Generic" => Generic,
-        b"_Thread_local" | b"__thread" => ThreadLocal,
-        b"_Static_assert" => StaticAssert,
-        b"_Alignof" | b"__alignof" | b"__alignof__" => AlignOf,
-        b"__builtin_va_start" | b"__builtin_c23_va_start" => {
-            Builtin(BuiltinFn::VaStart)
-        }
-        b"__builtin_va_copy" => Builtin(BuiltinFn::VaCopy),
-        b"__builtin_va_end" => Builtin(BuiltinFn::VaEnd),
-        b"__builtin_va_arg" => Builtin(BuiltinFn::VaArg),
-        b"__builtin_offsetof" => Builtin(BuiltinFn::OffsetOf),
-        b"__atomic_load_n" => Builtin(BuiltinFn::AtomicLoad),
-        b"__atomic_store_n" => Builtin(BuiltinFn::AtomicStore),
-        b"__func__" | b"__FUNCTION__" => FunctionName,
-        _ => UcnIdentifier,
-    }
-}
-
 #[inline]
 fn is_identifier_start(ch: char) -> bool {
     ch.is_ascii_lowercase()
         || ch.is_ascii_uppercase()
         || (ch == '_')
-        || (!ch.is_ascii() && is_xid_start(ch))
+        || (!ch.is_ascii() && can_start(ch))
 }
 
 #[inline]
@@ -304,7 +171,7 @@ fn is_identifier_continue(ch: char) -> bool {
         || ch.is_ascii_uppercase()
         || (ch == '_')
         || ch.is_ascii_digit()
-        || (!ch.is_ascii() && is_xid_continue(ch))
+        || (!ch.is_ascii() && can_continue(ch))
 }
 
 impl<'buf> Tokeniser<'buf> {
@@ -759,6 +626,11 @@ impl<'buf> Tokeniser<'buf> {
             self.take_byte();
         }
 
+        // Most of what can be written without one isn't allowed before C23.
+        let is_basic = value < 0xA0 && !matches!(value, 0x24 | 0x40 | 0x60);
+        if is_basic && self.standard < Standard::C23 {
+            return Err(invalid());
+        }
         char::from_u32(value).map(u32::from).ok_or_else(invalid)
     }
 
@@ -790,34 +662,8 @@ impl<'buf> Tokeniser<'buf> {
 
                 Ok(())
             }
-            'u' => {
-                self.take_byte();
-                for _ in 0..4 {
-                    ch = self.peek();
-
-                    if !ch.is_ascii_hexdigit() {
-                        return Err(error(Tokenising(
-                            TokenisingError::NotValidUnicodeEscapeSequence,
-                        )));
-                    }
-                    self.take_byte();
-                }
-                Ok(())
-            }
-            'U' => {
-                self.take_byte();
-                for _ in 0..8 {
-                    ch = self.peek();
-
-                    if !ch.is_ascii_hexdigit() {
-                        return Err(error(Tokenising(
-                            TokenisingError::NotValidUnicodeEscapeSequence,
-                        )));
-                    }
-                    self.take_byte();
-                }
-                Ok(())
-            }
+            'u' => self.universal_char(4).map(|_| ()),
+            'U' => self.universal_char(8).map(|_| ()),
             _ if ('0'..='7').contains(&ch) => {
                 self.take_byte();
 
@@ -879,7 +725,9 @@ impl<'buf> Tokeniser<'buf> {
         encoding: Encoding,
     ) -> Result<Vec<u8>, Error> {
         let mut bytes = Vec::with_capacity(contents.len() * encoding.size());
-        let mut tokeniser = Tokeniser::new(contents);
+        // Any universal characters have already been checked.
+        let mut tokeniser =
+            Tokeniser::new(contents).with_standard(Standard::C23);
 
         while tokeniser.tok.loc.end < contents.len() {
             let ch = tokeniser.peek();
@@ -1008,54 +856,6 @@ impl<'buf> Tokeniser<'buf> {
         Ok(())
     }
 
-    #[cold]
-    #[inline(never)]
-    fn identifier_ucn(&mut self) -> Result<(), Error> {
-        loop {
-            self.take_byte();
-
-            match self.peek() {
-                'u' => {
-                    self.take_byte();
-                    for _ in 0..4 {
-                        if !self.peek().is_ascii_hexdigit() {
-                            return Err(error(Tokenising(
-                                TokenisingError::NotValidUnicodeEscapeSequence,
-                            )));
-                        }
-                        self.take_byte();
-                    }
-                }
-                'U' => {
-                    self.take_byte();
-                    for _ in 0..8 {
-                        if !self.peek().is_ascii_hexdigit() {
-                            return Err(error(Tokenising(
-                                TokenisingError::NotValidUnicodeEscapeSequence,
-                            )));
-                        }
-                        self.take_byte();
-                    }
-                }
-                _ => {
-                    return Err(error(Tokenising(
-                        TokenisingError::NotValidUnicodeEscapeSequence,
-                    )));
-                }
-            }
-
-            self.identifier_continue();
-
-            if self.peek_byte() != b'\\' {
-                break;
-            }
-        }
-
-        self.tok.tag = keyword_map_ucn(self.text(), self.standard);
-
-        Ok(())
-    }
-
     // Strings and characters can have a prefix, which looks like an identifier.
     #[inline]
     fn identifier_or_literal(&mut self) -> Result<(), Error> {
@@ -1096,11 +896,6 @@ impl<'buf> Tokeniser<'buf> {
 
         let b =
             unsafe { *self.buf.as_bytes().get_unchecked(self.tok.loc.start) };
-        let e = unsafe { *self.buf.as_bytes().get_unchecked(self.tok.loc.end) };
-
-        if e == b'\\' {
-            return self.identifier_ucn();
-        }
 
         match b {
             b'a'..=b'g'
@@ -1146,6 +941,9 @@ impl<'buf> Tokeniser<'buf> {
             if mask != u16::MAX as u64 {
                 let first_non_ident = (!mask).trailing_zeros() as usize;
                 self.tok.loc.end = pos + first_non_ident;
+                if !buf[self.tok.loc.end].is_ascii() {
+                    self.identifier_continue_scalar();
+                }
                 return;
             }
 
@@ -1397,10 +1195,15 @@ impl<'buf> Tokeniser<'buf> {
                         self.take_byte();
                         self.tok.tag = Tag::RightBracket;
                     }
-                    b':' => {
-                        self.take_byte();
-                        self.tok.tag = Tag::Colon;
-                    }
+                    b':' => match self.take_byte_and_peek_byte() {
+                        b'>' => {
+                            self.take_byte();
+                            self.tok.tag = Tag::RightBracket;
+                        }
+                        _ => {
+                            self.tok.tag = Tag::Colon;
+                        }
+                    },
                     b';' => {
                         self.take_byte();
                         self.tok.tag = Tag::Semicolon;
@@ -1474,6 +1277,10 @@ impl<'buf> Tokeniser<'buf> {
                         }
                     },
                     b'%' => match self.take_byte_and_peek_byte() {
+                        b'>' => {
+                            self.take_byte();
+                            self.tok.tag = Tag::RightBrace;
+                        }
                         b'=' => {
                             self.take_byte();
                             self.tok.tag = Tag::ModEq;
@@ -1483,6 +1290,14 @@ impl<'buf> Tokeniser<'buf> {
                         }
                     },
                     b'<' => match self.take_byte_and_peek_byte() {
+                        b':' => {
+                            self.take_byte();
+                            self.tok.tag = Tag::LeftBracket;
+                        }
+                        b'%' => {
+                            self.take_byte();
+                            self.tok.tag = Tag::LeftBrace;
+                        }
                         b'<' => match self.take_byte_and_peek_byte() {
                             b'=' => {
                                 self.take_byte();

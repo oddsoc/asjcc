@@ -32,9 +32,10 @@ use std::rc::Rc;
 use std::{io, str};
 
 use super::macros::quote;
-use super::preprocess;
 use super::scanner::Token;
+use super::{decode, preprocess};
 use crate::errors::SourceLoc;
+use crate::standard::Standard;
 
 // Takes the place of any byte which isn't valid UTF-8.
 const INVALID_BYTE: u8 = 0x1A;
@@ -45,7 +46,8 @@ pub struct FileId(u32);
 // Text which macros have made, rather than being in a file.
 pub const SCRATCH: FileId = FileId(u32::MAX);
 
-// A place where a continued line was joined to the next one.
+// A place where a continued line was joined to the next one, or just after a
+// trigraph.
 #[derive(Debug, PartialEq)]
 struct Join {
     // Where it is in the joined text.
@@ -85,8 +87,15 @@ impl SourceFile {
         path: &Path,
         original: Vec<u8>,
         identity: Option<(u64, u64)>,
+        has_trigraphs: bool,
     ) -> Self {
-        let (text, invalid) = match preprocess(original.clone()) {
+        let (decoded, joins) = if has_trigraphs {
+            let (text, joins) = replace_trigraphs(&original);
+            (decode(text), joins)
+        } else {
+            (preprocess(original.clone()), find_joins(&original))
+        };
+        let (text, invalid) = match decoded {
             Ok(text) => (text, false),
             Err(e) => (replace_invalid(e.into_bytes(), INVALID_BYTE), true),
         };
@@ -96,7 +105,7 @@ impl SourceFile {
             path: path.to_path_buf(),
             text,
             invalid,
-            joins: find_joins(&original),
+            joins,
             original,
             line_starts: OnceCell::new(),
             identity,
@@ -200,6 +209,57 @@ fn find_joins(original: &[u8]) -> Vec<Join> {
     joins
 }
 
+fn trigraph(text: &[u8]) -> Option<u8> {
+    match text {
+        [b'?', b'?', last, ..] => match last {
+            b'=' => Some(b'#'),
+            b'(' => Some(b'['),
+            b')' => Some(b']'),
+            b'<' => Some(b'{'),
+            b'>' => Some(b'}'),
+            b'/' => Some(b'\\'),
+            b'\'' => Some(b'^'),
+            b'!' => Some(b'|'),
+            b'-' => Some(b'~'),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+// Replaces trigraphs, and joins continued lines as a trigraph can be the \.
+fn replace_trigraphs(original: &[u8]) -> (Vec<u8>, Vec<Join>) {
+    let mut text = Vec::with_capacity(original.len());
+    let mut joins = Vec::new();
+    let mut pos = 0;
+
+    while pos < original.len() {
+        let (byte, len) = match trigraph(&original[pos..]) {
+            Some(byte) => (byte, 3),
+            None => (original[pos], 1),
+        };
+        pos += len;
+
+        let newline_len = match original[pos..] {
+            [b'\n', ..] if byte == b'\\' => 1,
+            [b'\r', b'\n', ..] if byte == b'\\' => 2,
+            _ => 0,
+        };
+        pos += newline_len;
+        if newline_len == 0 {
+            text.push(byte);
+        }
+        if newline_len > 0 || len > 1 {
+            joins.push(Join {
+                offset: text.len(),
+                removed: pos - text.len(),
+            });
+        }
+    }
+
+    (text, joins)
+}
+
 // Comments can be in other encodings. This keeps everything at the same offset.
 fn replace_invalid(mut bytes: Vec<u8>, replacement: u8) -> String {
     let mut pos = 0;
@@ -216,12 +276,21 @@ fn replace_invalid(mut bytes: Vec<u8>, replacement: u8) -> String {
 // Every file which has been read. Each is only read once.
 #[derive(Debug, Default)]
 pub struct Sources {
+    // Whether files can have trigraphs, which were removed in C23.
+    has_trigraphs: bool,
     files: Vec<Rc<SourceFile>>,
     by_path: HashMap<PathBuf, FileId>,
     scratch: String,
 }
 
 impl Sources {
+    pub fn new(standard: Standard) -> Self {
+        Self {
+            has_trigraphs: standard < Standard::C23,
+            ..Self::default()
+        }
+    }
+
     pub fn load(&mut self, path: &Path) -> io::Result<Rc<SourceFile>> {
         if let Some(&id) = self.by_path.get(path) {
             return Ok(self.get(id).clone());
@@ -236,12 +305,14 @@ impl Sources {
             return Err(io::ErrorKind::FileTooLarge.into());
         }
         let identity = (metadata.dev(), metadata.ino());
-        Ok(self.add_file(path, original, Some(identity)))
+        let has_trigraphs =
+            self.has_trigraphs && original.windows(2).any(|w| w == b"??");
+        Ok(self.add_file(path, original, Some(identity), has_trigraphs))
     }
 
     // Adds a file which isn't on the disk.
     pub fn add(&mut self, path: &Path, original: Vec<u8>) -> Rc<SourceFile> {
-        self.add_file(path, original, None)
+        self.add_file(path, original, None, false)
     }
 
     fn add_file(
@@ -249,9 +320,16 @@ impl Sources {
         path: &Path,
         original: Vec<u8>,
         identity: Option<(u64, u64)>,
+        has_trigraphs: bool,
     ) -> Rc<SourceFile> {
         let id = FileId(self.files.len() as u32);
-        let file = Rc::new(SourceFile::new(id, path, original, identity));
+        let file = Rc::new(SourceFile::new(
+            id,
+            path,
+            original,
+            identity,
+            has_trigraphs,
+        ));
         self.files.push(file.clone());
         self.by_path.insert(path.to_path_buf(), id);
         file
@@ -480,7 +558,12 @@ mod tests {
     use super::*;
 
     fn file(text: &[u8]) -> SourceFile {
-        SourceFile::new(FileId(0), Path::new("test.c"), text.to_vec(), None)
+        file_with(text, false)
+    }
+
+    fn file_with(text: &[u8], has_trigraphs: bool) -> SourceFile {
+        let path = Path::new("test.c");
+        SourceFile::new(FileId(0), path, text.to_vec(), None, has_trigraphs)
     }
 
     fn origin(offset: u32, context: Option<ContextId>) -> Origin {
@@ -534,6 +617,23 @@ mod tests {
         for offset in 0..file.text.len() - 4 {
             let original = file.original[file.original_offset(offset)];
             assert_eq!(file.text.as_bytes()[offset], original);
+        }
+    }
+
+    #[test]
+    fn replaces_trigraphs() {
+        let file = file_with(b"a??(b??)??=\nc???/\r\nd\\\ne??", true);
+        assert!(file.text.starts_with("a[b]#\nc?de??"), "{}", file.text);
+
+        for (name, line, column) in [
+            ('[', 1, 2),
+            ('b', 1, 5),
+            ('#', 1, 9),
+            ('d', 3, 1),
+            ('e', 4, 1),
+        ] {
+            let location = file.locate(file.text.find(name).unwrap());
+            assert_eq!(location, Location { line, column }, "{name}");
         }
     }
 

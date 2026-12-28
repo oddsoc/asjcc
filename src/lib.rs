@@ -33,6 +33,7 @@ pub mod driver;
 pub mod errors;
 mod expr;
 mod flow;
+mod identifiers;
 pub mod long_double;
 pub mod mir;
 pub mod parsing;

@@ -28,6 +28,8 @@ int foo(int n)
 
 `Sources` in `source.rs` loads each file once, however often it's included. For each one it keeps the original bytes, and a copy in which lines ending with a backslash have been joined to the next. A list of where the joins were is enough to get from an offset in the copy to one in the original, for error messages.
 
+Trigraphs are replaced at the same time, but not in C23, which doesn't have them. Hardly any files have a `??`, so those which do are loaded by a slower function.
+
 A file doesn't have to be valid UTF-8. Bytes which aren't are replaced by 0x1A, and it's only an error if one of those ends up in a token that's output. So a comment can be in any encoding, which matters for old headers.
 
 The text has a few NUL bytes added to the end. The scanner can then look a couple of characters ahead without checking whether it's at the end.
@@ -37,6 +39,8 @@ The text has a few NUL bytes added to the end. The scanner can then look a coupl
 `scanner.rs` is a separate scanner from the one in `tokenising.rs`. It splits text up only as far as directives and macros need, so a number is anything shaped like a number, and `08` isn't its problem. A token is a small `Copy` struct with a kind, a file, a range, and a few flags such as whether there was a space before it.
 
 Tokens can also be made by macros. When `##` or `#` makes some new text, the text is added to a scratch file and the token refers to that, so all tokens work the same way.
+
+A name can be written with `\u` escapes. Macros are looked up by the plain name, and that's what is output too, so nothing after the preprocessor has to know about them. The token still has the original text, because `#` and comparing definitions need it.
 
 ## Reading tokens
 

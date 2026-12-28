@@ -32,6 +32,7 @@ mod report;
 pub mod scanner;
 pub mod source;
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -49,7 +50,7 @@ use include::Directories;
 use macros::{BUILTINS, Macro, MacroKind};
 use output::Output;
 use packing::Packing;
-use scanner::{Kind, Scanner, Token};
+use scanner::{Kind, Scanner, Token, plain_name};
 use source::{Origin, Sources};
 
 // An error, and where it is.
@@ -147,6 +148,7 @@ impl Preprocessor {
             standard,
             target,
             directories: Directories::new(target),
+            sources: Sources::new(standard),
             ..Self::default()
         };
         preprocessor.add_own_headers();
@@ -391,11 +393,16 @@ impl Preprocessor {
     }
 
     fn find_macro(&self, name: &Token) -> Option<&Rc<Macro>> {
-        self.macros.get(self.text(name))
+        self.macros.get(self.name(name).as_ref())
     }
 
     fn text(&self, token: &Token) -> &str {
         self.sources.text(token)
+    }
+
+    // The name which a token is, however it was written.
+    fn name(&self, token: &Token) -> Cow<'_, str> {
+        plain_name(self.text(token))
     }
 
     fn is(&self, token: &Token, text: &str) -> bool {

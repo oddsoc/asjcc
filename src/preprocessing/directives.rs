@@ -28,6 +28,7 @@ use super::scanner::{Kind, Scanner, Token};
 use super::source::ContextId;
 use super::{OpenFile, Preprocessor, Result};
 use crate::errors::PreprocessingError::*;
+use crate::standard::Standard;
 
 // An #if which hasn't been ended yet.
 #[derive(Debug)]
@@ -62,7 +63,7 @@ impl Preprocessor {
             "define" => self.define(name, rest),
             "undef" => {
                 let token = self.macro_name(name, rest)?;
-                let name = self.text(&token).to_string();
+                let name = self.name(&token).to_string();
                 self.macros.remove(name.as_str());
                 Ok(())
             }
@@ -81,6 +82,10 @@ impl Preprocessor {
                 });
                 if used { Ok(()) } else { self.skip_groups() }
             }
+            "elifdef" | "elifndef" if !self.has_elifdef() => {
+                let class = InvalidDirective(self.text(name).to_string());
+                Err(self.error(name, class))
+            }
             "elif" | "elifdef" | "elifndef" | "else" => {
                 // The group before this one was used.
                 self.next_group(name)?;
@@ -92,7 +97,7 @@ impl Preprocessor {
                 if let Some(guard) = condition.guard
                     && scanner.is_finished()
                 {
-                    let _ = scanner.file.guard.set(self.text(&guard).into());
+                    let _ = scanner.file.guard.set(self.name(&guard).into());
                 }
                 Ok(())
             }
@@ -118,6 +123,11 @@ impl Preprocessor {
                 Err(self.error(name, class))
             }
         }
+    }
+
+    // Before C23, #elifdef and #elifndef are ignored in a group which is skipped.
+    fn has_elifdef(&self) -> bool {
+        self.standard >= Standard::C23
     }
 
     fn rest_of_line(&mut self) -> Result<Vec<Token>> {
@@ -165,6 +175,7 @@ impl Preprocessor {
                         guard: None,
                     });
                 }
+                "elifdef" | "elifndef" if !self.has_elifdef() => {}
                 "elif" | "elifdef" | "elifndef" | "else" => {
                     if self.next_group(&name)? {
                         continue;

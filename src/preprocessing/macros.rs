@@ -26,7 +26,7 @@ use std::iter::Peekable;
 use std::rc::Rc;
 use std::slice::Iter;
 
-use super::scanner::{Kind, Token, kind_of};
+use super::scanner::{Kind, Token, kind_of, plain_name};
 use super::source::{Context, ContextId, SCRATCH};
 use super::{Failure, Layer, LayerKind, PADDING, Preprocessor, Result, pad};
 use crate::errors::PreprocessingError::*;
@@ -85,6 +85,7 @@ pub enum MacroKind {
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Parameters {
+    // These are as they were written, which matters for comparing definitions.
     names: Vec<String>,
     // Whether the last one takes any number of arguments.
     variadic: bool,
@@ -92,7 +93,7 @@ pub struct Parameters {
 
 impl Parameters {
     fn find(&self, name: &str) -> Option<usize> {
-        self.names.iter().position(|n| n == name)
+        self.names.iter().position(|n| plain_name(n) == name)
     }
 }
 
@@ -171,7 +172,7 @@ impl Preprocessor {
         line: &[Token],
     ) -> Result<()> {
         let name_token = self.macro_name(directive, line)?;
-        let name = self.text(&name_token).to_string();
+        let name = self.name(&name_token).to_string();
 
         let mut tokens = line[1..].iter().peekable();
         let opening =
@@ -244,7 +245,7 @@ impl Preprocessor {
             } else if token.kind != Kind::Name {
                 let got = text.to_string();
                 return Err(self.error(token, ExpectedMacroParameter(got)));
-            } else if parameters.find(text).is_some() {
+            } else if parameters.find(&plain_name(text)).is_some() {
                 let name = text.to_string();
                 return Err(self.error(token, DuplicateMacroParameter(name)));
             } else {
@@ -341,7 +342,7 @@ impl Preprocessor {
             return Ok(None);
         }
 
-        let name = self.text(token);
+        let name = &*self.name(token);
         if name != "__VA_OPT__" || !parameters.variadic {
             return Ok(parameters.find(name).map(PartKind::Parameter));
         }

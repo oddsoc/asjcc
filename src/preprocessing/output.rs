@@ -21,11 +21,12 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
+use std::borrow::Cow;
 use std::mem;
 use std::rc::Rc;
 
 use super::macros::Spacing;
-use super::scanner::{Kind, Token};
+use super::scanner::{Kind, Token, plain_name};
 use super::source::{FileId, Origin, SCRATCH, SourceMap, Sources};
 
 // More blank lines than this are replaced by a line marker.
@@ -71,13 +72,20 @@ impl Output {
             }
         }
 
+        let text = match token.kind {
+            Kind::Name => plain_name(sources.text(token)),
+            _ => sources.text(token).into(),
+        };
+
         if token.file == SCRATCH {
             let origin = self.map.in_file(token.origin());
             self.map.add_made(self.text.len(), origin);
+        } else if let Cow::Owned(_) = text {
+            self.map.add_made(self.text.len(), token.origin());
         } else {
             self.map.add(self.text.len(), token.origin());
         }
-        self.text.push_str(sources.text(token));
+        self.text.push_str(&text);
         self.last = Some(*token);
     }
 
