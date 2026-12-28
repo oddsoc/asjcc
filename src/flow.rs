@@ -100,6 +100,121 @@ pub fn find_blocks(ops: &[Flow]) -> Vec<Block> {
     blocks
 }
 
+// Orders the blocks so that each comes before those it leads to, other than
+// when going round a loop. Those which can't be reached are left out.
+fn reverse_postorder(blocks: &[Block]) -> Vec<usize> {
+    let mut visited = vec![false; blocks.len()];
+    let mut order = Vec::with_capacity(blocks.len());
+    // Each block being visited, and how many of its successors have been.
+    let mut path = vec![(0, 0)];
+    visited[0] = true;
+
+    while let Some((idx, nr_visited)) = path.last_mut() {
+        if let Some(&succ) = blocks[*idx].succs.get(*nr_visited) {
+            *nr_visited += 1;
+            if !visited[succ] {
+                visited[succ] = true;
+                path.push((succ, 0));
+            }
+        } else {
+            order.push(*idx);
+            path.pop();
+        }
+    }
+
+    order.reverse();
+    order
+}
+
+// Finds the closest block to each which is always run before it. The first
+// block is given itself, and so are any which can't be reached.
+pub fn immediate_dominators(blocks: &[Block]) -> Vec<usize> {
+    let order = reverse_postorder(blocks);
+    let mut positions = vec![0; blocks.len()];
+    for (pos, idx) in order.iter().enumerate() {
+        positions[*idx] = pos;
+    }
+
+    let mut idoms: Vec<Option<usize>> = vec![None; blocks.len()];
+    idoms[0] = Some(0);
+    let mut changed = true;
+
+    while changed {
+        changed = false;
+
+        for idx in &order[1..] {
+            let mut idom: Option<usize> = None;
+            for pred in &blocks[*idx].preds {
+                if idoms[*pred].is_none() {
+                    continue;
+                }
+                // Goes up from both until they meet.
+                let mut a = *pred;
+                let mut b = idom.unwrap_or(a);
+                while a != b {
+                    if positions[a] > positions[b] {
+                        a = idoms[a].unwrap();
+                    } else {
+                        b = idoms[b].unwrap();
+                    }
+                }
+                idom = Some(a);
+            }
+
+            if idoms[*idx] != idom {
+                idoms[*idx] = idom;
+                changed = true;
+            }
+        }
+    }
+
+    idoms
+        .into_iter()
+        .enumerate()
+        .map(|(idx, idom)| idom.unwrap_or(idx))
+        .collect()
+}
+
+// Whether a block is always run before another one, or is the same one.
+fn dominates(idoms: &[usize], block: usize, mut other: usize) -> bool {
+    while other != block && other != idoms[other] {
+        other = idoms[other];
+    }
+    other == block
+}
+
+// Finds the blocks of each loop, for those which are always entered at the same
+// place.
+pub fn find_loops(blocks: &[Block]) -> Vec<BitSet> {
+    let idoms = immediate_dominators(blocks);
+    let mut loops = Vec::new();
+
+    for (first, block) in blocks.iter().enumerate() {
+        // Those which jump back to the start, and then what leads to them.
+        let mut pending: Vec<usize> = block
+            .preds
+            .iter()
+            .copied()
+            .filter(|pred| dominates(&idoms, first, *pred))
+            .collect();
+        if pending.is_empty() {
+            continue;
+        }
+
+        let mut found = BitSet::empty(blocks.len());
+        found.insert(first);
+        while let Some(idx) = pending.pop() {
+            if !found.contains(idx) {
+                found.insert(idx);
+                pending.extend(&blocks[idx].preds);
+            }
+        }
+        loops.push(found);
+    }
+
+    loops
+}
+
 // What's live at the start and end of each block.
 pub struct Live {
     pub starts: Vec<BitSet>,

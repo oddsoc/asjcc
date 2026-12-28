@@ -28,6 +28,11 @@ use std::collections::{BTreeSet, HashMap};
 use crate::bitset::BitSet;
 use crate::flow::{self, Block, Flow};
 
+// How many times more often what's in a loop is taken to be used, and the limit when
+// one is inside another.
+const LOOP_WEIGHT: usize = 8;
+const MAX_WEIGHT: usize = 1 << 15;
+
 // Something which can hold a value: the registers come first, followed by the
 // pseudo registers of the function.
 pub type NodeId = usize;
@@ -248,10 +253,20 @@ impl Function {
         changed
     }
 
+    // How often each node is likely to be used, if every loop goes round a few
+    // times.
     fn spill_costs(&self) -> Vec<usize> {
         let mut costs = vec![0; self.merged.len()];
+        let mut weights = vec![1; self.ops.len()];
+        for each in flow::find_loops(&self.blocks) {
+            for idx in each.iter() {
+                for weight in &mut weights[self.blocks[idx].ops.clone()] {
+                    *weight = MAX_WEIGHT.min(*weight * LOOP_WEIGHT);
+                }
+            }
+        }
 
-        for op in &self.ops {
+        for (op, weight) in self.ops.iter().zip(weights) {
             let nodes: BTreeSet<NodeId> = op
                 .reads
                 .iter()
@@ -259,7 +274,7 @@ impl Function {
                 .map(|node| self.find(*node))
                 .collect();
             for node in nodes {
-                costs[node] += 1;
+                costs[node] += weight;
             }
         }
 
