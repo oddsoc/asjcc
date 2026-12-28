@@ -1,0 +1,4 @@
+tests/diagnostics/partly_fixed_length.c:2:47: error: an array with a variable length can't be initialised
+ 1 │  /* Only one of these lengths could be fixed. */
+ 2 │  void function(int n) { int list[n][(int)+2.0] = {{1}}; }
+   │                                                ^

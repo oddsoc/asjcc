@@ -524,7 +524,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         type_spec: AstId,
         declares: Declares,
     ) -> Result<AstId, Error> {
-        // Each one's expression, and its length if that's constant.
+        // Each one's expression, its length, and whether that's variable.
         let mut dimensions = Vec::new();
         let mut qualifiers = 0;
 
@@ -558,25 +558,26 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 && peek2!(self, Tag::RightBracket);
 
             dimensions.push(if accept!(self, Tag::RightBracket) {
-                (None, Some(0))
+                (None, 0, false)
             } else if is_unspecified {
                 expect!(self, Tag::Asterisk);
                 expect!(self, Tag::RightBracket);
                 self.nr_unspecified += 1;
-                (None, None)
+                (None, 0, true)
             } else {
                 let nr_unspecified = self.nr_unspecified;
-                let (dimension, len) = self.dimension(declares)?;
+                let (dimension, len, is_variable) = self.dimension(declares)?;
                 if self.nr_unspecified != nr_unspecified {
                     self.arena.unspecified_dimensions.insert(dimension);
                 }
                 expect!(self, Tag::RightBracket);
-                (Some(dimension), len)
+                (Some(dimension), len, is_variable)
             });
         }
 
         let mut elem_type_spec = type_spec;
-        for (idx, (dimension, len)) in dimensions.into_iter().enumerate().rev()
+        for (idx, (dimension, len, is_variable)) in
+            dimensions.into_iter().enumerate().rev()
         {
             if idx == 0 && qualifiers != 0 {
                 let pointer = self.alloc(AstKind::Pointer {
@@ -588,21 +589,22 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             elem_type_spec = self.alloc(AstKind::Array {
                 type_spec: elem_type_spec,
                 dimension,
-                len: Cell::new(len.unwrap_or(0)),
-                is_variable: len.is_none(),
+                len: Cell::new(len),
+                is_variable,
             });
-            self.arena.has_variable_lengths |= len.is_none();
+            self.arena.has_variable_lengths |= is_variable;
         }
 
         Ok(elem_type_spec)
     }
 
-    // Reads the length of an array, giving its expression, and its value if that's
-    // constant.
+    // Reads the length of an array, giving its expression, its value or 0 if that's
+    // not known, and whether it's variable. C has a narrower idea of what's constant
+    // than whether the value is known.
     fn dimension(
         &mut self,
         declares: Declares,
-    ) -> Result<(AstId, Option<usize>), Error> {
+    ) -> Result<(AstId, usize, bool), Error> {
         let start = self.snapshot();
         let expr = self.assignment_expr()?;
         let is_standard =
@@ -613,26 +615,26 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             declares.storage_class(),
             Some(StorageClass::Static | StorageClass::Extern)
         );
-        let can_vary = match declares {
-            Declares::Member => false,
-            // The size of one of these might not be used.
-            Declares::TypeName => true,
-            _ => self.symtab.has_parent(self.state.scope),
-        };
-        if len.is_some() {
-            // Otherwise it could be the length of a variable-length array.
-            if !is_standard && (!can_vary || is_static) {
+        let is_local = self.symtab.has_parent(self.state.scope);
+        let is_type_name = declares == Declares::TypeName;
+        let can_vary = declares != Declares::Member && is_local && !is_static;
+
+        if let Some(len) = len
+            && (is_standard || !can_vary)
+        {
+            if !is_standard && !is_type_name {
                 self.warn_not_standard(expr);
             }
-            return Ok((expr, len));
+            return Ok((expr, len, false));
         }
-        if !can_vary {
+        // The size of a type name might not be used.
+        if declares == Declares::Member || !(is_local || is_type_name) {
             return Err(error(ArrayDimensionMustBeConstantIntegerExpression));
         }
 
         // Trying to evaluate it has changed it.
         self.restore_state(start);
-        Ok((self.assignment_expr()?, None))
+        Ok((self.assignment_expr()?, len.unwrap_or(0), true))
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
@@ -850,21 +852,44 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         )
     }
 
-    // Checks that something can be initialised.
-    fn expect_fixed_length(&self, type_spec: AstId) -> Result<(), Error> {
-        let mut elem = type_spec;
-        while let AstKind::Array {
-            type_spec,
+    // The type of something which is initialised, so can't have a variable length. A
+    // length which is only variable because of how it was written is made constant.
+    fn fixed_type_spec(&mut self, type_spec: AstId) -> Result<AstId, Error> {
+        let AstKind::Array {
+            type_spec: elem,
+            dimension,
+            len,
             is_variable,
-            ..
-        } = &self.arena[elem].kind
-        {
-            if *is_variable {
-                return Err(self.error_at_next(VariableLengthInitialiser));
+        } = &self.arena[type_spec].kind
+        else {
+            return Ok(type_spec);
+        };
+        let (elem, dimension) = (*elem, *dimension);
+        let (len, is_variable) = (len.clone(), *is_variable);
+
+        if is_variable {
+            match dimension {
+                Some(dimension) if len.get() > 0 => {
+                    self.warn_not_standard(dimension);
+                }
+                _ => return Err(self.error_at_next(VariableLengthInitialiser)),
             }
-            elem = *type_spec;
         }
-        Ok(())
+
+        let fixed_elem = self.fixed_type_spec(elem)?;
+        if !is_variable && fixed_elem == elem {
+            return Ok(type_spec);
+        }
+
+        // It could be shared with something which isn't initialised.
+        let node = self.arena.alloc_clone(type_spec);
+        self.arena[node].kind = AstKind::Array {
+            type_spec: fixed_elem,
+            dimension,
+            len,
+            is_variable: false,
+        };
+        Ok(node)
     }
 
     // Gives an array a length if it wasn't declared with one.
@@ -1061,18 +1086,23 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 name,
                 ..
             } => {
-                let ts = *ts;
+                let mut ts = *ts;
                 let definition = self.determine_definition_type(storage_class);
 
                 if let Some(sym) = *sym {
                     self.symtab.define_sym(sym, definition, *name)?;
                 }
 
+                if peek!(self, Tag::Assign) {
+                    ts = self.fixed_type_spec(ts)?;
+                    if let AstKind::Variable { type_spec, .. } =
+                        &mut self.arena[decl].kind
+                    {
+                        *type_spec = ts;
+                    }
+                }
                 let initialiser = self.build_initialiser_for(ts);
 
-                if peek!(self, Tag::Assign) {
-                    self.expect_fixed_length(ts)?;
-                }
                 if accept!(self, Tag::Assign) {
                     let start = self.start();
                     if let Err(e) = self.variable_initialiser(initialiser, ts) {
@@ -3783,8 +3813,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         if self.is_function(type_spec) {
             return Err(self.error_at_next(InvalidTypeSpecifier));
         }
-        self.expect_fixed_length(type_spec)?;
-
+        let type_spec = self.fixed_type_spec(type_spec)?;
         let type_spec = self.own_type_spec(type_spec);
         let init = self.build_initialiser_for(type_spec);
         self.variable_initialiser(init, type_spec)?;

@@ -1,0 +1,15 @@
+tests/diagnostics/fixed_lengths.c:3:21: warning: this isn't an integer constant expression in standard C
+ 1 │  /* A length which isn't a constant in standard C can still be fixed if it's needed. */
+ 2 │  void function(void) {
+ 3 │      int fixed[(int)+2.0] = {1, 2};
+   │                      ~~^
+tests/diagnostics/fixed_lengths.c:4:24: warning: this isn't an integer constant expression in standard C
+ 2 │  void function(void) {
+ 3 │      int fixed[(int)+2.0] = {1, 2};
+ 4 │      int inner[2][(int)+2.0] = {{1}, {2}};
+   │                         ~~^
+tests/diagnostics/fixed_lengths.c:5:31: warning: this isn't an integer constant expression in standard C
+ 3 │      int fixed[(int)+2.0] = {1, 2};
+ 4 │      int inner[2][(int)+2.0] = {{1}, {2}};
+ 5 │      int *literal = (int[(int)+2.0]){1, 2};
+   │                                ~~^

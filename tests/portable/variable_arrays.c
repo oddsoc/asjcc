@@ -230,8 +230,39 @@ static int large(int n) {
     return a[0] + a[n - 1] + b[0] + b[n - 1] == 6 && sizeof a == n ? 0 : __LINE__;
 }
 
+/* These have a constant value, but aren't constants in standard C, so the arrays
+ * have variable lengths. */
+#define ONE ((int)+1.0)
+#define THREE ((int)+3.0)
+
+int row_total(int rows, int a[rows][THREE]);
+int row_total(int rows, int a[rows][3]) { return a[0][2] + a[rows - 1][0]; }
+
+int nearly_constant(int n) {
+    int one[ONE], three[THREE], rows[2][THREE];
+    typedef int Triple[THREE];
+    Triple triple;
+    void *either = n ? &one : &three;
+    if (either != (void *)one) return __LINE__;
+    if (sizeof one != sizeof(int) || sizeof three != 3 * sizeof(int)) return __LINE__;
+    if (sizeof rows != 6 * sizeof(int) || sizeof triple != sizeof three) return __LINE__;
+    if (sizeof(Triple[2]) != sizeof rows) return __LINE__;
+
+    for (int i = 0; i < 3; i++) {
+        int inner[THREE];
+        inner[i] = triple[i] = three[i] = i + n;
+        rows[0][i] = rows[1][i] = inner[i];
+        if (i == 1) continue;
+        one[0] = inner[i];
+    }
+    if (one[0] != n + 2 || three[1] != n + 1 || triple[2] != n + 2) return __LINE__;
+    if (&rows[1] - &rows[0] != 1 || row_total(2, rows) != 2 * n + 2) return __LINE__;
+    return 0;
+}
+
 int main(void) {
     int line;
+    if ((line = nearly_constant(5))) return line;
     for (int n = 3; n < 20; n++) {
         if ((line = basics(n)) || (line = dimensions(n, n + 1)) || (line = types(n)))
             return line;

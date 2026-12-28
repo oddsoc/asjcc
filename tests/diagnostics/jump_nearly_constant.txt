@@ -1,0 +1,5 @@
+tests/diagnostics/jump_nearly_constant.c:5:10: error: this jumps past the declaration of something with a variable length
+ 3 │      switch (n) {
+ 4 │          int list[(int)+2.0];
+ 5 │      case 1:
+   │           ^
