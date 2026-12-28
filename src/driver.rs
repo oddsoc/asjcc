@@ -29,6 +29,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::abi::set_abi;
+use crate::air::{optimise::Optimisations, optimise::optimise, ssa, tac};
 use crate::errors::Error;
 use crate::expr::Folder;
 use crate::preprocessing::{Preprocessor, PreprocessorOption, pad};
@@ -36,10 +37,6 @@ use crate::standard::Standard;
 use crate::target::Target;
 use crate::tokenising::*;
 use crate::walk::Pass;
-use crate::{
-    air::AirGenerator, air::optimise::Optimisations, air::optimise::optimise,
-    air::ssa, air::tac::TacGenerator,
-};
 use crate::{ast::*, parsing::Parser, semantics::*, symtab::SymTab, types::*};
 
 // How far to go with the files. If more than one is asked for, it's the last of
@@ -375,11 +372,8 @@ fn codegen(files: &[PathBuf], config: &Config) {
         let mut stage = parse_source(&source, config.standard);
         verify(&mut stage, &source);
 
-        let mut irgen = TacGenerator::new();
-        if config.debug {
-            irgen = irgen.with_debug_info(&source.preprocessor);
-        }
-        let mut ir = irgen.lower(stage);
+        let preprocessor = config.debug.then_some(&source.preprocessor);
+        let mut ir = tac::generate(&stage, preprocessor);
         ssa::build(&mut ir);
         optimise(&mut ir, &config.optimise);
         if debug {
