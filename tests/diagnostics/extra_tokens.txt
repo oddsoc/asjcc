@@ -1,0 +1,44 @@
+tests/diagnostics/extra_tokens.c:2:21: warning: there shouldn't be anything here, at the end of the #include
+ 1 │  /* Nothing should come after these directives, other than a comment. */
+ 2 │  #include <limits.h> extra
+   │                      ~~~~^
+tests/diagnostics/extra_tokens.c:4:10: warning: there shouldn't be anything here, at the end of the #ifdef
+ 2 │  #include <limits.h> extra
+ 3 │  #define A
+ 4 │  #ifdef A extra
+   │           ~~~~^
+tests/diagnostics/extra_tokens.c:5:7: warning: there shouldn't be anything here, at the end of the #else
+ 3 │  #define A
+ 4 │  #ifdef A extra
+ 5 │  #else extra
+   │        ~~~~^
+tests/diagnostics/extra_tokens.c:6:8: warning: there shouldn't be anything here, at the end of the #endif
+ 4 │  #ifdef A extra
+ 5 │  #else extra
+ 6 │  #endif extra
+   │         ~~~~^
+tests/diagnostics/extra_tokens.c:10:10: warning: there shouldn't be anything here, at the end of the #undef
+  8 │  #else // So is this.
+  9 │  #endif
+ 10 │  #undef A extra
+    │           ~~~~^
+tests/diagnostics/extra_tokens.c:11:27: warning: there shouldn't be anything here, at the end of the #line
+  9 │  #endif
+ 10 │  #undef A extra
+ 11 │  #line 12 "extra_tokens.c" extra
+    │                            ~~~~^
+extra_tokens.c:12:14: warning: there shouldn't be anything here, at the end of the #pragma once
+ 10 │  #undef A extra
+ 11 │  #line 12 "extra_tokens.c" extra
+ 12 │  #pragma once extra
+    │               ~~~~^
+extra_tokens.c:19:7: warning: there shouldn't be anything here, at the end of the #else
+ 17 │  #else extra
+ 18 │  #endif extra
+ 19 │  #else extra
+    │        ~~~~^
+extra_tokens.c:23:7: warning: a line number should be between 1 and 2147483647
+ 21 │  #endif
+ 22 │  
+ 23 │  #line 0
+    │        ^

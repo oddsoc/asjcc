@@ -418,7 +418,9 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
     fn external_declaration(&mut self) -> Result<Vec<AstId>, Error> {
         // Macros can leave these behind.
-        if accept!(self, Tag::Semicolon) {
+        if peek!(self, Tag::Semicolon) {
+            let token = expect!(self, Tag::Semicolon);
+            self.warn_at(Some(token), SemanticError::ExtraSemicolon);
             return Ok(vec![]);
         }
 

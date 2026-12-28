@@ -115,6 +115,12 @@ errors! {
         MacroRedefined(name: String) => "macro '{name}' has been redefined",
         VaArgsOutsideMacro =>
             "__VA_ARGS__ is only for the definition of a macro with a '...'",
+        ExtraTokens(directive: String) =>
+            "there shouldn't be anything here, at the end of the #{directive}",
+        MissingVariadicArgument(name: String) =>
+            "macro '{name}' needs an argument for its '...' before C23",
+        LineNumberOutOfRange =>
+            "a line number should be between 1 and 2147483647",
         InvalidPragmaOperator => "_Pragma needs a string in parentheses",
         InvalidPack =>
             "expected 'pack(<alignment>)', 'pack(push)' or 'pack(pop)'",
@@ -328,6 +334,13 @@ errors! {
         FlexibleInside =>
             "this contains an array without a length, so shouldn't be inside \
              anything else",
+        ArrayWithoutLength => "this array needs a length or an initialiser",
+        StaticWithoutLength =>
+            "a static array needs a length or an initialiser in standard C",
+        TypeTooLarge => "this type is too large",
+        FunctionToVoidPointer =>
+            "only a cast can convert between a pointer to a function and a \
+             void pointer in standard C",
         IncompleteArrayElement => "cannot have an array of an incomplete type",
         PointerToIncompleteType =>
             "cannot use a pointer to an incomplete type here",
@@ -353,6 +366,8 @@ errors! {
             "this isn't an integer constant expression in standard C",
         ConstantTooLarge =>
             "this constant is too large for a signed type, so it's unsigned",
+        ExtraSemicolon =>
+            "there can't be an extra ';' outside of a function in standard C",
         DeclaresNothing => "this doesn't declare anything",
         UnusedSpecifiers =>
             "only a type is declared here, so its other specifiers aren't used",

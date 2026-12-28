@@ -1,0 +1,5 @@
+tests/diagnostics/static_no_length.c:4:12: warning: a static array needs a length or an initialiser in standard C
+ 2 │  int shared[];
+ 3 │  extern int elsewhere[];
+ 4 │  static int hidden[];
+   │             ~~~~~^

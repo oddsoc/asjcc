@@ -1,0 +1,10 @@
+tests/diagnostics/extra_semicolons.c:4:14: warning: there can't be an extra ';' outside of a function in standard C
+ 2 │  #define DEFINE(name) int name(void) { return 0; }
+ 3 │  
+ 4 │  DEFINE(first);
+   │               ^
+tests/diagnostics/extra_semicolons.c:5:7: warning: there can't be an extra ';' outside of a function in standard C
+ 3 │  
+ 4 │  DEFINE(first);
+ 5 │  int x;;
+   │        ^

@@ -435,6 +435,19 @@ impl Preprocessor {
         self.report_warning(&self.error(token, class));
     }
 
+    // Warns about whatever comes after all of what a directive can have.
+    fn check_end(&self, directive: &Token, rest: &[Token]) {
+        if let Some(token) = rest.iter().find(|token| !token.is_padding())
+            && !self.is_in_system_header(directive)
+        {
+            let name = match self.text(directive) {
+                "once" => "pragma once",
+                name => name,
+            };
+            self.warn(token, PreprocessingError::ExtraTokens(name.to_string()));
+        }
+    }
+
     // Warns about __VA_ARGS__, for anywhere that it shouldn't be.
     fn check_va_args(&self, token: &Token) {
         // This is asked about every token, so first rules out nearly all of them.

@@ -1,0 +1,5 @@
+tests/diagnostics/local_no_length.c:5:9: error: this array needs a length or an initialiser
+ 3 │      extern int elsewhere[];
+ 4 │      int initialised[] = {1, 2};
+ 5 │      int list[];
+   │          ~~~^

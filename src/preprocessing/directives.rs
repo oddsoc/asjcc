@@ -63,6 +63,7 @@ impl Preprocessor {
             "define" => self.define(name, rest),
             "undef" => {
                 let token = self.macro_name(name, rest)?;
+                self.check_end(name, &rest[1..]);
                 let name = self.name(&token).to_string();
                 self.macros.remove(name.as_str());
                 Ok(())
@@ -89,10 +90,14 @@ impl Preprocessor {
             "elif" | "elifdef" | "elifndef" | "else" => {
                 // The group before this one was used.
                 self.next_group(name)?;
+                if self.text(name) == "else" {
+                    self.check_end(name, rest);
+                }
                 self.skip_groups()
             }
             "endif" => {
                 let condition = self.end_condition(name)?;
+                self.check_end(name, rest);
                 let scanner = &self.current_file().scanner;
                 if let Some(guard) = condition.guard
                     && scanner.is_finished()
@@ -177,20 +182,26 @@ impl Preprocessor {
                 }
                 "elifdef" | "elifndef" if !self.has_elifdef() => {}
                 "elif" | "elifdef" | "elifndef" | "else" => {
-                    if self.next_group(&name)? {
+                    let was_used = self.next_group(&name)?;
+                    let is_else = self.text(&name) == "else";
+                    let is_skipped = self.conditions().last().unwrap().skipped;
+                    if was_used && (is_skipped || !is_else) {
                         continue;
                     }
                     let line = self.rest_of_line()?;
-                    if self.text(&name) == "else"
-                        || self.is_true(&name, &line)?
-                    {
+                    if is_else {
+                        self.check_end(&name, &line);
+                    }
+                    if !was_used && (is_else || self.is_true(&name, &line)?) {
                         self.conditions().last_mut().unwrap().used = true;
                         return Ok(());
                     }
                 }
                 "endif" => {
                     if !self.end_condition(&name)?.skipped {
-                        return self.rest_of_line().map(|_| ());
+                        let line = self.rest_of_line()?;
+                        self.check_end(&name, &line);
+                        return Ok(());
                     }
                 }
                 _ => {}
@@ -227,10 +238,12 @@ impl Preprocessor {
         match self.text(directive) {
             "ifdef" | "elifdef" => {
                 let name = self.macro_name(directive, line)?;
+                self.check_end(directive, &line[1..]);
                 Ok(self.is_defined(&name))
             }
             "ifndef" | "elifndef" => {
                 let name = self.macro_name(directive, line)?;
+                self.check_end(directive, &line[1..]);
                 Ok(!self.is_defined(&name))
             }
             _ => {
@@ -252,6 +265,8 @@ impl Preprocessor {
     ) -> Result<()> {
         let line = self.expand_tokens(line)?;
         let mut line = line.iter().filter(|token| !token.is_padding());
+        // The output of a preprocessor has numbers after the name.
+        let is_written = directive.kind != Kind::Number;
 
         let number = line.next().unwrap_or(directive);
         let text = self.text(number);
@@ -259,6 +274,9 @@ impl Preprocessor {
             .filter(|text| text.bytes().all(|b| b.is_ascii_digit()))
             .and_then(|text| text.parse::<u32>().ok())
             .ok_or_else(|| self.error(number, InvalidLineNumber))?;
+        if is_written && !(1..=0x7fff_ffff).contains(&new_line) {
+            self.warn(number, LineNumberOutOfRange);
+        }
 
         let name = match line.next() {
             Some(token)
@@ -270,6 +288,9 @@ impl Preprocessor {
             Some(token) => return Err(self.error(token, InvalidFileName)),
             None => None,
         };
+        if is_written && let Some(extra) = line.next() {
+            self.check_end(directive, &[*extra]);
+        }
 
         let next_line = self.current_file().scanner.line();
         self.output.map.change_line(
@@ -300,6 +321,7 @@ impl Preprocessor {
         match self.text(name) {
             "pack" => self.pack(name, &line[1..]),
             "once" => {
+                self.check_end(name, &line[1..]);
                 let identity = self.current_file().scanner.file.identity;
                 self.once.extend(identity);
                 Ok(())

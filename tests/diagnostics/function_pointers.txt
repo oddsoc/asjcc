@@ -1,0 +1,35 @@
+tests/diagnostics/function_pointers.c:5:17: warning: only a cast can convert between a pointer to a function and a void pointer in standard C
+  3 │  void take(void *);
+  4 │  
+  5 │  void *pointer = function;
+    │                  ~~~~~~~^
+tests/diagnostics/function_pointers.c:8:22: warning: only a cast can convert between a pointer to a function and a void pointer in standard C
+  6 │  
+  7 │  int (*convert(void *p, int n))(void) {
+  8 │      int (*f)(void) = p;
+    │                       ^
+tests/diagnostics/function_pointers.c:9:9: warning: only a cast can convert between a pointer to a function and a void pointer in standard C
+  7 │  int (*convert(void *p, int n))(void) {
+  8 │      int (*f)(void) = p;
+  9 │      p = f;
+    │          ^
+tests/diagnostics/function_pointers.c:10:10: warning: only a cast can convert between a pointer to a function and a void pointer in standard C
+  8 │      int (*f)(void) = p;
+  9 │      p = f;
+ 10 │      take(function);
+    │           ~~~~~~~^
+tests/diagnostics/function_pointers.c:11:9: warning: only a cast can convert between a pointer to a function and a void pointer in standard C
+  9 │      p = f;
+ 10 │      take(function);
+ 11 │      if (p == f) return p;
+    │          ^
+tests/diagnostics/function_pointers.c:11:24: warning: only a cast can convert between a pointer to a function and a void pointer in standard C
+  9 │      p = f;
+ 10 │      take(function);
+ 11 │      if (p == f) return p;
+    │                         ^
+tests/diagnostics/function_pointers.c:12:9: warning: only a cast can convert between a pointer to a function and a void pointer in standard C
+ 10 │      take(function);
+ 11 │      if (p == f) return p;
+ 12 │      n ? p : f;
+    │          ^

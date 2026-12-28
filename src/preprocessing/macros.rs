@@ -30,6 +30,7 @@ use super::scanner::{Kind, Token, kind_of, plain_name};
 use super::source::{Context, ContextId, SCRATCH};
 use super::{Failure, Layer, LayerKind, PADDING, Preprocessor, Result, pad};
 use crate::errors::PreprocessingError::*;
+use crate::standard::Standard;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Builtin {
@@ -589,6 +590,11 @@ impl Preprocessor {
         let variadic_omitted =
             parameters.variadic && nr_arguments + 1 == nr_parameters;
         if variadic_omitted {
+            if self.standard < Standard::C23 && !self.is_in_system_header(name)
+            {
+                let name_text = definition.name.clone();
+                self.warn(name, MissingVariadicArgument(name_text));
+            }
             list.push(Argument::default());
         } else if nr_arguments != nr_parameters
             && !(nr_parameters == 0 && is_empty)

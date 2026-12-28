@@ -1,0 +1,5 @@
+tests/diagnostics/missing_variadic.c:5:11: warning: macro 'first' needs an argument for its '...' before C23
+ 3 │  #define nothing(...) 0
+ 4 │  
+ 5 │  int one = first(1);
+   │            ~~~~^

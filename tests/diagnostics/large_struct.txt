@@ -1,0 +1,5 @@
+tests/diagnostics/large_struct.c:5:24: error: this type is too large
+ 3 │  _Static_assert(sizeof(struct largest) == 9223372036854775807, "");
+ 4 │  struct too_large {
+ 5 │      char a[1ul << 62], b[1ul << 62];
+   │                         ^

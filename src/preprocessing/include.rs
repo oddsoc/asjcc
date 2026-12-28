@@ -140,8 +140,16 @@ impl Preprocessor {
         self.start_line(directive, line);
         let header = self.read_header(directive)?;
         // The name could be part of what a macro became.
-        while self.next_token()?.kind != Kind::End {}
+        let mut rest = Vec::new();
+        loop {
+            let token = self.next_token()?;
+            if token.kind == Kind::End {
+                break;
+            }
+            rest.push(token);
+        }
         self.layers.pop();
+        self.check_end(directive, &rest);
 
         let (file, directory) =
             self.find(&header, next, |sources, path| sources.load(path))?;

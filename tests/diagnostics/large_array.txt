@@ -1,0 +1,5 @@
+tests/diagnostics/large_array.c:3:15: error: this type is too large
+ 1 │  /* The difference between two pointers has to fit in a ptrdiff_t. */
+ 2 │  char largest[9223372036854775807];
+ 3 │  int too_large[1ul << 40][1ul << 40];
+   │                ~~^

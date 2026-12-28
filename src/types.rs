@@ -117,6 +117,9 @@ pub enum TypeKind {
 }
 
 // Where a bit-field is, in bits from the start of its struct.
+// The difference between two pointers has to fit in a ptrdiff_t.
+const MAX_SIZE: usize = i64::MAX as usize;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BitField {
     pub start: usize,
@@ -190,19 +193,21 @@ impl StructType {
         self.is_complete.set(is_complete);
     }
 
-    // The members can't be aligned to more than the maximum, if there is one.
+    // The members can't be aligned to more than the maximum, if there is one. This
+    // returns whether it isn't too large.
     fn complete(
         &self,
         fields: Vec<Field>,
         struct_attributes: Attributes,
         max_alignment: Option<u8>,
-    ) {
+    ) -> bool {
         let max_align = max_alignment.map_or(usize::MAX, usize::from);
         let mut members = Vec::new();
         let mut unnamed = Vec::new();
         let mut alignment = 1;
-        // How many bits have been used so far.
-        let mut end = 0;
+        // How many bits have been used so far. There can be more of them than fit
+        // in a usize.
+        let mut end: u128 = 0;
 
         for Field {
             name,
@@ -220,32 +225,34 @@ impl StructType {
                 natural_align.max(min_align)
             }
             .min(max_align);
-            let unit = size_of(&ty) * 8;
+            let unit = size_of(&ty) as u128 * 8;
+            let width_bits = width.map(|width| width as u128);
             // A bit-field only starts on a new byte if it was asked to.
-            let bit_align = (attributes.alignment.min(max_align) * 8).max(1);
+            let bit_align =
+                (attributes.alignment.min(max_align) as u128 * 8).max(1);
             // With a maximum, they all follow on from each other.
             let is_loose = is_packed || max_alignment.is_some();
 
-            let start = match width {
+            let start = match width_bits {
                 _ if self.is_union => 0,
-                Some(0) => usize::next_multiple_of(end, natural_align * 8),
+                Some(0) => end.next_multiple_of(natural_align as u128 * 8),
                 Some(width) => {
-                    let start = usize::next_multiple_of(end, bit_align);
+                    let start = end.next_multiple_of(bit_align);
 
                     // A bit-field follows on from the member before it, unless
                     // it would cross a boundary of its type.
                     if is_loose || start / unit == (start + width - 1) / unit {
                         start
                     } else {
-                        usize::next_multiple_of(start, unit.max(bit_align))
+                        start.next_multiple_of(unit.max(bit_align))
                     }
                 }
-                None => usize::next_multiple_of(end, member_align * 8),
+                None => end.next_multiple_of(member_align as u128 * 8),
             };
-            end = end.max(start + width.unwrap_or(unit));
+            end = end.max(start + width_bits.unwrap_or(unit));
 
             let bits = width.map(|width| BitField {
-                start,
+                start: start as usize,
                 width,
                 is_packed: is_loose,
             });
@@ -259,7 +266,7 @@ impl StructType {
                 members.push(Member {
                     name,
                     ty,
-                    offset: start / 8,
+                    offset: (start / 8) as usize,
                     bits,
                 });
             } else {
@@ -269,7 +276,11 @@ impl StructType {
 
         alignment = alignment.max(struct_attributes.alignment);
 
-        let size = end.div_ceil(8).next_multiple_of(alignment);
+        let size = end.div_ceil(8).next_multiple_of(alignment as u128);
+        if size > MAX_SIZE as u128 {
+            return false;
+        }
+        let size = size as usize;
 
         let layout = StructLayout {
             members,
@@ -282,6 +293,7 @@ impl StructType {
             unreachable!("struct completed twice");
         }
         self.set_complete(true);
+        true
     }
 
     pub fn members(&self) -> &[Member] {
@@ -1109,6 +1121,22 @@ fn is_convertible_pointer(ty0: &TypeRef, ty1: &TypeRef) -> bool {
             || is_void_pointer_type(ty1))
 }
 
+// Warns if a pointer to a function is used as a void pointer, or the other way
+// around.
+fn warn_if_function(
+    arena: &mut AstArena,
+    id: AstId,
+    ty0: &TypeRef,
+    ty1: &TypeRef,
+) {
+    let is_function = |ty: &TypeRef| is_function_type(&as_base_type(ty));
+
+    if is_function(ty0) != is_function(ty1) {
+        let warning = type_error(arena, id, FunctionToVoidPointer);
+        arena.warnings.push(warning);
+    }
+}
+
 // Converts an expression to the type of what it's assigned to.
 fn assign_to(
     arena: &mut AstArena,
@@ -1132,6 +1160,7 @@ fn assign_to(
     if !is_convertible {
         let is_pointer = is_convertible_pointer(from_ty, ty);
         check(arena, id, is_pointer, CannotConvertTypeForAssign)?;
+        warn_if_function(arena, id, from_ty, ty);
 
         let discarded = qualifiers_of(&as_base_type(from_ty))
             & !(qualifiers_of(&as_base_type(ty)) | ATOMIC);
@@ -1162,6 +1191,7 @@ fn get_common_pointer_type(
     {
         Ok(ty0.clone())
     } else if is_convertible_pointer(&ty0, &ty1) {
+        warn_if_function(arena, e0, &ty0, &ty1);
         // This points to something with the qualifiers of both.
         let base_ty0 = as_base_type(&ty0);
         let base_ty1 = as_base_type(&ty1);
@@ -1271,6 +1301,18 @@ fn warn_if_flexible(arena: &mut AstArena, id: AstId, ty: &TypeRef) {
         let warning = type_error(arena, id, FlexibleInside);
         arena.warnings.push(warning);
     }
+}
+
+// Whether something was declared as an array with nothing between the brackets.
+fn has_unknown_length(arena: &AstArena, type_spec: AstId) -> bool {
+    matches!(
+        arena[type_spec].kind,
+        AstKind::Array {
+            dimension: None,
+            is_variable: false,
+            ..
+        }
+    )
 }
 
 fn is_tentative(symtab: &SymTab, sym: SymId) -> bool {
@@ -1581,6 +1623,20 @@ impl TypeAnnotator {
                 });
                 let is_valid = !is_shared || !is_variable_type(&ty);
                 check(arena, id, is_valid, VariableLengthLinkage)?;
+
+                if init.is_none()
+                    && self.to_undo.is_none()
+                    && let Some(sym) = *sym
+                    && has_unknown_length(arena, *type_spec)
+                {
+                    let linkage = &symtab[sym].linkage;
+                    check(arena, id, linkage.is_some(), ArrayWithoutLength)?;
+                    if *linkage == Some(Linkage::Internal) {
+                        let warning =
+                            type_error(arena, id, StaticWithoutLength);
+                        arena.warnings.push(warning);
+                    }
+                }
 
                 arena[id].ty = ty.clone();
                 self.decls.insert(arena.token_str(name).to_string());
@@ -2060,6 +2116,14 @@ impl TypeAnnotator {
                     }
                     variable_array_type(&ty, dimension.unwrap_or(id))
                 } else {
+                    let size = if has_variable_size(&ty) {
+                        Some(0)
+                    } else {
+                        size_of(&ty).checked_mul(len.get())
+                    };
+                    let fits = size.is_some_and(|size| size <= MAX_SIZE);
+                    let place = dimension.unwrap_or(id);
+                    check(arena, place, fits, TypeTooLarge)?;
                     array_type(&ty, len.get())
                 }
             }
@@ -2632,8 +2696,9 @@ pub fn complete_struct(
     let fields = annotator.fields(arena, symtab, def, members);
     annotator.undo(arena);
 
-    def.complete(fields?, attributes, max_alignment);
-    Ok(())
+    let fits = def.complete(fields?, attributes, max_alignment);
+    let last = members.last().map(|member| member.node);
+    last.map_or(Ok(()), |node| check(arena, node, fits, TypeTooLarge))
 }
 
 impl Pass for TypeAnnotator {
