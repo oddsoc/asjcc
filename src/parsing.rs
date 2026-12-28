@@ -2838,19 +2838,26 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             return self.labelled_stmt(false);
         }
 
+        // Each of these is a block, even without any braces.
+        let is_block = matches!(
+            self.next_tag(),
+            Tag::LeftBrace | Tag::If | Tag::While | Tag::Do | Tag::Switch
+        );
+        if is_block {
+            self.open_scope(ScopeKind::Block);
+        }
+
         let kind = match self.next_tag() {
             Tag::LeftBrace => {
-                self.open_scope(ScopeKind::Block);
                 let body = self.block_items()?;
-                self.close_scope();
                 AstKind::Block { body }
             }
             Tag::If => {
                 self.advance()?;
                 let cond = self.condition()?;
-                let then = self.statement()?;
+                let then = self.body(ScopeKind::Block)?;
                 let otherwise = if accept!(self, Tag::Else) {
-                    Some(self.statement()?)
+                    Some(self.body(ScopeKind::Block)?)
                 } else {
                     None
                 };
@@ -2918,10 +2925,13 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             }
         };
 
+        if is_block {
+            self.close_scope();
+        }
         Ok(self.alloc(kind))
     }
 
-    // The statement which a loop or a switch is for.
+    // The statement which an if, a loop or a switch is for.
     fn body(&mut self, kind: ScopeKind) -> Result<AstId, Error> {
         self.open_scope(kind);
         let body = self.statement()?;
@@ -2962,7 +2972,10 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         if self.is_declspec() {
             let specs = self.object_specifiers()?;
 
-            if specs.storage_class.is_some() {
+            if !matches!(
+                specs.storage_class,
+                None | Some(StorageClass::Auto | StorageClass::Register)
+            ) {
                 return Err(error(LoopInitialDeclarationIsInvalid));
             }
 
@@ -3003,7 +3016,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             }
         };
 
-        let body = self.statement()?;
+        let body = self.body(ScopeKind::Block)?;
         self.close_scope();
 
         Ok(AstKind::For {
@@ -3019,6 +3032,9 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         expect!(self, Tag::LeftParen);
 
         let init = if accept!(self, Tag::Semicolon) {
+            None
+        } else if peek!(self, Tag::StaticAssert) {
+            self.static_assert()?;
             None
         } else {
             Some(self.for_init()?)
@@ -3769,7 +3785,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         };
 
         let name = function.as_str(self.buf).as_bytes().to_vec();
-        Ok(self.string(Encoding::Plain, name))
+        let ty = qualified_type(&string_type(Encoding::Plain, &name), CONST);
+        Ok(self.alloc_typed(AstKind::ConstString(Encoding::Plain, name), ty))
     }
 
     fn undeclared(&self, name: Token) -> Error {

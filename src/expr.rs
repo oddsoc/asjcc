@@ -441,6 +441,14 @@ pub fn const_int_value(arena: &AstArena, id: AstId) -> Option<i128> {
     }
 }
 
+// Whether a string is what __func__ stands for.
+pub fn is_function_name(arena: &AstArena, id: AstId) -> bool {
+    let ty = &arena[id].ty;
+    matches!(arena[id].kind, AstKind::ConstString(..))
+        && is_array_type(ty)
+        && qualifiers_of(&as_base_type(ty)) != 0
+}
+
 pub fn is_const_string_expr(arena: &AstArena, id: AstId) -> bool {
     match &arena[id].kind {
         AstKind::Initialiser {
@@ -616,7 +624,36 @@ pub fn is_const_expr(arena: &AstArena, symtab: &SymTab, id: AstId) -> bool {
     }
 }
 
-// This depends on the value of the expression, so it's folded first.
+// Whether an expression is made only of integer constants, and floating point ones
+// which are cast to integers. This has to be known before it's folded.
+fn is_int_const_expr(arena: &AstArena, id: AstId) -> bool {
+    if !is_int_type(&arena[id].ty) {
+        return false;
+    }
+
+    let is_const = |id: &AstId| is_int_const_expr(arena, *id);
+    match &arena[id].kind {
+        AstKind::SizeOf { .. } | AstKind::AlignOf { .. } => true,
+        AstKind::Plus { expr }
+        | AstKind::Negate { expr }
+        | AstKind::Complement { expr }
+        | AstKind::Not { expr } => is_const(expr),
+        AstKind::Cast { expr, .. } => {
+            is_const(expr) || Value::of(arena, *expr).is_some()
+        }
+        AstKind::Binary { left, right, .. }
+        | AstKind::LogicAnd { left, right }
+        | AstKind::LogicOr { left, right } => is_const(left) && is_const(right),
+        AstKind::Ternary {
+            left,
+            middle,
+            right,
+        } => [left, middle, right].into_iter().all(is_const),
+        _ => Value::of(arena, id).is_some(),
+    }
+}
+
+// This depends on the value of the expression, so it's folded.
 pub fn is_null_pointer_const_expr(
     arena: &mut AstArena,
     symtab: &SymTab,
@@ -626,7 +663,24 @@ pub fn is_null_pointer_const_expr(
     let is_void_pointer =
         is_void_pointer_type(ty) && qualifiers_of(&as_base_type(ty)) == 0;
 
-    if !is_int_type(ty) && !is_void_pointer {
+    // The type checker adds a cast of its own inside one which was written.
+    let mut operand = id;
+    if is_void_pointer {
+        if let AstKind::Cast { expr, .. } = arena[id].kind {
+            operand = expr;
+        }
+        if let AstKind::Cast {
+            type_spec: None,
+            expr,
+        } = arena[operand].kind
+        {
+            operand = expr;
+        }
+    }
+    // This could have been folded already.
+    let is_const =
+        Value::of(arena, id).is_some() || is_int_const_expr(arena, operand);
+    if !is_const {
         return false;
     }
     fold_tree(arena, symtab, id);

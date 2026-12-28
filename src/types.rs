@@ -30,7 +30,7 @@ use crate::abi::{INT_SIZE, LONG_SIZE, abi};
 use crate::ast::*;
 use crate::errors::TypeCheckingError::*;
 use crate::errors::{Error, ErrorClass::TypeChecking, TypeCheckingError};
-use crate::expr::{is_lvalue, is_null_pointer_const_expr};
+use crate::expr::{is_function_name, is_lvalue, is_null_pointer_const_expr};
 use crate::symtab::*;
 use crate::tokenising::{CapabilityFn, Encoding};
 use crate::walk::Pass;
@@ -1336,15 +1336,21 @@ impl TypeAnnotator {
                 sym,
             } => {
                 let ty = self.annotate(arena, symtab, *type_spec)?;
-                check(arena, id, !is_void_type(&ty), VoidVariable)?;
 
                 // A declaration which refers to a variable defined elsewhere
                 // can have an incomplete type. A tentative definition can too,
                 // but the type has to be complete by the end of the file.
-                let can_be_incomplete = sym.is_some_and(|s| {
-                    (has_linkage(symtab, s) && symtab[s].definition.is_none())
-                        || is_tentative(symtab, s)
+                let is_elsewhere = sym.is_some_and(|s| {
+                    has_linkage(symtab, s) && symtab[s].definition.is_none()
                 });
+                let can_be_incomplete = is_elsewhere
+                    || sym.is_some_and(|s| is_tentative(symtab, s));
+                check(
+                    arena,
+                    id,
+                    !is_void_type(&ty) || is_elsewhere,
+                    VoidVariable,
+                )?;
 
                 if !can_be_incomplete {
                     expect_complete_struct(arena, id, &ty)?;
@@ -1656,7 +1662,12 @@ impl TypeAnnotator {
 
             AstKind::AddrOf { expr } => {
                 let ty = self.annotate(arena, symtab, *expr)?;
-                let is_lvalue = is_lvalue(arena, *expr);
+                // There's no such thing as a void object without qualifiers, but
+                // this undoes a dereference.
+                let is_void = is_void_type(&ty)
+                    && qualifiers_of(&ty) == 0
+                    && matches!(arena[*expr].kind, AstKind::Identifier { .. });
+                let is_lvalue = is_lvalue(arena, *expr) && !is_void;
                 check(arena, id, is_lvalue, DereferencingRvalue)?;
                 let is_bit_field = is_bit_field(arena, *expr);
                 check(arena, id, !is_bit_field, AddressOfBitField)?;
@@ -1799,6 +1810,10 @@ impl TypeAnnotator {
 
             AstKind::ConstChar(_) => char_type(),
             AstKind::ConstUnsignedChar(_) => unsigned_char_type(),
+            // Only the name of a function is const.
+            AstKind::ConstString(..) if is_function_name(arena, id) => {
+                arena[id].ty.clone()
+            }
             AstKind::ConstString(encoding, bytes) => {
                 string_type(*encoding, bytes)
             }

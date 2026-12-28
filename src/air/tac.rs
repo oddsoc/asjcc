@@ -28,7 +28,7 @@ use crate::ast::*;
 use crate::debug::{self, DebugBuilder, DebugInfo, Line, Storage};
 use crate::expr::{
     AddressBase, const_address, const_int_value, convert_const,
-    is_static_literal,
+    is_function_name, is_static_literal,
 };
 use crate::long_double::LongDouble;
 use crate::preprocessing::Preprocessor;
@@ -512,7 +512,8 @@ struct TacGenerator<'a> {
     tac: TacArena,
     tmp_idx: usize,
     label_map: HashMap<String, usize>,
-    str_consts: HashMap<(Encoding, Vec<u8>), usize>,
+    // The name of a function is separate from a string which is the same.
+    str_consts: HashMap<(Encoding, Vec<u8>, bool), usize>,
     // The compound literals with static storage which have been used.
     literals: Vec<AstId>,
     debug: Option<DebugBuilder<'a>>,
@@ -792,8 +793,13 @@ impl<'a> TacGenerator<'a> {
         })
     }
 
-    fn const_string(&mut self, encoding: Encoding, bytes: &[u8]) -> TacId {
-        let key = (encoding, bytes.to_vec());
+    fn const_string(
+        &mut self,
+        encoding: Encoding,
+        bytes: &[u8],
+        is_function_name: bool,
+    ) -> TacId {
+        let key = (encoding, bytes.to_vec(), is_function_name);
         let next = self.tac.next_label;
         let idx = *self.str_consts.entry(key).or_insert(next);
         self.tac.next_label = next.max(idx + 1);
@@ -1760,9 +1766,11 @@ impl<'a> TacGenerator<'a> {
         }
 
         let result = match &node.kind {
-            AstKind::ConstString(encoding, bytes) => {
-                self.const_string(*encoding, bytes)
-            }
+            AstKind::ConstString(encoding, bytes) => self.const_string(
+                *encoding,
+                bytes,
+                is_function_name(self.ast, id),
+            ),
             AstKind::Complement { expr } => {
                 self.unary_expr(UnaryOp::Complement, &ty, *expr)
             }
@@ -2472,7 +2480,7 @@ impl<'a> TacGenerator<'a> {
         let mut str_consts: Vec<_> =
             std::mem::take(&mut self.str_consts).into_iter().collect();
         str_consts.sort_by_key(|(_, idx)| *idx);
-        for ((encoding, bytes), idx) in str_consts {
+        for ((encoding, bytes, _), idx) in str_consts {
             let ty = string_type(encoding, &bytes);
             let init = vec![self.static_value(&ty, Operand::Str(bytes))];
             let name = format!(".LS{idx}");
