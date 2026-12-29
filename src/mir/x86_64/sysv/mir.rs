@@ -25,6 +25,7 @@ use std::fmt::{Display, Formatter, Result};
 
 use crate::debug::{DebugInfo, Line};
 use crate::mir::data;
+pub use crate::mir::regalloc::Pseudo;
 
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub enum CondCode {
@@ -320,14 +321,7 @@ pub enum Inst {
     Cfi(Cfi),
 }
 
-// A value which has yet to be given a register or a place on the stack.
-#[derive(Debug, Clone)]
-pub struct Pseudo {
-    pub size: usize,
-    pub is_fp: bool,
-}
-
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Function {
     pub name: String,
     pub is_global: bool,

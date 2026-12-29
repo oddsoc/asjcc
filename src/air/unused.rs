@@ -32,8 +32,10 @@ pub fn references(air: &AirArena, object: AirId) -> Vec<&str> {
 
     while let Some(id) = pending.pop() {
         match &air[id] {
-            Air::Object(Object::Function { air: body, .. }) => {
-                pending.extend(air.ops(body).flat_map(|op| op.operands()));
+            Air::Object(Object::Function(function)) => {
+                pending.extend(
+                    air.ops(&function.body).flat_map(|op| op.operands()),
+                );
             }
             Air::Object(Object::Data { init, .. }) => pending.push(*init),
             Air::Object(Object::StaticInitList(inits)) => pending.extend(inits),
@@ -59,16 +61,16 @@ pub fn remove(air: &mut AirArena) {
 
     for id in &air.top_level {
         match &air[*id] {
-            Air::Object(Object::Function {
+            Air::Object(Object::Function(Function {
                 is_inline_definition: true,
                 ..
-            }) => {}
+            })) => {}
             Air::Object(
-                Object::Function {
+                Object::Function(Function {
                     name,
-                    global: false,
+                    is_global: false,
                     ..
-                }
+                })
                 | Object::Data {
                     name,
                     global: false,

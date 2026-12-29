@@ -25,9 +25,10 @@ use std::fmt::Write;
 use std::path::Path;
 
 use super::dwarf::{Dwarf, FunctionCode, fmt_cfi};
-use crate::asm::syntax::{fmt_symbol, symbol_name, write_data, write_insts};
+use crate::asm::syntax::{
+    finish, fmt_symbol, symbol_name, write_function, write_insts, write_objects,
+};
 use crate::debug::Line;
-use crate::mir::data::Object;
 use crate::mir::x86_64::sysv::mir::*;
 use crate::target::Code;
 
@@ -225,31 +226,6 @@ fn write_code(
     }
 }
 
-fn write_function(
-    out: &mut String,
-    func: &Function,
-    dwarf: Option<&mut Dwarf>,
-) {
-    let name = &func.name;
-    let symbol = symbol_name(name);
-    writeln!(out, "\t.text").unwrap();
-    if func.is_global {
-        writeln!(out, "\t.globl {symbol}").unwrap();
-    }
-    writeln!(out, "\t.type {symbol}, @function").unwrap();
-    writeln!(out, "{symbol}:").unwrap();
-    if let Some(debug) = dwarf.and_then(|dwarf| dwarf.function(name)) {
-        writeln!(out, "\t.cfi_startproc").unwrap();
-        out.push_str(&debug.start());
-        write_code(out, func, Some(debug));
-        out.push_str(&debug.end());
-        writeln!(out, "\t.cfi_endproc").unwrap();
-    } else {
-        write_code(out, func, None);
-    }
-    writeln!(out, "\t.size {symbol}, .-{symbol}").unwrap();
-}
-
 impl Code for Program {
     fn emit(&self, filepath: &str) {
         let filename = Path::new(filepath).file_stem().unwrap();
@@ -260,21 +236,23 @@ impl Code for Program {
             out.push_str(&dwarf.start());
         }
 
-        for object in &self.objects {
-            match object {
-                Object::Function(func) => {
-                    write_function(&mut out, func, dwarf.as_mut())
-                }
-                Object::Data(data) => write_data(&mut out, data),
-            }
-            out.push('\n');
-        }
+        write_objects(&mut out, &self.objects, |out, func| {
+            let debug = dwarf.as_mut().and_then(|d| d.function(&func.name));
+            write_function(out, &func.name, func.is_global, |out| {
+                let Some(debug) = debug else {
+                    return write_code(out, func, None);
+                };
+                out.push_str("\t.cfi_startproc\n");
+                out.push_str(&debug.start());
+                write_code(out, func, Some(debug));
+                out.push_str(&debug.end());
+                out.push_str("\t.cfi_endproc\n");
+            });
+        });
 
         if let Some(dwarf) = dwarf {
             out.push_str(&dwarf.finish());
         }
-        out.push_str("\t.ident\t\"asjcc 0.1.0\"\n");
-        out.push_str("\t.section .note.GNU-stack,\"\",@progbits\n");
-        std::fs::write(filepath, out).unwrap();
+        finish(out, filepath);
     }
 }

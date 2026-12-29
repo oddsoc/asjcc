@@ -23,6 +23,7 @@
 
 mod addressing;
 pub mod data;
+mod lower;
 mod regalloc;
 pub mod riscv64;
 mod switches;

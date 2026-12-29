@@ -27,6 +27,7 @@ use super::lower::{MirGenerator, Place, is_in_memory};
 use super::mir::*;
 use crate::abi::abi;
 use crate::air::{self, Air, AirId};
+use crate::mir::lower::Lower;
 use crate::types::{
     BitField, TypeKind, TypeRef, alignment_of, as_base_type, has_pointer,
     is_fp_type, is_function_type, is_in_parts, is_scalar_type, is_signed,
@@ -301,16 +302,16 @@ impl MirGenerator<'_> {
     // Points at an argument on the stack, from inside the function which it was
     // passed to.
     fn incoming(&mut self, off: usize) -> Address {
-        if let Some(ptr) = self.function.args_ptr {
+        if let Some(ptr) = self.state.args_ptr {
             return Address::new(ptr, off as i64);
         }
         let base = self.incoming_base();
-        Address::new(base, (self.function.reserved + off) as i64)
+        Address::new(base, (self.func.reserved + off) as i64)
     }
 
     // What the frame pointer would be if the frame wasn't aligned.
     fn incoming_base(&mut self) -> Reg {
-        if self.function.alignment <= 16 {
+        if self.func.alignment <= 16 {
             return FP;
         }
         let base = self.int_pseudo();
@@ -325,13 +326,13 @@ impl MirGenerator<'_> {
         is_variadic: bool,
     ) {
         let mut assigner = self.assigner();
-        let start = self.function.code.len();
+        let start = self.func.code.len();
 
         if is_returned_in_memory(return_ty) {
             assigner.next_word();
             let ptr = self.int_pseudo();
             self.emit(Op::Move(ptr, A0));
-            self.function.return_ptr = Some(ptr);
+            self.state.return_ptr = Some(ptr);
         }
 
         let passing: Vec<(AirId, TypeRef, Passing)> = params
@@ -348,8 +349,8 @@ impl MirGenerator<'_> {
         if assigner.has_bounded_args && (is_variadic || assigner.stack != 0) {
             let ptr = self.int_pseudo();
             let op = Inst::Op(Op::Move(ptr, ARGS_PTR));
-            self.function.code.insert(start, op);
-            self.function.args_ptr = Some(ptr);
+            self.func.code.insert(start, op);
+            self.state.args_ptr = Some(ptr);
         }
 
         if is_variadic {
@@ -360,8 +361,8 @@ impl MirGenerator<'_> {
             } else {
                 NR_ARG_REGS - assigner.nr_int
             };
-            self.function.reserved = (nr_saved * 8).next_multiple_of(16);
-            self.function.extra_args = if nr_saved == 0 {
+            self.func.reserved = (nr_saved * 8).next_multiple_of(16);
+            self.state.extra_args = if nr_saved == 0 {
                 let slot = if assigner.has_bounded_args { 16 } else { 8 };
                 assigner.stack.next_multiple_of(slot) as i64
             } else {
@@ -369,7 +370,7 @@ impl MirGenerator<'_> {
             };
             if nr_saved != 0 {
                 let base = self.incoming_base();
-                let reserved = self.function.reserved as i64;
+                let reserved = self.func.reserved as i64;
                 for idx in assigner.nr_int..NR_ARG_REGS {
                     let off = reserved - (NR_ARG_REGS - idx) as i64 * 8;
                     self.store(int_arg(idx), Address::new(base, off), 8);
@@ -509,10 +510,8 @@ impl MirGenerator<'_> {
             _ => Callee::Reg(self.value(func)),
         };
 
-        self.function.outgoing = self
-            .function
-            .outgoing
-            .max(assigner.stack.next_multiple_of(16));
+        self.func.outgoing =
+            self.func.outgoing.max(assigner.stack.next_multiple_of(16));
 
         // The stack ones come first, to have the others in use for less time.
         let is_on_stack =
@@ -591,7 +590,7 @@ impl MirGenerator<'_> {
         };
 
         if is_returned_in_memory(ty) {
-            let ptr = self.function.return_ptr.unwrap();
+            let ptr = self.state.return_ptr.unwrap();
             self.copy_to(ty, Address::new(ptr, 0), value);
             self.emit(Op::Return(Vec::new()));
             return;
@@ -622,7 +621,7 @@ impl MirGenerator<'_> {
     pub fn va_start(&mut self, list: AirId) {
         let list = self.value(list);
         let mut address = self.incoming(0);
-        address.off += self.function.extra_args;
+        address.off += self.state.extra_args;
         let first = self.int_pseudo();
         self.address_in(first, address);
         self.store_ptr(first, Address::new(list, 0));

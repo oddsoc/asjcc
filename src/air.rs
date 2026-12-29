@@ -424,22 +424,25 @@ pub enum Section {
 }
 
 #[derive(Debug, Clone)]
+pub struct Function {
+    pub name: String,
+    pub is_global: bool,
+    pub inlining: Inlining,
+    // Whether another file has to define it as well, so that this can only be
+    // inlined.
+    pub is_inline_definition: bool,
+    pub return_ty: TypeRef,
+    // The most which anything it keeps on the stack needs.
+    pub alignment: usize,
+    pub params: Vec<AirId>,
+    pub body: Vec<AirId>,
+}
+
+#[derive(Debug, Clone)]
 pub enum Object {
     StaticInit(TypeRef, AirId),
     StaticInitList(Vec<AirId>),
-    Function {
-        name: String,
-        global: bool,
-        inlining: Inlining,
-        // Whether another file has to define it as well, so that this can only
-        // be inlined.
-        is_inline_definition: bool,
-        return_ty: TypeRef,
-        // The most which anything it keeps on the stack needs.
-        alignment: usize,
-        params: Vec<AirId>,
-        air: Vec<AirId>,
-    },
+    Function(Function),
     Data {
         ty: TypeRef,
         name: String,
@@ -597,24 +600,36 @@ impl AirArena {
         body.iter().filter_map(|id| self.op(*id))
     }
 
+    pub fn function(&self, id: AirId) -> Option<&Function> {
+        match &self[id] {
+            Air::Object(Object::Function(function)) => Some(function),
+            _ => None,
+        }
+    }
+
+    pub fn function_mut(&mut self, id: AirId) -> Option<&mut Function> {
+        match &mut self[id] {
+            Air::Object(Object::Function(function)) => Some(function),
+            _ => None,
+        }
+    }
+
     // Changes the body of each function, given its parameters.
     pub fn update_functions(
         &mut self,
         mut update: impl FnMut(&mut Self, &[AirId], &mut Vec<AirId>),
     ) {
         for id in self.top_level.clone() {
-            let Air::Object(Object::Function { params, air, .. }) =
-                &mut self[id]
-            else {
+            let Some(function) = self.function_mut(id) else {
                 continue;
             };
-            let params = params.clone();
-            let mut body = std::mem::take(air);
+            let params = function.params.clone();
+            let mut body = std::mem::take(&mut function.body);
 
             update(self, &params, &mut body);
 
-            if let Air::Object(Object::Function { air, .. }) = &mut self[id] {
-                *air = body;
+            if let Some(function) = self.function_mut(id) {
+                function.body = body;
             }
         }
     }
@@ -2243,22 +2258,19 @@ impl<'a> AirGenerator<'a> {
         };
         self.emit_op(ret);
 
-        let body_air: Vec<AirId> =
-            self.air.top_level.drain(body_start..).collect();
-
+        let body = self.air.top_level.drain(body_start..).collect();
         self.label_map = saved_label_map;
 
-        let func = self.alloc(Air::Object(Object::Function {
+        let func = self.alloc(Air::Object(Object::Function(Function {
             name: self.ast.token_str(name).to_string(),
-            global: is_global,
+            is_global,
             inlining: self.symtab.inlining(sym),
             is_inline_definition,
             return_ty: return_ty.clone(),
             alignment: self.stack_alignment(arena_start),
             params: air_params,
-            air: body_air,
-        }));
-
+            body,
+        })));
         self.emit(func);
     }
 

@@ -55,6 +55,13 @@ impl Registers {
     }
 }
 
+// A value which has yet to be given a register or a place on the stack.
+#[derive(Debug, Clone, Copy)]
+pub struct Pseudo {
+    pub size: usize,
+    pub is_fp: bool,
+}
+
 // What an instruction does with registers.
 #[derive(Default)]
 pub struct OpInfo {
@@ -75,26 +82,25 @@ struct Function {
     regs: Registers,
     ops: Vec<OpInfo>,
     blocks: Vec<Block>,
-    // Whether each pseudo register is for floating point.
-    pseudos: Vec<bool>,
+    pseudos: Vec<Pseudo>,
     // The node which each has been merged with, or itself.
     merged: Vec<NodeId>,
 }
 
-// Finds where to keep each pseudo register of a function, given whether they're
-// for floating point.
+// Finds where to keep each pseudo register of a function, given what each
+// instruction does.
 pub fn allocate(
     regs: Registers,
-    ops: Vec<OpInfo>,
-    flow: &[Flow],
-    pseudos: Vec<bool>,
+    code: impl Iterator<Item = (OpInfo, Flow)>,
+    pseudos: &[Pseudo],
 ) -> Vec<Location> {
+    let (ops, flow): (Vec<OpInfo>, Vec<Flow>) = code.unzip();
     let mut func = Function {
         regs,
         ops,
-        blocks: flow::find_blocks(flow),
+        blocks: flow::find_blocks(&flow),
         merged: (0..regs.len() + pseudos.len()).collect(),
-        pseudos,
+        pseudos: pseudos.to_vec(),
     };
 
     let mut graph = func.interference();
@@ -138,7 +144,7 @@ pub fn allocate(
 impl Function {
     fn is_fp(&self, node: NodeId) -> bool {
         match self.pseudos.get(node.wrapping_sub(self.regs.len())) {
-            Some(is_fp) => *is_fp,
+            Some(pseudo) => pseudo.is_fp,
             None => node >= self.regs.nr_int,
         }
     }

@@ -32,12 +32,11 @@ use crate::air::{
     self, Air, AirArena, AirId, AirStage, AtomicOp, MemoryOrder, UnaryOp,
 };
 use crate::ast::BinaryOp;
-use crate::debug::{DebugInfo, Storage};
-use crate::mir::addressing::{
-    Variables, as_compare_and_jump, pseudo_name, uses_va_start,
-};
-use crate::mir::data::{Data, Init, Object, Tables};
-use crate::mir::switches::{Step, Switch, new_label};
+use crate::debug::{DebugInfo, Line, Storage};
+use crate::mir::addressing::{Variables, pseudo_name, uses_va_start};
+use crate::mir::data::{Init, Tables};
+use crate::mir::lower::Lower;
+use crate::mir::switches::{self, Step, new_label};
 use crate::types::{
     TypeKind, TypeRef, alignment_of, as_base_type, fits_in_register,
     has_variable_size, is_complex_type, is_fp_type, is_function_type,
@@ -128,18 +127,13 @@ struct FunctionState {
     // part of an eightbyte.
     fpu_slot: Option<OperandId>,
     eightbyte_slot: Option<OperandId>,
-    stack_top: i32,
-    moves_stack: bool,
-    frame_alignment: usize,
-    pseudos: Vec<Pseudo>,
-    code: Vec<Inst>,
 }
 
 struct MirGenerator<'a> {
     air: &'a AirArena,
-    function: FunctionState,
-    operands: Operands,
-    objects: Vec<Object<Function>>,
+    // The function being made.
+    func: Function,
+    state: FunctionState,
     next_label: usize,
     tables: Tables,
     debug: Option<DebugInfo>,
@@ -147,11 +141,7 @@ struct MirGenerator<'a> {
 
 impl MirGenerator<'_> {
     fn emit(&mut self, op: Op) {
-        self.function.code.push(Inst::Op(op));
-    }
-
-    fn emit_label(&mut self, label: usize) {
-        self.function.code.push(Inst::Label(label));
+        self.func.code.push(Inst::Op(op));
     }
 
     fn emit_unary(&mut self, op: Unary, operand: OperandId) {
@@ -162,30 +152,26 @@ impl MirGenerator<'_> {
         self.emit(Op::Binary(op, src, dst));
     }
 
-    fn label(&self, id: AirId) -> usize {
-        self.air.label(id).unwrap()
-    }
-
     fn pseudo(&mut self, size: usize, is_fp: bool) -> OperandId {
-        self.function.pseudos.push(Pseudo { size, is_fp });
-        let id = self.function.pseudos.len() - 1;
-        self.operands.add(Operand::Pseudo(id), size)
+        self.func.pseudos.push(Pseudo { size, is_fp });
+        let id = self.func.pseudos.len() - 1;
+        self.func.operands.add(Operand::Pseudo(id), size)
     }
 
     // Refers to the low bytes of an operand.
     fn low_bytes(&mut self, operand: OperandId, size: usize) -> OperandId {
-        if self.operands.size(operand) == size {
+        if self.func.operands.size(operand) == size {
             return operand;
         }
-        match self.operands[operand].clone() {
-            Operand::Imm(value) => self.operands.imm(value, size),
-            op => self.operands.add(op, size),
+        match self.func.operands[operand].clone() {
+            Operand::Imm(value) => self.func.operands.imm(value, size),
+            op => self.func.operands.add(op, size),
         }
     }
 
     fn mov(&mut self, src: OperandId, dst: OperandId) {
-        let size = self.operands.size(dst);
-        if self.operands.size(src) < size {
+        let size = self.func.operands.size(dst);
+        if self.func.operands.size(src) < size {
             self.zero_extend(src, dst);
         } else {
             let src = self.low_bytes(src, size);
@@ -202,12 +188,12 @@ impl MirGenerator<'_> {
     }
 
     fn zero_extend(&mut self, src: OperandId, dst: OperandId) {
-        let size = self.operands.size(dst);
-        let src_size = self.operands.size(src);
+        let size = self.func.operands.size(dst);
+        let src_size = self.func.operands.size(src);
 
-        if let Operand::Imm(value) = self.operands[src] {
+        if let Operand::Imm(value) = self.func.operands[src] {
             let value = value & (!0 >> (64 - src_size * 8));
-            let imm = self.operands.imm(value, size);
+            let imm = self.func.operands.imm(value, size);
             self.emit_binary(Binary::Mov, imm, dst);
         } else {
             self.emit_binary(Binary::Movzx, src, dst);
@@ -215,10 +201,10 @@ impl MirGenerator<'_> {
     }
 
     fn sign_extend(&mut self, src: OperandId, dst: OperandId) {
-        let size = self.operands.size(dst);
+        let size = self.func.operands.size(dst);
 
-        if let Operand::Imm(value) = self.operands[src] {
-            let imm = self.operands.imm(value, size);
+        if let Operand::Imm(value) = self.func.operands[src] {
+            let imm = self.func.operands.imm(value, size);
             self.emit_binary(Binary::Mov, imm, dst);
         } else {
             self.emit_binary(Binary::Movsx, src, dst);
@@ -227,7 +213,7 @@ impl MirGenerator<'_> {
 
     // Puts a pointer somewhere it can be dereferenced from.
     fn address_in_reg(&mut self, ptr: OperandId) -> OperandId {
-        if let Operand::Pseudo(_) = self.operands[ptr] {
+        if let Operand::Pseudo(_) = self.func.operands[ptr] {
             return ptr;
         }
 
@@ -238,27 +224,27 @@ impl MirGenerator<'_> {
 
     fn pointee(&mut self, ptr: AirId, size: usize) -> OperandId {
         if let Some(pointee) = pseudo_name(self.air, ptr)
-            .and_then(|name| self.function.pointees.get(name))
+            .and_then(|name| self.state.pointees.get(name))
         {
             return self.low_bytes(*pointee, size);
         }
 
         let ptr = self.operand(ptr);
         let base = self.address_in_reg(ptr);
-        self.operands.mem(base, 0, size)
+        self.func.operands.mem(base, 0, size)
     }
 
     // Points a variable at something in memory.
     fn set_pointee(&mut self, ptr: AirId, pointee: OperandId) {
         if let Some(name) = pseudo_name(self.air, ptr)
-            && self.function.variables.foldable.contains(name)
+            && self.state.variables.foldable.contains(name)
         {
-            self.function.pointees.insert(name.to_string(), pointee);
+            self.state.pointees.insert(name.to_string(), pointee);
             return;
         }
 
         let ptr = self.operand(ptr);
-        if let Operand::Mem(base, 0) = self.operands[pointee] {
+        if let Operand::Mem(base, 0) = self.func.operands[pointee] {
             self.mov(base, ptr);
         } else {
             self.emit_binary(Binary::Lea, pointee, ptr);
@@ -266,10 +252,10 @@ impl MirGenerator<'_> {
     }
 
     fn stack_slot(&mut self, size: usize, align: usize) -> OperandId {
-        self.function.stack_top -= size as i32;
-        self.function.stack_top &= !(align as i32 - 1);
-        let rbp = self.operands.reg(Register::Rbp, 8);
-        self.operands.mem(rbp, self.function.stack_top, size)
+        self.func.stack = (self.func.stack + size).next_multiple_of(align);
+        let rbp = self.func.operands.reg(Register::Rbp, 8);
+        let off = -(self.func.stack as i32);
+        self.func.operands.mem(rbp, off, size)
     }
 
     fn variable(
@@ -278,13 +264,13 @@ impl MirGenerator<'_> {
         name: &str,
         alignment: usize,
     ) -> OperandId {
-        if let Some(var) = self.function.places.get(name) {
+        if let Some(var) = self.state.places.get(name) {
             return *var;
         }
 
         let size = size_of(ty);
         let is_in_reg = fits_in_register(ty)
-            && !self.function.variables.aliased.contains(name);
+            && !self.state.variables.aliased.contains(name);
         let var = if is_in_reg {
             self.pseudo(size, is_fp_type(ty))
         } else {
@@ -293,7 +279,7 @@ impl MirGenerator<'_> {
             self.stack_slot(size, align.max(alignment))
         };
 
-        self.function.places.insert(name.to_string(), var);
+        self.state.places.insert(name.to_string(), var);
         var
     }
 
@@ -301,7 +287,7 @@ impl MirGenerator<'_> {
     fn thread_local(&mut self, name: String, size: usize) -> OperandId {
         let [base, index] =
             [Operand::ThreadPointer, Operand::ThreadOffset(name)].map(|op| {
-                let value = self.operands.add(op, 8);
+                let value = self.func.operands.add(op, 8);
                 self.address_in_reg(value)
             });
 
@@ -311,13 +297,13 @@ impl MirGenerator<'_> {
             scale: 1,
             off: 0,
         };
-        self.operands.add(variable, size)
+        self.func.operands.add(variable, size)
     }
 
     fn const_operand(&mut self, value: Init) -> OperandId {
         let size = value.size();
         let name = self.tables.add_const(value);
-        self.operands.add(Operand::Sym(name, 0), size)
+        self.func.operands.add(Operand::Sym(name, 0), size)
     }
 
     fn operand(&mut self, id: AirId) -> OperandId {
@@ -326,7 +312,7 @@ impl MirGenerator<'_> {
         };
         match operand {
             air::Operand::Integer { ty, value } => {
-                self.operands.imm(*value, size_of(ty))
+                self.func.operands.imm(*value, size_of(ty))
             }
             air::Operand::Pseudo {
                 ty,
@@ -337,30 +323,19 @@ impl MirGenerator<'_> {
                 self.thread_local(name.clone(), size_of(ty))
             }
             air::Operand::Sym(ty, name) => self
+                .func
                 .operands
                 .add(Operand::Sym(name.clone(), 0), size_of(ty)),
             _ => self.const_operand(Init::number(operand).unwrap()),
         }
     }
 
-    fn operand_type(&self, id: AirId) -> TypeRef {
-        self.air.operand_type(id)
-    }
-
-    fn is_fp(&self, id: AirId) -> bool {
-        is_fp_type(&self.operand_type(id))
-    }
-
-    fn is_long_double(&self, id: AirId) -> bool {
-        is_long_double_type(&self.operand_type(id))
-    }
-
     fn fpu_slot(&mut self, off: usize, size: usize) -> OperandId {
         let slot = self
-            .function
+            .state
             .fpu_slot
             .unwrap_or_else(|| self.stack_slot(16, 8));
-        self.function.fpu_slot = Some(slot);
+        self.state.fpu_slot = Some(slot);
         self.part_of(slot, off, size)
     }
 
@@ -379,8 +354,8 @@ impl MirGenerator<'_> {
         let v0 = self.in_memory(v0, true);
         self.emit_unary(Unary::Fld, v0);
 
-        let dst_size = self.operands.size(v1);
-        if self.operands.is_memory(v1) {
+        let dst_size = self.func.operands.size(v1);
+        if self.func.operands.is_memory(v1) {
             self.emit_unary(Unary::Fstp, v1);
         } else {
             let slot = self.fpu_slot(0, dst_size);
@@ -390,11 +365,11 @@ impl MirGenerator<'_> {
     }
 
     fn in_memory(&mut self, value: OperandId, is_fp: bool) -> OperandId {
-        if self.operands.is_memory(value) {
+        if self.func.operands.is_memory(value) {
             return value;
         }
 
-        let slot = self.fpu_slot(0, self.operands.size(value));
+        let slot = self.fpu_slot(0, self.func.operands.size(value));
         self.mov_scalar(is_fp, value, slot);
         slot
     }
@@ -414,7 +389,7 @@ impl MirGenerator<'_> {
 
         self.emit_unary(Unary::Fnstcw, old_control);
         self.mov(old_control, control);
-        let truncate = self.operands.imm(0xc00, 2);
+        let truncate = self.func.operands.imm(0xc00, 2);
         self.emit_binary(Binary::Or, truncate, control);
         self.mov(control, new_control);
 
@@ -431,14 +406,14 @@ impl MirGenerator<'_> {
         dst: OperandId,
         signed: bool,
     ) {
-        let size = self.operands.size(src);
+        let size = self.func.operands.size(src);
         let slot = self.in_memory(src, false);
         self.emit_unary(Unary::Fild, slot);
 
         // It was read as a signed integer.
         if !signed && size == 8 {
             let end = new_label(&mut self.next_label);
-            let zero = self.operands.imm(0, size);
+            let zero = self.func.operands.imm(0, size);
             self.cmp(zero, src);
             self.jcc(CondCode::GreaterOrEq, end);
             let bias = air::Operand::Float(2f32.powi(64));
@@ -528,17 +503,17 @@ impl MirGenerator<'_> {
         let v1 = self.operand(rhs);
         let v2 = self.operand(dst);
         debug_assert!(v1 != v2 || v0 == v2);
-        let size = self.operands.size(v2);
+        let size = self.func.operands.size(v2);
         self.mov(v0, v2);
 
         let is_shift = matches!(op, Binary::Shl | Binary::Shr | Binary::Sar);
-        let v1 = match self.operands[v1] {
+        let v1 = match self.func.operands[v1] {
             Operand::Imm(count) if is_shift => {
                 let count = count & (size.max(4) as u64 * 8 - 1);
-                self.operands.imm(count, 1)
+                self.func.operands.imm(count, 1)
             }
             _ if is_shift => {
-                let cl = self.operands.reg(Register::Rcx, 1);
+                let cl = self.func.operands.reg(Register::Rcx, 1);
                 self.mov(v1, cl);
                 cl
             }
@@ -556,7 +531,7 @@ impl MirGenerator<'_> {
 
         let v0 = self.operand(src);
         let v1 = self.operand(dst);
-        let size = self.operands.size(v1);
+        let size = self.func.operands.size(v1);
 
         match op {
             UnaryOp::Complement => {
@@ -596,19 +571,19 @@ impl MirGenerator<'_> {
         let v1 = self.low_bytes(v1, size);
         let v2 = self.operand(dst);
 
-        let rax = self.operands.reg(Register::Rax, size);
+        let rax = self.func.operands.reg(Register::Rax, size);
         self.mov(v0, rax);
 
         if is_signed(ty) {
             self.emit(Op::Cqo(size));
             self.emit_unary(Unary::Idiv, v1);
         } else {
-            let edx = self.operands.reg(Register::Rdx, 4);
+            let edx = self.func.operands.reg(Register::Rdx, 4);
             self.emit_binary(Binary::Xor, edx, edx);
             self.emit_unary(Unary::Div, v1);
         }
 
-        let v3 = self.operands.reg(result, size);
+        let v3 = self.func.operands.reg(result, size);
         self.mov(v3, v2);
     }
 
@@ -622,8 +597,8 @@ impl MirGenerator<'_> {
         let v0 = self.operand(lhs);
         let v1 = self.operand(rhs);
         let v2 = self.operand(dst);
-        let rax = self.operands.reg(Register::Rax, 8);
-        let rdx = self.operands.reg(Register::Rdx, 8);
+        let rax = self.func.operands.reg(Register::Rax, 8);
+        let rdx = self.func.operands.reg(Register::Rdx, 8);
         let op = if is_signed(ty) {
             Unary::ImulHigh
         } else {
@@ -639,7 +614,7 @@ impl MirGenerator<'_> {
         let object = self.pointee(lhs, 8);
         let index = self.operand(rhs);
 
-        if let Operand::Imm(index) = self.operands[index]
+        if let Operand::Imm(index) = self.func.operands[index]
             && let Some(off) = (index as i64).checked_mul(scale as i64)
             && let Some(elem) = self.displaced(object, off, 8)
         {
@@ -648,7 +623,7 @@ impl MirGenerator<'_> {
         }
 
         // Only something with neither an index nor a name can be given one.
-        let (base, off) = match self.operands[object] {
+        let (base, off) = match self.func.operands[object] {
             Operand::Mem(base, off) => (base, off),
             _ => {
                 let base = self.pseudo(8, false);
@@ -662,10 +637,10 @@ impl MirGenerator<'_> {
             let scaled = self.pseudo(8, false);
             self.mov(index, scaled);
             if scale.is_power_of_two() {
-                let count = self.operands.imm(scale.ilog2() as u64, 1);
+                let count = self.func.operands.imm(scale.ilog2() as u64, 1);
                 self.emit_binary(Binary::Shl, count, scaled);
             } else {
-                let size = self.operands.imm(scale as u64, 8);
+                let size = self.func.operands.imm(scale as u64, 8);
                 self.emit_binary(Binary::Imul, size, scaled);
             }
             (scaled, 1)
@@ -677,7 +652,7 @@ impl MirGenerator<'_> {
             scale,
             off,
         };
-        let elem = self.operands.add(elem, 8);
+        let elem = self.func.operands.add(elem, 8);
         self.set_pointee(dst, elem);
     }
 
@@ -688,7 +663,7 @@ impl MirGenerator<'_> {
 
     // Stores whether a condition holds, without changing the flags.
     fn store_code(&mut self, code: CondCode, dst: OperandId) {
-        let zero = self.operands.imm(0, self.operands.size(dst));
+        let zero = self.func.operands.imm(0, self.func.operands.size(dst));
         self.mov(zero, dst);
         self.setcc(code, dst);
     }
@@ -730,31 +705,17 @@ impl MirGenerator<'_> {
         self.emit(Op::Jcc(cond, label));
     }
 
-    fn jump_when(&mut self, cond: Cond, when: bool, label: AirId) {
-        let label = self.label(label);
-        match if when { cond } else { cond.negated() } {
-            Cond::Code(code) => self.jcc(code, label),
-            Cond::FpEqual => {
-                let is_nan = new_label(&mut self.next_label);
-                self.jcc(CondCode::Parity, is_nan);
-                self.jcc(CondCode::Eq, label);
-                self.emit_label(is_nan);
-            }
-            Cond::FpNotEqual => {
-                self.jcc(CondCode::NotEq, label);
-                self.jcc(CondCode::Parity, label);
-            }
-        }
-    }
-
     fn cmp(&mut self, src: OperandId, dst: OperandId) {
-        let size = self.operands.size(dst);
+        let size = self.func.operands.size(dst);
         let src = self.low_bytes(src, size);
         self.emit_binary(Binary::Cmp, src, dst);
     }
 
     fn cmp_imm(&mut self, value: u64, operand: OperandId) {
-        let value = self.operands.imm(value, self.operands.size(operand));
+        let value = self
+            .func
+            .operands
+            .imm(value, self.func.operands.size(operand));
         self.cmp(value, operand);
     }
 
@@ -780,50 +741,6 @@ impl MirGenerator<'_> {
         Cond::FpEqual
     }
 
-    // Does a comparison, returning when it's true.
-    fn comparison(&mut self, op: &air::Op) -> Cond {
-        let (op, ty, lhs, rhs) = match op {
-            air::Op::Unary { src, .. } => return self.is_zero(*src),
-            air::Op::Binary {
-                op, ty, lhs, rhs, ..
-            } => (op, ty, *lhs, *rhs),
-            _ => unreachable!(),
-        };
-        let v0 = self.operand(lhs);
-        let v1 = self.operand(rhs);
-        let is_fp = self.is_fp(lhs);
-        let is_signed = is_signed(ty) && !is_fp;
-
-        // With a NaN the flags are the same as for less than, so floating point
-        // numbers are only ever tested for being greater.
-        let (v0, v1, op) = match op {
-            BinaryOp::Less if is_fp => (v1, v0, &BinaryOp::Greater),
-            BinaryOp::LessOrEq if is_fp => (v1, v0, &BinaryOp::GreaterOrEq),
-            _ => (v0, v1, op),
-        };
-        if is_fp {
-            self.cmp_fp(&self.operand_type(lhs), v0, v1);
-        } else {
-            self.cmp(v1, v0);
-        }
-
-        Cond::Code(match op {
-            BinaryOp::Equal if is_fp => return Cond::FpEqual,
-            BinaryOp::NotEq if is_fp => return Cond::FpNotEqual,
-            BinaryOp::Equal => CondCode::Eq,
-            BinaryOp::NotEq => CondCode::NotEq,
-            BinaryOp::Less if is_signed => CondCode::Less,
-            BinaryOp::Less => CondCode::Below,
-            BinaryOp::LessOrEq if is_signed => CondCode::LessOrEq,
-            BinaryOp::LessOrEq => CondCode::BelowOrEq,
-            BinaryOp::Greater if is_signed => CondCode::Greater,
-            BinaryOp::Greater => CondCode::Above,
-            BinaryOp::GreaterOrEq if is_signed => CondCode::GreaterOrEq,
-            BinaryOp::GreaterOrEq => CondCode::AboveOrEq,
-            _ => unreachable!(),
-        })
-    }
-
     fn switch(
         &mut self,
         ty: &TypeRef,
@@ -832,17 +749,16 @@ impl MirGenerator<'_> {
         default: AirId,
     ) {
         let value = self.operand(expr);
-        let switch = Switch {
-            is_signed: is_signed(ty),
-            has_tables: true,
-            default: self.label(default),
-        };
-        let cases = cases
-            .iter()
-            .map(|(value, label)| (*value, self.label(*label)))
-            .collect();
+        let steps = switches::plan(
+            self.air,
+            ty,
+            cases,
+            default,
+            true,
+            &mut self.next_label,
+        );
 
-        for step in switch.plan(cases, &mut self.next_label) {
+        for step in steps {
             match step {
                 Step::IfEqual(case, label) => {
                     self.cmp_imm(case, value);
@@ -850,7 +766,7 @@ impl MirGenerator<'_> {
                 }
                 Step::IfAtLeast(case, label) => {
                     self.cmp_imm(case, value);
-                    let cond = if switch.is_signed {
+                    let cond = if is_signed(ty) {
                         CondCode::GreaterOrEq
                     } else {
                         CondCode::AboveOrEq
@@ -875,11 +791,11 @@ impl MirGenerator<'_> {
         next: usize,
     ) {
         // Those below the first will be too big once it's been subtracted.
-        let size = self.operands.size(value);
+        let size = self.func.operands.size(value);
         let offset = self.pseudo(size, false);
         self.mov(value, offset);
         if first != 0 {
-            let first = self.operands.imm(first, size);
+            let first = self.func.operands.imm(first, size);
             self.emit_binary(Binary::Sub, first, offset);
         }
         self.cmp_imm(labels.len() as u64 - 1, offset);
@@ -887,7 +803,7 @@ impl MirGenerator<'_> {
 
         let inits = labels.iter().copied().map(Init::LabelOffset).collect();
         let name = self.tables.add_jumps(inits);
-        let table = self.operands.add(Operand::Sym(name, 0), 8);
+        let table = self.func.operands.add(Operand::Sym(name, 0), 8);
         let base = self.pseudo(8, false);
         self.emit_binary(Binary::Lea, table, base);
         let index = self.pseudo(8, false);
@@ -898,7 +814,7 @@ impl MirGenerator<'_> {
             scale: 4,
             off: 0,
         };
-        let entry = self.operands.add(entry, 4);
+        let entry = self.func.operands.add(entry, 4);
         let target = self.pseudo(8, false);
         self.sign_extend(entry, target);
         self.emit_binary(Binary::Add, base, target);
@@ -916,7 +832,7 @@ impl MirGenerator<'_> {
         distance: i64,
         size: usize,
     ) -> Option<OperandId> {
-        let mut operand = self.operands[object].clone();
+        let mut operand = self.func.operands[object].clone();
         let (Operand::Mem(_, off)
         | Operand::Sym(_, off)
         | Operand::Idx { off, .. }) = &mut operand
@@ -925,7 +841,7 @@ impl MirGenerator<'_> {
         };
 
         *off = i32::try_from(distance.checked_add(*off as i64)?).ok()?;
-        Some(self.operands.add(operand, size))
+        Some(self.func.operands.add(operand, size))
     }
 
     // Refers to part of an object in memory.
@@ -968,7 +884,7 @@ impl MirGenerator<'_> {
         let mut v0 = self.operand(src);
         let v1 = self.operand(dst);
 
-        if !signed && self.operands.size(v0) < 8 {
+        if !signed && self.func.operands.size(v0) < 8 {
             let wide = self.pseudo(8, false);
             self.zero_extend(v0, wide);
             v0 = wide;
@@ -1076,7 +992,7 @@ impl MirGenerator<'_> {
             slot
         };
 
-        let v1 = self.operands.reg(reg, self.operands.size(v0));
+        let v1 = self.func.operands.reg(reg, self.func.operands.size(v0));
         self.mov_scalar(reg.is_xmm(), v0, v1);
     }
 
@@ -1090,7 +1006,7 @@ impl MirGenerator<'_> {
         let size = (size_of(ty) - idx * 8).min(8);
 
         if is_scalar_type(ty) {
-            let v0 = self.operands.reg(reg, size);
+            let v0 = self.func.operands.reg(reg, size);
             self.mov_scalar(reg.is_xmm(), v0, value);
             return;
         }
@@ -1098,11 +1014,11 @@ impl MirGenerator<'_> {
         let part = self.part_of(value, idx * 8, size);
 
         if matches!(size, 1 | 2 | 4 | 8) {
-            let v0 = self.operands.reg(reg, size);
+            let v0 = self.func.operands.reg(reg, size);
             self.mov_scalar(reg.is_xmm(), v0, part);
         } else {
             let slot = self.eightbyte_slot();
-            let v0 = self.operands.reg(reg, 8);
+            let v0 = self.func.operands.reg(reg, 8);
             self.mov_scalar(reg.is_xmm(), v0, slot);
             self.copy_bytes(slot, part, size);
         }
@@ -1110,10 +1026,10 @@ impl MirGenerator<'_> {
 
     fn eightbyte_slot(&mut self) -> OperandId {
         let slot = self
-            .function
+            .state
             .eightbyte_slot
             .unwrap_or_else(|| self.stack_slot(8, 8));
-        self.function.eightbyte_slot = Some(slot);
+        self.state.eightbyte_slot = Some(slot);
         slot
     }
 
@@ -1123,7 +1039,7 @@ impl MirGenerator<'_> {
 
         if is_scalar_type(&ty) && !is_fp_type(&ty) {
             // Reading all of an eightbyte is only safe from a register.
-            let v0 = if self.operands.is_memory(v0) && size_of(&ty) < 8 {
+            let v0 = if self.func.operands.is_memory(v0) && size_of(&ty) < 8 {
                 let whole = self.pseudo(size_of(&ty), false);
                 self.mov(v0, whole);
                 whole
@@ -1136,8 +1052,8 @@ impl MirGenerator<'_> {
         }
 
         self.emit(Op::PushBytes(stack_arg_size(&ty)));
-        let rsp = self.operands.reg(Register::Rsp, 8);
-        let v1 = self.operands.mem(rsp, 0, size_of(&ty));
+        let rsp = self.func.operands.reg(Register::Rsp, 8);
+        let v1 = self.func.operands.mem(rsp, 0, size_of(&ty));
         self.copy(&ty, v0, v1);
     }
 
@@ -1154,8 +1070,7 @@ impl MirGenerator<'_> {
         let locs = self.assign_args(args, returns_in_memory as usize);
 
         let (stack, stack_size) = self.stack_layout(&locs.stack);
-        let stack_end =
-            stack_size.next_multiple_of(self.function.frame_alignment);
+        let stack_end = stack_size.next_multiple_of(self.func.alignment);
 
         // Either the name of a function, or a register which points to one.
         let is_direct = matches!(&self.air[func],
@@ -1176,7 +1091,7 @@ impl MirGenerator<'_> {
 
         if returns_in_memory && let Some(dst) = dst {
             let v0 = self.operand(dst);
-            let rdi = self.operands.reg(Register::Rdi, 8);
+            let rdi = self.func.operands.reg(Register::Rdi, 8);
             self.emit_binary(Binary::Lea, v0, rdi);
             used.push(Register::Rdi);
         }
@@ -1194,8 +1109,8 @@ impl MirGenerator<'_> {
         // These are also told how many vector registers are used.
         if is_variadic {
             let nr_fp = used.iter().filter(|reg| reg.is_xmm()).count();
-            let nr_fp = self.operands.imm(nr_fp as u64, 4);
-            let eax = self.operands.reg(Register::Rax, 4);
+            let nr_fp = self.func.operands.imm(nr_fp as u64, 4);
+            let eax = self.func.operands.reg(Register::Rax, 4);
             self.mov(nr_fp, eax);
             used.push(Register::Rax);
         }
@@ -1252,10 +1167,10 @@ impl MirGenerator<'_> {
         let mut regs: Vec<Register> = locs.iter().map(|loc| loc.1).collect();
 
         if regs.is_empty() {
-            let ptr = self.function.return_ptr.unwrap();
-            let v1 = self.operands.mem(ptr, 0, size_of(ty));
+            let ptr = self.state.return_ptr.unwrap();
+            let v1 = self.func.operands.mem(ptr, 0, size_of(ty));
             self.copy_bytes(v0, v1, size_of(ty));
-            let rax = self.operands.reg(Register::Rax, 8);
+            let rax = self.func.operands.reg(Register::Rax, 8);
             self.mov(ptr, rax);
             regs.push(Register::Rax);
         } else {
@@ -1276,8 +1191,8 @@ impl MirGenerator<'_> {
         value: Option<OperandId>,
         expected: Option<OperandId>,
     ) -> Option<OperandId> {
-        let size = self.operands.size(object);
-        let rax = self.operands.reg(Register::Rax, size);
+        let size = self.func.operands.size(object);
+        let rax = self.func.operands.reg(Register::Rax, size);
         let Some(value) = value else {
             return Some(object);
         };
@@ -1287,7 +1202,7 @@ impl MirGenerator<'_> {
         }
 
         if let Some(expected) = expected {
-            let rcx = self.operands.reg(Register::Rcx, size);
+            let rcx = self.func.operands.reg(Register::Rcx, size);
             self.mov(expected, rax);
             self.mov(value, rcx);
             self.emit(Op::Locked(Locked::CompareExchange, rcx, object));
@@ -1302,6 +1217,331 @@ impl MirGenerator<'_> {
         };
         self.emit(Op::Locked(op, rax, object));
         Some(rax)
+    }
+
+    // Saves the argument registers which aren't used by named parameters.
+    fn save_arg_regs(&mut self, nr_gp: usize, nr_fp: usize) -> VarArgs {
+        let reg_save_area = self.stack_slot(REG_SAVE_SIZE, 16);
+        let gp_offset = nr_gp * 8;
+        let fp_offset = GP_SAVE_SIZE + nr_fp * 16;
+
+        for (idx, reg) in GP_ARG_REGS.iter().enumerate().skip(nr_gp) {
+            let v0 = self.func.operands.reg(*reg, 8);
+            let v1 = self.part_of(reg_save_area, idx * 8, 8);
+            self.mov(v0, v1);
+        }
+
+        for (idx, reg) in FP_ARG_REGS.iter().enumerate().skip(nr_fp) {
+            let v0 = self.func.operands.reg(*reg, 8);
+            let v1 = self.part_of(reg_save_area, GP_SAVE_SIZE + idx * 16, 8);
+            self.mov_scalar(true, v0, v1);
+        }
+
+        VarArgs {
+            reg_save_area,
+            gp_offset,
+            fp_offset,
+            stack_offset: 0,
+        }
+    }
+
+    fn va_list_member(&mut self, list: OperandId, name: &str) -> OperandId {
+        let ty = as_base_type(&(abi().va_list_type)());
+        let TypeKind::Struct(def) = &ty.kind else {
+            unreachable!()
+        };
+        let member = def.member(name).unwrap();
+        self.func
+            .operands
+            .mem(list, member.offset as i32, size_of(&member.ty))
+    }
+
+    // Finds the arguments which this function was passed on the stack, giving
+    // a register and what they start at from it.
+    fn incoming_args(&mut self) -> (OperandId, usize) {
+        let rbp = self.func.operands.reg(Register::Rbp, 8);
+        if !self.is_frame_aligned() {
+            // They're above the return address and the saved rbp.
+            return (rbp, 16);
+        }
+
+        // What rsp was, which points at the return address.
+        let saved = self.func.operands.mem(rbp, 8, 8);
+        let base = self.pseudo(8, false);
+        self.mov(saved, base);
+        (base, 8)
+    }
+
+    fn incoming_arg(
+        &mut self,
+        (base, start): (OperandId, usize),
+        off: usize,
+        size: usize,
+    ) -> OperandId {
+        self.func.operands.mem(base, (start + off) as i32, size)
+    }
+
+    // Whether the frame is aligned to more than the caller makes sure of.
+    fn is_frame_aligned(&self) -> bool {
+        self.func.alignment > STACK_ALIGNMENT
+    }
+
+    fn va_start(&mut self, list: AirId) {
+        let list = self.operand(list);
+        let list = self.address_in_reg(list);
+        let var_args = self.state.var_args.as_ref().unwrap();
+        let (gp_offset, fp_offset) = (var_args.gp_offset, var_args.fp_offset);
+        let (stack_offset, area) =
+            (var_args.stack_offset, var_args.reg_save_area);
+
+        for (member, value) in
+            [("gp_offset", gp_offset), ("fp_offset", fp_offset)]
+        {
+            let v0 = self.func.operands.imm(value as u64, 4);
+            let v1 = self.va_list_member(list, member);
+            self.mov(v0, v1);
+        }
+
+        let base = self.incoming_args();
+        let stack = self.incoming_arg(base, stack_offset, 8);
+
+        for (member, value) in
+            [("overflow_arg_area", stack), ("reg_save_area", area)]
+        {
+            let address = self.pseudo(8, false);
+            self.emit_binary(Binary::Lea, value, address);
+            let v1 = self.va_list_member(list, member);
+            self.mov(address, v1);
+        }
+    }
+
+    // Copies an argument from where the registers were saved, or from the stack
+    // if there weren't enough registers left for all of it.
+    fn va_arg(&mut self, ty: &TypeRef, list: AirId, dst: AirId) {
+        let list = self.operand(list);
+        let list = self.address_in_reg(list);
+        let dst = self.operand(dst);
+        let classes = classify_arg(ty);
+        let on_stack = new_label(&mut self.next_label);
+        let end = new_label(&mut self.next_label);
+
+        // Each class, with the member and limit for its registers.
+        let kinds = [
+            (Class::Integer, "gp_offset", 8, GP_SAVE_SIZE),
+            (Class::Sse, "fp_offset", 16, REG_SAVE_SIZE),
+        ];
+
+        if !classes.is_empty() {
+            let mut offsets = Vec::new();
+
+            for (class, member, step, limit) in kinds {
+                let nr = classes.iter().filter(|c| **c == class).count();
+                let v0 = self.va_list_member(list, member);
+                let offset = self.pseudo(8, false);
+                if nr > 0 {
+                    self.zero_extend(v0, offset);
+                    let last =
+                        self.func.operands.imm((limit - nr * step) as u64, 8);
+                    self.cmp(last, offset);
+                    self.jcc(CondCode::Above, on_stack);
+                }
+                offsets.push(offset);
+            }
+
+            let area = self.va_list_member(list, "reg_save_area");
+            let base = self.pseudo(8, false);
+            self.mov(area, base);
+
+            for (idx, class) in classes.iter().enumerate() {
+                if !matches!(class, Class::Integer | Class::Sse) {
+                    continue;
+                }
+                let kind = (*class == Class::Sse) as usize;
+                let (_, _, step, _) = kinds[kind];
+                let address = self.pseudo(8, false);
+                self.mov(base, address);
+                self.emit_binary(Binary::Add, offsets[kind], address);
+                self.copy_arg_part(ty, address, dst, idx);
+                let step = self.func.operands.imm(step as u64, 8);
+                self.emit_binary(Binary::Add, step, offsets[kind]);
+            }
+
+            for ((class, member, ..), offset) in kinds.into_iter().zip(offsets)
+            {
+                if classes.contains(&class) {
+                    let offset = self.low_bytes(offset, 4);
+                    let v1 = self.va_list_member(list, member);
+                    self.mov(offset, v1);
+                }
+            }
+
+            self.emit(Op::Jmp(end));
+            self.emit_label(on_stack);
+        }
+
+        let stack = self.va_list_member(list, "overflow_arg_area");
+        let address = self.pseudo(8, false);
+        self.mov(stack, address);
+
+        let align = alignment_of(ty);
+        if align > 8 {
+            let bias = self.func.operands.imm(align as u64 - 1, 8);
+            self.emit_binary(Binary::Add, bias, address);
+            let mask = self.func.operands.imm(-(align as i64) as u64, 8);
+            self.emit_binary(Binary::And, mask, address);
+        }
+
+        let v0 = self.func.operands.mem(address, 0, size_of(ty));
+        self.copy(ty, v0, dst);
+        let size = self.func.operands.imm(stack_arg_size(ty) as u64, 8);
+        self.emit_binary(Binary::Add, size, address);
+        self.mov(address, stack);
+        self.emit_label(end);
+    }
+
+    // Copies an eightbyte of an argument.
+    fn copy_arg_part(
+        &mut self,
+        ty: &TypeRef,
+        address: OperandId,
+        dst: OperandId,
+        idx: usize,
+    ) {
+        let size = (size_of(ty) - idx * 8).min(8);
+        let v0 = self.func.operands.mem(address, 0, size);
+
+        if is_scalar_type(ty) {
+            self.copy(ty, v0, dst);
+        } else {
+            let v1 = self.part_of(dst, idx * 8, size);
+            self.copy_bytes(v0, v1, size);
+        }
+    }
+
+    // Gives a place to every variable a debugger could ask about, even if it's
+    // never used.
+    fn place_variables(&mut self) {
+        let Some(mut debug) = self.debug.take() else {
+            return;
+        };
+
+        let mut function = debug
+            .functions
+            .iter_mut()
+            .find(|f| f.name == self.func.name);
+        for (length, offset) in function.iter_mut().flat_map(|f| &mut f.lengths)
+        {
+            self.state.variables.aliased.insert(length.clone());
+            let place = self.variable(&long_type(false), length, 8);
+            if let Operand::Mem(_, off) = self.func.operands[place] {
+                *offset = Some(off);
+            }
+        }
+        for variable in function.into_iter().flat_map(|f| &mut f.variables) {
+            let Storage::Stack(offset) = &mut variable.storage else {
+                continue;
+            };
+            self.state.variables.aliased.insert(variable.symbol.clone());
+            // What's kept for one of these is a pointer to it.
+            let ty = if has_variable_size(&variable.ty) {
+                pointer_type(&variable.ty)
+            } else {
+                variable.ty.clone()
+            };
+            let place =
+                self.variable(&ty, &variable.symbol, variable.alignment);
+            let Operand::Mem(_, off) = self.func.operands[place] else {
+                unreachable!()
+            };
+            *offset = Some(off);
+        }
+
+        self.debug = Some(debug);
+    }
+}
+
+impl<'a> Lower<'a> for MirGenerator<'a> {
+    type Function = Function;
+    type Test = Cond;
+
+    fn air(&self) -> &'a AirArena {
+        self.air
+    }
+
+    fn tables(&mut self) -> &mut Tables {
+        &mut self.tables
+    }
+
+    fn variables(&self) -> &Variables {
+        &self.state.variables
+    }
+
+    fn emit_label(&mut self, label: usize) {
+        self.func.code.push(Inst::Label(label));
+    }
+
+    fn emit_line(&mut self, line: Line) {
+        self.func.code.push(Inst::Line(line));
+    }
+
+    fn comparison(&mut self, op: &air::Op) -> Cond {
+        let (op, ty, lhs, rhs) = match op {
+            air::Op::Unary { src, .. } => return self.is_zero(*src),
+            air::Op::Binary {
+                op, ty, lhs, rhs, ..
+            } => (op, ty, *lhs, *rhs),
+            _ => unreachable!(),
+        };
+        let v0 = self.operand(lhs);
+        let v1 = self.operand(rhs);
+        let is_fp = self.is_fp(lhs);
+        let is_signed = is_signed(ty) && !is_fp;
+
+        // With a NaN the flags are the same as for less than, so floating point
+        // numbers are only ever tested for being greater.
+        let (v0, v1, op) = match op {
+            BinaryOp::Less if is_fp => (v1, v0, &BinaryOp::Greater),
+            BinaryOp::LessOrEq if is_fp => (v1, v0, &BinaryOp::GreaterOrEq),
+            _ => (v0, v1, op),
+        };
+        if is_fp {
+            self.cmp_fp(&self.operand_type(lhs), v0, v1);
+        } else {
+            self.cmp(v1, v0);
+        }
+
+        Cond::Code(match op {
+            BinaryOp::Equal if is_fp => return Cond::FpEqual,
+            BinaryOp::NotEq if is_fp => return Cond::FpNotEqual,
+            BinaryOp::Equal => CondCode::Eq,
+            BinaryOp::NotEq => CondCode::NotEq,
+            BinaryOp::Less if is_signed => CondCode::Less,
+            BinaryOp::Less => CondCode::Below,
+            BinaryOp::LessOrEq if is_signed => CondCode::LessOrEq,
+            BinaryOp::LessOrEq => CondCode::BelowOrEq,
+            BinaryOp::Greater if is_signed => CondCode::Greater,
+            BinaryOp::Greater => CondCode::Above,
+            BinaryOp::GreaterOrEq if is_signed => CondCode::GreaterOrEq,
+            BinaryOp::GreaterOrEq => CondCode::AboveOrEq,
+            _ => unreachable!(),
+        })
+    }
+
+    fn jump_when(&mut self, cond: Cond, when: bool, label: AirId) {
+        let label = self.label(label);
+        match if when { cond } else { cond.negated() } {
+            Cond::Code(code) => self.jcc(code, label),
+            Cond::FpEqual => {
+                let is_nan = new_label(&mut self.next_label);
+                self.jcc(CondCode::Parity, is_nan);
+                self.jcc(CondCode::Eq, label);
+                self.emit_label(is_nan);
+            }
+            Cond::FpNotEqual => {
+                self.jcc(CondCode::NotEq, label);
+                self.jcc(CondCode::Parity, label);
+            }
+        }
     }
 
     fn op(&mut self, op: &air::Op) {
@@ -1387,15 +1627,15 @@ impl MirGenerator<'_> {
                 self.copy(ty, v0, v1);
             }
             air::Op::GetStack { dst } => {
-                let rsp = self.operands.reg(Register::Rsp, 8);
+                let rsp = self.func.operands.reg(Register::Rsp, 8);
                 let v0 = self.operand(*dst);
                 self.mov(rsp, v0);
             }
             air::Op::SetStack { src } => {
-                let rsp = self.operands.reg(Register::Rsp, 8);
+                let rsp = self.func.operands.reg(Register::Rsp, 8);
                 let v0 = self.operand(*src);
                 self.mov(v0, rsp);
-                self.function.moves_stack = true;
+                self.func.moves_stack = true;
             }
             air::Op::GetAddr { src, dst, .. } => {
                 let v0 = self.operand(*src);
@@ -1428,272 +1668,32 @@ impl MirGenerator<'_> {
         }
     }
 
-    // Saves the argument registers which aren't used by named parameters.
-    fn save_arg_regs(&mut self, nr_gp: usize, nr_fp: usize) -> VarArgs {
-        let reg_save_area = self.stack_slot(REG_SAVE_SIZE, 16);
-        let gp_offset = nr_gp * 8;
-        let fp_offset = GP_SAVE_SIZE + nr_fp * 16;
-
-        for (idx, reg) in GP_ARG_REGS.iter().enumerate().skip(nr_gp) {
-            let v0 = self.operands.reg(*reg, 8);
-            let v1 = self.part_of(reg_save_area, idx * 8, 8);
-            self.mov(v0, v1);
-        }
-
-        for (idx, reg) in FP_ARG_REGS.iter().enumerate().skip(nr_fp) {
-            let v0 = self.operands.reg(*reg, 8);
-            let v1 = self.part_of(reg_save_area, GP_SAVE_SIZE + idx * 16, 8);
-            self.mov_scalar(true, v0, v1);
-        }
-
-        VarArgs {
-            reg_save_area,
-            gp_offset,
-            fp_offset,
-            stack_offset: 0,
-        }
-    }
-
-    fn va_list_member(&mut self, list: OperandId, name: &str) -> OperandId {
-        let ty = as_base_type(&(abi().va_list_type)());
-        let TypeKind::Struct(def) = &ty.kind else {
-            unreachable!()
-        };
-        let member = def.member(name).unwrap();
-        self.operands
-            .mem(list, member.offset as i32, size_of(&member.ty))
-    }
-
-    // Finds the arguments which this function was passed on the stack, giving
-    // a register and what they start at from it.
-    fn incoming_args(&mut self) -> (OperandId, usize) {
-        let rbp = self.operands.reg(Register::Rbp, 8);
-        if !self.is_frame_aligned() {
-            // They're above the return address and the saved rbp.
-            return (rbp, 16);
-        }
-
-        // What rsp was, which points at the return address.
-        let saved = self.operands.mem(rbp, 8, 8);
-        let base = self.pseudo(8, false);
-        self.mov(saved, base);
-        (base, 8)
-    }
-
-    fn incoming_arg(
-        &mut self,
-        (base, start): (OperandId, usize),
-        off: usize,
-        size: usize,
-    ) -> OperandId {
-        self.operands.mem(base, (start + off) as i32, size)
-    }
-
-    // Whether the frame is aligned to more than the caller makes sure of.
-    fn is_frame_aligned(&self) -> bool {
-        self.function.frame_alignment > STACK_ALIGNMENT
-    }
-
-    fn va_start(&mut self, list: AirId) {
-        let list = self.operand(list);
-        let list = self.address_in_reg(list);
-        let var_args = self.function.var_args.as_ref().unwrap();
-        let (gp_offset, fp_offset) = (var_args.gp_offset, var_args.fp_offset);
-        let (stack_offset, area) =
-            (var_args.stack_offset, var_args.reg_save_area);
-
-        for (member, value) in
-            [("gp_offset", gp_offset), ("fp_offset", fp_offset)]
-        {
-            let v0 = self.operands.imm(value as u64, 4);
-            let v1 = self.va_list_member(list, member);
-            self.mov(v0, v1);
-        }
-
-        let base = self.incoming_args();
-        let stack = self.incoming_arg(base, stack_offset, 8);
-
-        for (member, value) in
-            [("overflow_arg_area", stack), ("reg_save_area", area)]
-        {
-            let address = self.pseudo(8, false);
-            self.emit_binary(Binary::Lea, value, address);
-            let v1 = self.va_list_member(list, member);
-            self.mov(address, v1);
-        }
-    }
-
-    // Copies an argument from where the registers were saved, or from the stack
-    // if there weren't enough registers left for all of it.
-    fn va_arg(&mut self, ty: &TypeRef, list: AirId, dst: AirId) {
-        let list = self.operand(list);
-        let list = self.address_in_reg(list);
-        let dst = self.operand(dst);
-        let classes = classify_arg(ty);
-        let on_stack = new_label(&mut self.next_label);
-        let end = new_label(&mut self.next_label);
-
-        // Each class, with the member and limit for its registers.
-        let kinds = [
-            (Class::Integer, "gp_offset", 8, GP_SAVE_SIZE),
-            (Class::Sse, "fp_offset", 16, REG_SAVE_SIZE),
-        ];
-
-        if !classes.is_empty() {
-            let mut offsets = Vec::new();
-
-            for (class, member, step, limit) in kinds {
-                let nr = classes.iter().filter(|c| **c == class).count();
-                let v0 = self.va_list_member(list, member);
-                let offset = self.pseudo(8, false);
-                if nr > 0 {
-                    self.zero_extend(v0, offset);
-                    let last = self.operands.imm((limit - nr * step) as u64, 8);
-                    self.cmp(last, offset);
-                    self.jcc(CondCode::Above, on_stack);
-                }
-                offsets.push(offset);
-            }
-
-            let area = self.va_list_member(list, "reg_save_area");
-            let base = self.pseudo(8, false);
-            self.mov(area, base);
-
-            for (idx, class) in classes.iter().enumerate() {
-                if !matches!(class, Class::Integer | Class::Sse) {
-                    continue;
-                }
-                let kind = (*class == Class::Sse) as usize;
-                let (_, _, step, _) = kinds[kind];
-                let address = self.pseudo(8, false);
-                self.mov(base, address);
-                self.emit_binary(Binary::Add, offsets[kind], address);
-                self.copy_arg_part(ty, address, dst, idx);
-                let step = self.operands.imm(step as u64, 8);
-                self.emit_binary(Binary::Add, step, offsets[kind]);
-            }
-
-            for ((class, member, ..), offset) in kinds.into_iter().zip(offsets)
-            {
-                if classes.contains(&class) {
-                    let offset = self.low_bytes(offset, 4);
-                    let v1 = self.va_list_member(list, member);
-                    self.mov(offset, v1);
-                }
-            }
-
-            self.emit(Op::Jmp(end));
-            self.emit_label(on_stack);
-        }
-
-        let stack = self.va_list_member(list, "overflow_arg_area");
-        let address = self.pseudo(8, false);
-        self.mov(stack, address);
-
-        let align = alignment_of(ty);
-        if align > 8 {
-            let bias = self.operands.imm(align as u64 - 1, 8);
-            self.emit_binary(Binary::Add, bias, address);
-            let mask = self.operands.imm(-(align as i64) as u64, 8);
-            self.emit_binary(Binary::And, mask, address);
-        }
-
-        let v0 = self.operands.mem(address, 0, size_of(ty));
-        self.copy(ty, v0, dst);
-        let size = self.operands.imm(stack_arg_size(ty) as u64, 8);
-        self.emit_binary(Binary::Add, size, address);
-        self.mov(address, stack);
-        self.emit_label(end);
-    }
-
-    // Copies an eightbyte of an argument.
-    fn copy_arg_part(
-        &mut self,
-        ty: &TypeRef,
-        address: OperandId,
-        dst: OperandId,
-        idx: usize,
-    ) {
-        let size = (size_of(ty) - idx * 8).min(8);
-        let v0 = self.operands.mem(address, 0, size);
-
-        if is_scalar_type(ty) {
-            self.copy(ty, v0, dst);
-        } else {
-            let v1 = self.part_of(dst, idx * 8, size);
-            self.copy_bytes(v0, v1, size);
-        }
-    }
-
-    // Gives a place to every variable a debugger could ask about, even if it's
-    // never used.
-    fn place_variables(&mut self, name: &str) {
-        let Some(mut debug) = self.debug.take() else {
-            return;
-        };
-
-        let mut function = debug.functions.iter_mut().find(|f| f.name == name);
-        for (length, offset) in function.iter_mut().flat_map(|f| &mut f.lengths)
-        {
-            self.function.variables.aliased.insert(length.clone());
-            let place = self.variable(&long_type(false), length, 8);
-            if let Operand::Mem(_, off) = self.operands[place] {
-                *offset = Some(off);
-            }
-        }
-        for variable in function.into_iter().flat_map(|f| &mut f.variables) {
-            let Storage::Stack(offset) = &mut variable.storage else {
-                continue;
-            };
-            self.function
-                .variables
-                .aliased
-                .insert(variable.symbol.clone());
-            // What's kept for one of these is a pointer to it.
-            let ty = if has_variable_size(&variable.ty) {
-                pointer_type(&variable.ty)
-            } else {
-                variable.ty.clone()
-            };
-            let place =
-                self.variable(&ty, &variable.symbol, variable.alignment);
-            let Operand::Mem(_, off) = self.operands[place] else {
-                unreachable!()
-            };
-            *offset = Some(off);
-        }
-
-        self.debug = Some(debug);
-    }
-
-    fn function(
-        &mut self,
-        name: &str,
-        is_global: bool,
-        return_ty: &TypeRef,
-        alignment: usize,
-        params: &[AirId],
-        body: &[AirId],
-    ) {
-        self.function = FunctionState {
+    fn function(&mut self, function: &air::Function) -> Function {
+        let air::Function { params, body, .. } = function;
+        self.state = FunctionState {
             variables: Variables::new(self.air, params, body),
-            frame_alignment: alignment.max(STACK_ALIGNMENT),
             ..FunctionState::default()
         };
-        self.place_variables(name);
+        self.func = Function {
+            name: function.name.clone(),
+            is_global: function.is_global,
+            alignment: function.alignment.max(STACK_ALIGNMENT),
+            ..Function::default()
+        };
+        self.place_variables();
 
-        let returns_in_memory = is_returned_in_memory(return_ty);
+        let returns_in_memory = is_returned_in_memory(&function.return_ty);
 
         if returns_in_memory {
             let v0 = self.pseudo(8, false);
-            self.function.return_ptr = Some(v0);
-            let rdi = self.operands.reg(Register::Rdi, 8);
+            self.state.return_ptr = Some(v0);
+            let rdi = self.func.operands.reg(Register::Rdi, 8);
             self.mov(rdi, v0);
         }
 
         let locs = self.assign_args(params, returns_in_memory as usize);
 
-        self.function.var_args = uses_va_start(self.air, body).then(|| {
+        self.state.var_args = uses_va_start(self.air, body).then(|| {
             let nr_fp = locs.regs.iter().filter(|(r, ..)| r.is_xmm()).count();
             let nr_gp = locs.regs.len() - nr_fp + returns_in_memory as usize;
             self.save_arg_regs(nr_gp, nr_fp)
@@ -1715,65 +1715,16 @@ impl MirGenerator<'_> {
             }
         }
 
-        if let Some(var_args) = &mut self.function.var_args {
+        if let Some(var_args) = &mut self.state.var_args {
             var_args.stack_offset = stack_size;
         }
 
-        let mut ops = body.iter().copied().peekable();
-        while let Some(id) = ops.next() {
-            let next = ops.peek().copied();
-            let variables = &self.function.variables;
-            if let Some((op, when, label)) =
-                as_compare_and_jump(self.air, id, next, variables)
-            {
-                let cond = self.comparison(op);
-                self.jump_when(cond, when, label);
-                ops.next();
-            } else {
-                self.lower_node(id);
-            }
-        }
+        self.body(body);
 
-        let state = std::mem::take(&mut self.function);
-        let mut func = Function {
-            name: name.to_owned(),
-            is_global,
-            stack: -state.stack_top as usize,
-            alignment: state.frame_alignment,
-            moves_stack: state.moves_stack,
-            saved: Vec::new(),
-            pseudos: state.pseudos,
-            operands: std::mem::take(&mut self.operands),
-            code: state.code,
-        };
+        let mut func = std::mem::take(&mut self.func);
         allocate(&mut func);
         fixup(&mut func, self.debug.is_some());
-        self.objects.push(Object::Function(func));
-    }
-
-    fn lower_node(&mut self, node: AirId) {
-        match &self.air[node] {
-            Air::Object(air::Object::Function {
-                name,
-                global,
-                return_ty,
-                alignment,
-                params,
-                air,
-                ..
-            }) => {
-                self.function(name, *global, return_ty, *alignment, params, air)
-            }
-            Air::Object(data) => {
-                self.objects.push(Object::Data(Data::new(self.air, data)))
-            }
-            Air::Meta(air::Meta::Label(idx)) => self.emit_label(*idx),
-            Air::Meta(air::Meta::Line(line)) => {
-                self.function.code.push(Inst::Line(*line))
-            }
-            Air::Op(op) => self.op(op),
-            _ => unreachable!(),
-        }
+        func
     }
 }
 
@@ -1781,21 +1732,14 @@ pub fn lower(mut stage: AirStage) -> Program {
     ssa::remove_phis(&mut stage);
     let mut generator = MirGenerator {
         air: &stage.air,
-        function: FunctionState::default(),
-        operands: Operands::default(),
-        objects: Vec::new(),
+        func: Function::default(),
+        state: FunctionState::default(),
         next_label: stage.air.next_label,
         tables: Tables::default(),
         debug: stage.debug,
     };
-    for id in &stage.air.top_level {
-        generator.lower_node(*id);
-    }
-
-    let mut objects = generator.objects;
-    objects.extend(generator.tables.into_objects());
     Program {
-        objects,
+        objects: generator.objects(),
         debug: generator.debug,
     }
 }

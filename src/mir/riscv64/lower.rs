@@ -31,13 +31,12 @@ use crate::air::{
     self, Air, AirArena, AirId, AirStage, AtomicOp, MemoryOrder, UnaryOp,
 };
 use crate::ast::BinaryOp;
-use crate::mir::addressing::{
-    Variables, as_compare_and_jump, pseudo_name, uses_va_start,
-};
+use crate::mir::addressing::{Variables, pseudo_name, uses_va_start};
 use crate::mir::data::{
-    Data, Init, Object, Tables, bounds_alignment, is_purecap, symbol_name,
+    Init, Tables, bounds_alignment, is_purecap, symbol_name,
 };
-use crate::mir::switches::{Step, Switch};
+use crate::mir::lower::Lower;
+use crate::mir::switches::{self, Step};
 use crate::types::{
     TypeKind, TypeRef, alignment_of, as_base_type, char_type, fits_in_register,
     has_pointer, int_type, is_char_type, is_float_type, is_fp_type,
@@ -80,15 +79,9 @@ pub struct FunctionState {
     pub return_ptr: Option<Reg>,
     // The capability for the arguments on the stack, if it's needed.
     pub args_ptr: Option<Reg>,
-    pub reserved: usize,
-    pub outgoing: usize,
-    pub stack: usize,
-    pub alignment: usize,
-    pub code: Vec<Inst>,
     // The instructions which copy sp, and need to add what outgoing turns out to
     // be, or subtract it.
     stack_copies: Vec<(usize, i64)>,
-    pseudos: Vec<Pseudo>,
 }
 
 pub struct MirGenerator<'a> {
@@ -97,8 +90,9 @@ pub struct MirGenerator<'a> {
     // The size of a pointer, and so how much of an integer register is used.
     pub word: usize,
     pub air: &'a AirArena,
-    pub function: FunctionState,
-    objects: Vec<Object<Function>>,
+    // The function being made.
+    pub func: Function,
+    pub state: FunctionState,
     next_label: usize,
     tables: Tables,
 }
@@ -117,28 +111,18 @@ fn extend(value: u64, ty: &TypeRef) -> i64 {
 
 impl<'a> MirGenerator<'a> {
     pub fn emit(&mut self, op: Op) {
-        self.function.code.push(Inst::Op(op));
+        self.func.code.push(Inst::Op(op));
     }
 
     // What's below this on the stack is for the arguments of calls.
     fn copy_stack(&mut self, dst: Reg, src: Reg, sign: i64) {
-        self.function
-            .stack_copies
-            .push((self.function.code.len(), sign));
+        self.state.stack_copies.push((self.func.code.len(), sign));
         self.emit(Op::PtrAddImm(dst, src, 0));
     }
 
-    fn emit_label(&mut self, label: usize) {
-        self.function.code.push(Inst::Label(label));
-    }
-
-    fn label(&self, id: AirId) -> usize {
-        self.air.label(id).unwrap()
-    }
-
     fn pseudo(&mut self, size: usize, is_fp: bool) -> Reg {
-        self.function.pseudos.push(Pseudo { size, is_fp });
-        Reg::Pseudo(self.function.pseudos.len() - 1)
+        self.func.pseudos.push(Pseudo { size, is_fp });
+        Reg::Pseudo(self.func.pseudos.len() - 1)
     }
 
     pub fn int_pseudo(&mut self) -> Reg {
@@ -151,18 +135,6 @@ impl<'a> MirGenerator<'a> {
         } else {
             self.int_pseudo()
         }
-    }
-
-    pub fn operand_type(&self, id: AirId) -> TypeRef {
-        self.air.operand_type(id)
-    }
-
-    fn is_fp(&self, id: AirId) -> bool {
-        is_fp_type(&self.operand_type(id))
-    }
-
-    fn is_long_double(&self, id: AirId) -> bool {
-        is_long_double_type(&self.operand_type(id))
     }
 
     pub fn load_imm(&mut self, value: i64) -> Reg {
@@ -242,7 +214,7 @@ impl<'a> MirGenerator<'a> {
     }
 
     pub fn stack_slot(&mut self, size: usize, alignment: usize) -> Address {
-        let stack = &mut self.function.stack;
+        let stack = &mut self.func.stack;
         *stack = (*stack + size).next_multiple_of(alignment);
         Address::new(FP, -(*stack as i64))
     }
@@ -273,17 +245,17 @@ impl<'a> MirGenerator<'a> {
                 name,
                 alignment,
             } => {
-                if let Some(place) = self.function.places.get(name) {
+                if let Some(place) = self.state.places.get(name) {
                     return place.clone();
                 }
                 let is_in_reg = fits_in_register(ty)
-                    && !self.function.variables.aliased.contains(name);
+                    && !self.state.variables.aliased.contains(name);
                 let place = if is_in_reg {
                     Place::Reg(self.pseudo_for(ty))
                 } else {
                     Place::Memory(self.object_slot(ty, *alignment))
                 };
-                self.function.places.insert(name.clone(), place.clone());
+                self.state.places.insert(name.clone(), place.clone());
                 place
             }
             air::Operand::ThreadLocal(_, name) if abi().has_thread_table => {
@@ -676,7 +648,7 @@ impl<'a> MirGenerator<'a> {
     // What a pointer points at.
     fn pointee(&mut self, ptr: AirId) -> Address {
         if let Some(address) = pseudo_name(self.air, ptr)
-            .and_then(|name| self.function.pointees.get(name))
+            .and_then(|name| self.state.pointees.get(name))
         {
             return address.clone();
         }
@@ -698,7 +670,7 @@ impl<'a> MirGenerator<'a> {
     fn get_addr(&mut self, src: AirId, dst: AirId) {
         let mut address = self.address_of(src);
         let is_contained = pseudo_name(self.air, dst)
-            .is_some_and(|name| self.function.contained.contains(name));
+            .is_some_and(|name| self.state.contained.contains(name));
         // Anything else already has bounds.
         if pseudo_name(self.air, src).is_some() && !is_contained {
             let size = size_of(&self.operand_type(src));
@@ -710,9 +682,9 @@ impl<'a> MirGenerator<'a> {
     // Points a variable at something in memory.
     fn set_pointee(&mut self, ptr: AirId, address: Address) {
         if let Some(name) = pseudo_name(self.air, ptr)
-            && self.function.variables.foldable.contains(name)
+            && self.state.variables.foldable.contains(name)
         {
-            self.function.pointees.insert(name.to_string(), address);
+            self.state.pointees.insert(name.to_string(), address);
             return;
         }
 
@@ -954,29 +926,6 @@ impl<'a> MirGenerator<'a> {
         }
     }
 
-    // Does a comparison, returning when it's true.
-    fn comparison(&mut self, op: &air::Op) -> Test {
-        let (op, ty, lhs, rhs) = match op {
-            air::Op::Unary { src, .. } => return self.is_zero(*src),
-            air::Op::Binary {
-                op, ty, lhs, rhs, ..
-            } => (op, ty, *lhs, *rhs),
-            _ => unreachable!(),
-        };
-        match op {
-            BinaryOp::Equal => self.is_equal(lhs, rhs),
-            BinaryOp::NotEq => {
-                let (cond, v0, v1) = self.is_equal(lhs, rhs);
-                (cond.negated(), v0, v1)
-            }
-            BinaryOp::Less => self.is_less(ty, lhs, rhs, false),
-            BinaryOp::LessOrEq => self.is_less(ty, lhs, rhs, true),
-            BinaryOp::Greater => self.is_less(ty, rhs, lhs, false),
-            BinaryOp::GreaterOrEq => self.is_less(ty, rhs, lhs, true),
-            _ => unreachable!(),
-        }
-    }
-
     fn store_test(&mut self, (cond, lhs, rhs): Test, dst: AirId) {
         let target = self.target(dst);
 
@@ -1009,16 +958,6 @@ impl<'a> MirGenerator<'a> {
         self.set(dst, target);
     }
 
-    fn branch_when(
-        &mut self,
-        (cond, lhs, rhs): Test,
-        when: bool,
-        label: AirId,
-    ) {
-        let cond = if when { cond } else { cond.negated() };
-        self.branch((cond, lhs, rhs), self.label(label));
-    }
-
     fn branch(&mut self, (cond, lhs, rhs): Test, label: usize) {
         self.emit(Op::Branch {
             cond,
@@ -1036,18 +975,18 @@ impl<'a> MirGenerator<'a> {
         default: AirId,
     ) {
         let value = self.value_as(expr, ty);
-        let switch = Switch {
-            is_signed: is_signed(ty),
-            // An address in a table would have to be a capability.
-            has_tables: !self.is_purecap,
-            default: self.label(default),
-        };
-        let cases = cases
-            .iter()
-            .map(|(value, label)| (*value, self.label(*label)))
-            .collect();
+        // An address in a table would have to be a capability.
+        let has_tables = !self.is_purecap;
+        let steps = switches::plan(
+            self.air,
+            ty,
+            cases,
+            default,
+            has_tables,
+            &mut self.next_label,
+        );
 
-        for step in switch.plan(cases, &mut self.next_label) {
+        for step in steps {
             match step {
                 Step::IfEqual(case, label) => {
                     let case = self.load_imm(extend(case, ty));
@@ -1055,7 +994,7 @@ impl<'a> MirGenerator<'a> {
                 }
                 Step::IfAtLeast(case, label) => {
                     let case = self.load_imm(extend(case, ty));
-                    let cond = if switch.is_signed {
+                    let cond = if is_signed(ty) {
                         Cond::GreaterOrEq
                     } else {
                         Cond::GreaterOrEqUnsigned
@@ -1215,6 +1154,54 @@ impl<'a> MirGenerator<'a> {
             self.set(dst, target);
         }
     }
+}
+
+impl<'a> Lower<'a> for MirGenerator<'a> {
+    type Function = Function;
+    type Test = Test;
+
+    fn air(&self) -> &'a AirArena {
+        self.air
+    }
+
+    fn tables(&mut self) -> &mut Tables {
+        &mut self.tables
+    }
+
+    fn variables(&self) -> &Variables {
+        &self.state.variables
+    }
+
+    fn emit_label(&mut self, label: usize) {
+        self.func.code.push(Inst::Label(label));
+    }
+
+    fn jump_when(&mut self, (cond, lhs, rhs): Test, when: bool, label: AirId) {
+        let cond = if when { cond } else { cond.negated() };
+        self.branch((cond, lhs, rhs), self.label(label));
+    }
+
+    fn comparison(&mut self, op: &air::Op) -> Test {
+        let (op, ty, lhs, rhs) = match op {
+            air::Op::Unary { src, .. } => return self.is_zero(*src),
+            air::Op::Binary {
+                op, ty, lhs, rhs, ..
+            } => (op, ty, *lhs, *rhs),
+            _ => unreachable!(),
+        };
+        match op {
+            BinaryOp::Equal => self.is_equal(lhs, rhs),
+            BinaryOp::NotEq => {
+                let (cond, v0, v1) = self.is_equal(lhs, rhs);
+                (cond.negated(), v0, v1)
+            }
+            BinaryOp::Less => self.is_less(ty, lhs, rhs, false),
+            BinaryOp::LessOrEq => self.is_less(ty, lhs, rhs, true),
+            BinaryOp::Greater => self.is_less(ty, rhs, lhs, false),
+            BinaryOp::GreaterOrEq => self.is_less(ty, rhs, lhs, true),
+            _ => unreachable!(),
+        }
+    }
 
     fn op(&mut self, op: &air::Op) {
         match op {
@@ -1342,7 +1329,7 @@ impl<'a> MirGenerator<'a> {
             air::Op::Jump(label) => self.emit(Op::Jump(self.label(*label))),
             air::Op::JumpIf { expr, when, label } => {
                 let is_zero = self.is_zero(*expr);
-                self.branch_when(is_zero, !when, *label);
+                self.jump_when(is_zero, !when, *label);
             }
             air::Op::Switch {
                 ty,
@@ -1363,15 +1350,8 @@ impl<'a> MirGenerator<'a> {
         }
     }
 
-    fn function(
-        &mut self,
-        name: String,
-        is_global: bool,
-        return_ty: &TypeRef,
-        alignment: usize,
-        params: &[AirId],
-        body: &[AirId],
-    ) {
+    fn function(&mut self, function: &air::Function) -> Function {
+        let air::Function { params, body, .. } = function;
         let variables = Variables::new(self.air, params, body);
         let (contained, bounds) = if self.is_purecap {
             let contained = find_contained(self.air, body, &variables.foldable);
@@ -1379,90 +1359,42 @@ impl<'a> MirGenerator<'a> {
         } else {
             (HashSet::new(), 1)
         };
-        let alignment = alignment.max(bounds);
+        let alignment = function.alignment.max(bounds);
         let is_aligned = alignment > STACK_ALIGNMENT;
-        self.function = FunctionState {
+        self.state = FunctionState {
             variables,
             contained,
+            ..FunctionState::default()
+        };
+        self.func = Function {
+            name: function.name.clone(),
+            is_global: function.is_global,
             alignment: alignment.max(STACK_ALIGNMENT),
             stack: if is_aligned {
                 (ALIGNED_FRAME_START * self.word).next_multiple_of(32)
             } else {
                 FRAME_START * self.word
             },
-            ..FunctionState::default()
+            word: self.word,
+            ..Function::default()
         };
 
         let is_variadic = uses_va_start(self.air, body);
-        self.receive_params(return_ty, params, is_variadic);
+        self.receive_params(&function.return_ty, params, is_variadic);
+        self.body(body);
 
-        let mut ops = body.iter().copied().peekable();
-        while let Some(id) = ops.next() {
-            let next = ops.peek().copied();
-            let variables = &self.function.variables;
-            if let Some((op, when, label)) =
-                as_compare_and_jump(self.air, id, next, variables)
-            {
-                let test = self.comparison(op);
-                self.branch_when(test, when, label);
-                ops.next();
-            } else {
-                self.lower_node(id);
+        let mut func = std::mem::take(&mut self.func);
+        func.has_args_ptr = self.state.args_ptr.is_some();
+        if !self.state.stack_copies.is_empty() {
+            func.outgoing = func.outgoing.next_multiple_of(func.alignment);
+        }
+        for (idx, sign) in &self.state.stack_copies {
+            if let Inst::Op(Op::PtrAddImm(_, _, off)) = &mut func.code[*idx] {
+                *off = sign * func.outgoing as i64;
             }
         }
-
-        let mut state = std::mem::take(&mut self.function);
-        if !state.stack_copies.is_empty() {
-            state.outgoing = state.outgoing.next_multiple_of(state.alignment);
-        }
-        for (idx, sign) in state.stack_copies {
-            if let Inst::Op(Op::PtrAddImm(_, _, off)) = &mut state.code[idx] {
-                *off = sign * state.outgoing as i64;
-            }
-        }
-        let mut func = Function {
-            name,
-            is_global,
-            code: state.code,
-            pseudos: state.pseudos,
-            stack: state.stack,
-            outgoing: state.outgoing,
-            reserved: state.reserved,
-            has_args_ptr: state.args_ptr.is_some(),
-            alignment: state.alignment,
-            word: self.word,
-            saved: Vec::new(),
-        };
         frame::finish(&mut func);
-        self.objects.push(Object::Function(func));
-    }
-
-    fn lower_node(&mut self, node: AirId) {
-        match &self.air[node] {
-            Air::Object(air::Object::Function {
-                name,
-                global,
-                return_ty,
-                alignment,
-                params,
-                air,
-                ..
-            }) => self.function(
-                name.clone(),
-                *global,
-                return_ty,
-                *alignment,
-                params,
-                air,
-            ),
-            Air::Object(data) => {
-                self.objects.push(Object::Data(Data::new(self.air, data)))
-            }
-            Air::Meta(air::Meta::Label(idx)) => self.emit_label(*idx),
-            Air::Meta(air::Meta::Line(_)) => {}
-            Air::Op(op) => self.op(op),
-            _ => unreachable!(),
-        }
+        func
     }
 }
 
@@ -1609,16 +1541,12 @@ pub fn lower(mut stage: AirStage) -> Program {
         is_purecap: is_purecap(),
         word: abi().pointer_size,
         air: &stage.air,
-        function: FunctionState::default(),
-        objects: Vec::new(),
+        func: Function::default(),
+        state: FunctionState::default(),
         next_label: stage.air.next_label,
         tables: Tables::default(),
     };
-    for id in &stage.air.top_level {
-        generator.lower_node(*id);
+    Program {
+        objects: generator.objects(),
     }
-
-    let mut objects = generator.objects;
-    objects.extend(generator.tables.into_objects());
-    Program { objects }
 }

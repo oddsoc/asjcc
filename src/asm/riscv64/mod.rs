@@ -26,7 +26,9 @@ use std::collections::BTreeSet;
 use std::fmt::{Display, Formatter, Result, Write};
 
 use crate::air::{AtomicOp, CapabilityOp};
-use crate::asm::syntax::{fmt_symbol, symbol_name, write_data, write_insts};
+use crate::asm::syntax::{
+    finish, fmt_symbol, symbol_name, write_function, write_insts, write_objects,
+};
 use crate::mir::data::{Object, is_purecap};
 use crate::mir::riscv64::mir::*;
 use crate::target::Code;
@@ -464,37 +466,22 @@ fn write_callee_names(out: &mut String, objects: &[Object<Function>]) {
     }
 }
 
-fn write_function(out: &mut String, func: &Function) {
-    let symbol = symbol_name(&func.name);
-    writeln!(out, "\t.text").unwrap();
-    if func.is_global {
-        writeln!(out, "\t.globl {symbol}").unwrap();
-    }
-    writeln!(out, "\t.balign 2").unwrap();
-    writeln!(out, "\t.type {symbol}, @function").unwrap();
-    writeln!(out, "{symbol}:").unwrap();
-    for inst in &func.code {
-        match inst {
-            Inst::Label(label) => writeln!(out, ".L{label}:").unwrap(),
-            Inst::Op(op) => write_insts(out, &fmt_op(op)),
-        }
-    }
-    writeln!(out, "\t.size {symbol}, .-{symbol}").unwrap();
-}
-
 impl Code for Program {
     fn emit(&self, filepath: &str) {
         let mut out = String::from("\t.option nopic\n\n");
         write_callee_names(&mut out, &self.objects);
-        for object in &self.objects {
-            match object {
-                Object::Function(func) => write_function(&mut out, func),
-                Object::Data(data) => write_data(&mut out, data),
-            }
-            out.push('\n');
-        }
-        out.push_str("\t.ident \"asjcc 0.1.0\"\n");
-        out.push_str("\t.section .note.GNU-stack,\"\",@progbits\n");
-        std::fs::write(filepath, out).unwrap();
+        write_objects(&mut out, &self.objects, |out, func| {
+            write_function(out, &func.name, func.is_global, |out| {
+                for inst in &func.code {
+                    match inst {
+                        Inst::Label(label) => {
+                            writeln!(out, ".L{label}:").unwrap()
+                        }
+                        Inst::Op(op) => write_insts(out, &fmt_op(op)),
+                    }
+                }
+            });
+        });
+        finish(out, filepath);
     }
 }

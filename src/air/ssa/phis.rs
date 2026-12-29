@@ -401,14 +401,11 @@ mod tests {
 
         fn var(&mut self, name: &str) -> AirId {
             let var = Operand::pseudo(int_type(true), name.to_string());
-            self.stage.air.alloc(Air::Operand(var))
+            self.stage.air.new_operand(var)
         }
 
         fn constant(&mut self, value: u64) -> AirId {
-            let ty = int_type(true);
-            self.stage
-                .air
-                .alloc(Air::Operand(Operand::Integer { ty, value }))
+            self.stage.air.new_integer(int_type(true), value)
         }
 
         fn label(&mut self, idx: usize) -> AirId {
@@ -423,7 +420,7 @@ mod tests {
         }
 
         fn op(&mut self, op: Op) {
-            let op = self.stage.air.alloc(Air::Op(op));
+            let op = self.stage.air.new_op(op);
             self.body.push(op);
         }
 
@@ -469,28 +466,24 @@ mod tests {
         }
 
         fn finish(&mut self) {
-            let func = Object::Function {
+            let func = Object::Function(Function {
                 name: "f".to_string(),
-                global: true,
+                is_global: true,
                 inlining: Inlining::IfShort,
                 is_inline_definition: false,
                 return_ty: int_type(true),
                 alignment: 1,
                 params: self.params.clone(),
-                air: std::mem::take(&mut self.body),
-            };
+                body: std::mem::take(&mut self.body),
+            });
             let func = self.stage.air.alloc(Air::Object(func));
             self.stage.air.top_level.push(func);
         }
 
         fn ops(&self) -> Vec<&Air> {
             let air = &self.stage.air;
-            let Air::Object(Object::Function { air: body, .. }) =
-                &air[air.top_level[0]]
-            else {
-                unreachable!()
-            };
-            body.iter().map(|id| &air[*id]).collect()
+            let function = air.function(air.top_level[0]).unwrap();
+            function.body.iter().map(|id| &air[*id]).collect()
         }
 
         fn nr_copies(&self) -> usize {

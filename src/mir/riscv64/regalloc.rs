@@ -118,29 +118,20 @@ pub enum Place {
 // Chooses where to keep each pseudo register, making room on the stack for any
 // which need it and for the registers which have to be saved.
 pub fn allocate(func: &mut Function) -> Vec<Place> {
-    let mut ops = Vec::with_capacity(func.code.len());
-    let mut flow = Vec::with_capacity(func.code.len());
-
-    for inst in &func.code {
-        let (info, next) = match inst {
-            Inst::Label(label) => (OpInfo::default(), Flow::Label(*label)),
-            Inst::Op(op) => {
-                let next = match op {
-                    Op::Jump(label) => Flow::Jump(vec![*label], false),
-                    Op::JumpReg(_, labels) => Flow::Jump(labels.clone(), false),
-                    Op::Branch { label, .. } => Flow::Jump(vec![*label], true),
-                    Op::Return(_) => Flow::Jump(Vec::new(), false),
-                    _ => Flow::Next,
-                };
-                (op_info(op), next)
-            }
-        };
-        ops.push(info);
-        flow.push(next);
-    }
-
-    let is_fp = func.pseudos.iter().map(|pseudo| pseudo.is_fp).collect();
-    let locations = regalloc::allocate(REGISTERS, ops, &flow, is_fp);
+    let code = func.code.iter().map(|inst| match inst {
+        Inst::Label(label) => (OpInfo::default(), Flow::Label(*label)),
+        Inst::Op(op) => {
+            let next = match op {
+                Op::Jump(label) => Flow::Jump(vec![*label], false),
+                Op::JumpReg(_, labels) => Flow::Jump(labels.clone(), false),
+                Op::Branch { label, .. } => Flow::Jump(vec![*label], true),
+                Op::Return(_) => Flow::Jump(Vec::new(), false),
+                _ => Flow::Next,
+            };
+            (op_info(op), next)
+        }
+    });
+    let locations = regalloc::allocate(REGISTERS, code, &func.pseudos);
 
     let mut stack = func.stack.next_multiple_of(func.word);
     let mut slots: Vec<Option<i64>> = vec![None; func.pseudos.len()];

@@ -42,15 +42,7 @@ const MAX_ONLY_CALL_SIZE: usize = 50;
 // The most bytes which its variables can take up on the stack.
 const MAX_STACK_SIZE: usize = 128;
 
-// A function which can be inlined.
-struct Callee {
-    params: Vec<AirId>,
-    body: Vec<AirId>,
-    return_ty: TypeRef,
-    alignment: usize,
-}
-
-impl Callee {
+impl Function {
     // Without a prototype, a call might not match the function.
     fn is_match(
         &self,
@@ -124,12 +116,7 @@ fn callees_first(air: &AirArena) -> Vec<AirId> {
     let functions: HashMap<&str, AirId> = air
         .top_level
         .iter()
-        .filter_map(|id| match &air[*id] {
-            Air::Object(Object::Function { name, .. }) => {
-                Some((name.as_str(), *id))
-            }
-            _ => None,
-        })
+        .filter_map(|id| Some((air.function(*id)?.name.as_str(), *id)))
         .collect();
 
     let mut order = Vec::new();
@@ -139,7 +126,7 @@ fn callees_first(air: &AirArena) -> Vec<AirId> {
         air.top_level.iter().rev().map(|id| (*id, false)).collect();
 
     while let Some((id, is_done)) = pending.pop() {
-        let Air::Object(Object::Function { air: body, .. }) = &air[id] else {
+        let Some(function) = air.function(id) else {
             continue;
         };
         if is_done {
@@ -147,7 +134,7 @@ fn callees_first(air: &AirArena) -> Vec<AirId> {
         } else if visited.insert(id) {
             pending.push((id, true));
             pending.extend(
-                called_names(air, body)
+                called_names(air, &function.body)
                     .filter_map(|name| functions.get(name))
                     .map(|id| (*id, false)),
             );
@@ -201,7 +188,7 @@ impl Copier<'_> {
     // Emits what a call does, instead of the call.
     fn call(
         mut self,
-        callee: &Callee,
+        callee: &Function,
         args: &[AirId],
         dst: Option<AirId>,
         body: &mut Vec<AirId>,
@@ -245,7 +232,7 @@ impl Copier<'_> {
 struct Inliner<'a> {
     air: &'a mut AirArena,
     // Only those which have already had what they call inlined.
-    callees: HashMap<String, Callee>,
+    callees: HashMap<String, Function>,
     // How many times each name is used.
     nr_uses: HashMap<String, usize>,
     nr_copies: usize,
@@ -288,30 +275,21 @@ impl Inliner<'_> {
         alignment
     }
 
-    fn can_inline(&self, id: AirId) -> bool {
-        let Air::Object(Object::Function {
-            name,
-            global,
-            inlining,
-            air: body,
-            ..
-        }) = &self.air[id]
-        else {
-            unreachable!()
-        };
-
-        let max_size = if !global && self.nr_uses.get(name) == Some(&1) {
-            MAX_ONLY_CALL_SIZE
-        } else if *inlining == Inlining::Preferred {
-            MAX_INLINE_SIZE
-        } else {
-            MAX_SIZE
-        };
+    fn can_inline(&self, function: &Function) -> bool {
+        let Function { name, body, .. } = function;
+        let max_size =
+            if !function.is_global && self.nr_uses.get(name) == Some(&1) {
+                MAX_ONLY_CALL_SIZE
+            } else if function.inlining == Inlining::Preferred {
+                MAX_INLINE_SIZE
+            } else {
+                MAX_SIZE
+            };
 
         // Only returning gives back the stack which an array uses.
         let needs_frame =
             |op: &Op| matches!(op, Op::VaStart { .. } | Op::GetStack { .. });
-        *inlining != Inlining::Never
+        function.inlining != Inlining::Never
             && size(self.air, body) <= max_size
             && stack_size(self.air, body) <= MAX_STACK_SIZE
             && !self.air.ops(body).any(needs_frame)
@@ -319,38 +297,13 @@ impl Inliner<'_> {
     }
 
     fn function(&mut self, id: AirId) {
-        let Air::Object(Object::Function { air, alignment, .. }) =
-            &mut self.air[id]
-        else {
-            unreachable!()
-        };
-        let (mut body, alignment) = (std::mem::take(air), *alignment);
-        let new_alignment = self.inline_calls(&mut body, alignment);
-        if let Air::Object(Object::Function { air, alignment, .. }) =
-            &mut self.air[id]
-        {
-            *air = body;
-            *alignment = new_alignment;
+        let mut function = self.air.function(id).unwrap().clone();
+        function.alignment =
+            self.inline_calls(&mut function.body, function.alignment);
+        if self.can_inline(&function) {
+            self.callees.insert(function.name.clone(), function.clone());
         }
-
-        if self.can_inline(id)
-            && let Air::Object(Object::Function {
-                name,
-                return_ty,
-                alignment,
-                params,
-                air,
-                ..
-            }) = &self.air[id]
-        {
-            let callee = Callee {
-                params: params.clone(),
-                body: air.clone(),
-                return_ty: return_ty.clone(),
-                alignment: *alignment,
-            };
-            self.callees.insert(name.clone(), callee);
-        }
+        self.air[id] = Air::Object(Object::Function(function));
     }
 }
 

@@ -86,31 +86,18 @@ fn reg_node(reg: Register) -> Option<NodeId> {
     GP_REGS.iter().chain(&XMM_REGS).position(|r| *r == reg)
 }
 
-// Finds what each instruction does with registers. A pseudo register's node is
-// its place in this list, after those for the registers.
-struct Nodes<'a> {
-    func: &'a Function,
-    pseudos: Vec<usize>,
-    nodes: HashMap<usize, NodeId>,
-}
-
-impl Nodes<'_> {
-    fn node(&mut self, operand: OperandId) -> Option<NodeId> {
-        match &self.func.operands[operand] {
-            Operand::Reg(reg) => reg_node(*reg),
-            Operand::Pseudo(id) => {
-                Some(*self.nodes.entry(*id).or_insert_with(|| {
-                    self.pseudos.push(*id);
-                    NR_REGS + self.pseudos.len() - 1
-                }))
-            }
+impl Function {
+    fn node(&self, operand: OperandId) -> Option<NodeId> {
+        match self.operands[operand] {
+            Operand::Reg(reg) => reg_node(reg),
+            Operand::Pseudo(id) => Some(NR_REGS + id),
             _ => None,
         }
     }
 
     // The registers used for an address are read even when writing to it.
-    fn address(&mut self, operand: OperandId, info: &mut OpInfo) {
-        let (base, index) = match self.func.operands[operand] {
+    fn address(&self, operand: OperandId, info: &mut OpInfo) {
+        let (base, index) = match self.operands[operand] {
             Operand::Mem(base, _) => (base, None),
             Operand::Idx { base, index, .. } => (base, Some(index)),
             _ => return,
@@ -119,17 +106,17 @@ impl Nodes<'_> {
         info.reads.extend(index.and_then(|index| self.node(index)));
     }
 
-    fn read(&mut self, operand: OperandId, info: &mut OpInfo) {
+    fn read(&self, operand: OperandId, info: &mut OpInfo) {
         info.reads.extend(self.node(operand));
         self.address(operand, info);
     }
 
-    fn write(&mut self, operand: OperandId, info: &mut OpInfo) {
+    fn write(&self, operand: OperandId, info: &mut OpInfo) {
         info.writes.extend(self.node(operand));
         self.address(operand, info);
     }
 
-    fn op_info(&mut self, op: &Op) -> OpInfo {
+    fn op_info(&self, op: &Op) -> OpInfo {
         let mut info = OpInfo::default();
         let regs = |regs: &[Register]| -> Vec<NodeId> {
             regs.iter().filter_map(|reg| reg_node(*reg)).collect()
@@ -197,8 +184,8 @@ impl Nodes<'_> {
             }
             Op::Setcc(_, dst) => {
                 // Only one byte is written, the rest is left as it was.
-                let is_whole = matches!(self.func.operands[*dst],
-                    Operand::Pseudo(id) if self.func.pseudos[id].size == 1);
+                let is_whole = matches!(self.operands[*dst],
+                    Operand::Pseudo(id) if self.pseudos[id].size == 1);
                 if !is_whole {
                     self.read(*dst, &mut info);
                 }
@@ -232,40 +219,27 @@ impl Nodes<'_> {
 // Chooses where to keep each pseudo register, making room on the stack for any
 // which need it, and finds the registers which have to be saved.
 pub fn allocate(func: &mut Function) {
-    let mut nodes = Nodes {
-        func,
-        pseudos: Vec::new(),
-        nodes: HashMap::new(),
-    };
-    let mut ops = Vec::with_capacity(func.code.len());
-    let mut flow = Vec::with_capacity(func.code.len());
-
-    for inst in &func.code {
-        ops.push(match inst {
-            Inst::Op(op) => nodes.op_info(op),
-            _ => OpInfo::default(),
-        });
-        flow.push(match inst {
-            Inst::Label(label) => Flow::Label(*label),
-            Inst::Op(Op::Jmp(label)) => Flow::Jump(vec![*label], false),
-            Inst::Op(Op::JmpIndirect(_, labels)) => {
-                Flow::Jump(labels.clone(), false)
-            }
-            Inst::Op(Op::Jcc(_, label)) => Flow::Jump(vec![*label], true),
-            Inst::Op(Op::Ret(_)) => Flow::Jump(Vec::new(), false),
-            _ => Flow::Next,
-        });
-    }
-
-    let pseudos = nodes.pseudos;
-    let is_fp = pseudos.iter().map(|id| func.pseudos[*id].is_fp).collect();
-    let locations = regalloc::allocate(REGISTERS, ops, &flow, is_fp);
+    let code = func.code.iter().map(|inst| match inst {
+        Inst::Label(label) => (OpInfo::default(), Flow::Label(*label)),
+        Inst::Op(op) => {
+            let next = match op {
+                Op::Jmp(label) => Flow::Jump(vec![*label], false),
+                Op::JmpIndirect(_, labels) => Flow::Jump(labels.clone(), false),
+                Op::Jcc(_, label) => Flow::Jump(vec![*label], true),
+                Op::Ret(_) => Flow::Jump(Vec::new(), false),
+                _ => Flow::Next,
+            };
+            (func.op_info(op), next)
+        }
+        _ => (OpInfo::default(), Flow::Next),
+    });
+    let locations = regalloc::allocate(REGISTERS, code, &func.pseudos);
 
     let rbp = func.operands.reg(Register::Rbp, 8);
     let mut slots: HashMap<usize, i32> = HashMap::new();
-    let mut places: HashMap<usize, Operand> = HashMap::new();
-    for (pseudo, location) in pseudos.into_iter().zip(locations) {
-        let place = match location {
+    let places: Vec<Operand> = locations
+        .into_iter()
+        .map(|location| match location {
             Location::Reg(node) => {
                 let reg = node_reg(node).unwrap();
                 if is_callee_saved(reg) && !func.saved.contains(&reg) {
@@ -280,9 +254,8 @@ pub fn allocate(func: &mut Function) {
                 });
                 Operand::Mem(rbp, off)
             }
-        };
-        places.insert(pseudo, place);
-    }
+        })
+        .collect();
 
     // The saved registers are pushed after making space for the rest.
     let saved_size = func.saved.len() * 8;
@@ -290,10 +263,8 @@ pub fn allocate(func: &mut Function) {
         (func.stack + saved_size).next_multiple_of(func.alignment) - saved_size;
 
     for operand in func.operands.iter_mut() {
-        if let Operand::Pseudo(id) = operand
-            && let Some(place) = places.get(id)
-        {
-            *operand = place.clone();
+        if let Operand::Pseudo(id) = operand {
+            *operand = places[*id].clone();
         }
     }
 }

@@ -25,7 +25,7 @@ use std::borrow::Cow;
 use std::fmt::Write;
 
 use crate::air::Section;
-use crate::mir::data::{Data, Init};
+use crate::mir::data::{Data, Init, Object};
 
 const OPERAND_COL: usize = 8;
 
@@ -109,7 +109,7 @@ fn write_init(out: &mut String, init: &Init, table: &str) {
     .unwrap();
 }
 
-pub fn write_data(out: &mut String, data: &Data) {
+fn write_data(out: &mut String, data: &Data) {
     let Data {
         name, inits, size, ..
     } = data;
@@ -154,4 +154,42 @@ pub fn write_data(out: &mut String, data: &Data) {
     if written < *size {
         writeln!(out, "\t.zero {}", size - written).unwrap();
     }
+}
+
+pub fn write_function(
+    out: &mut String,
+    name: &str,
+    is_global: bool,
+    write_body: impl FnOnce(&mut String),
+) {
+    let symbol = symbol_name(name);
+    writeln!(out, "\t.text").unwrap();
+    if is_global {
+        writeln!(out, "\t.globl {symbol}").unwrap();
+    }
+    writeln!(out, "\t.type {symbol}, @function").unwrap();
+    writeln!(out, "{symbol}:").unwrap();
+    write_body(out);
+    writeln!(out, "\t.size {symbol}, .-{symbol}").unwrap();
+}
+
+pub fn write_objects<F>(
+    out: &mut String,
+    objects: &[Object<F>],
+    mut write_function: impl FnMut(&mut String, &F),
+) {
+    for object in objects {
+        match object {
+            Object::Function(func) => write_function(out, func),
+            Object::Data(data) => write_data(out, data),
+        }
+        out.push('\n');
+    }
+}
+
+// Adds what goes at the end of every file, and saves it.
+pub fn finish(mut out: String, filepath: &str) {
+    out.push_str("\t.ident \"asjcc 0.1.0\"\n");
+    out.push_str("\t.section .note.GNU-stack,\"\",@progbits\n");
+    std::fs::write(filepath, out).unwrap();
 }

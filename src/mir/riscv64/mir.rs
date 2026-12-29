@@ -23,6 +23,7 @@
 
 use crate::air::{AtomicOp, CapabilityOp};
 use crate::mir::data;
+pub use crate::mir::regalloc::Pseudo;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Reg {
@@ -374,13 +375,7 @@ pub enum Inst {
     Label(usize),
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct Pseudo {
-    pub size: usize,
-    pub is_fp: bool,
-}
-
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Function {
     pub name: String,
     pub is_global: bool,

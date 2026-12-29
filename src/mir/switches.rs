@@ -21,6 +21,9 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
+use crate::air::{AirArena, AirId};
+use crate::types::{TypeRef, is_signed};
+
 // A jump table needs this many cases to be worthwhile, and no more than this
 // many entries for each of them.
 const MIN_TABLE_CASES: usize = 5;
@@ -40,51 +43,59 @@ pub enum Step {
     Label(usize),
 }
 
-pub struct Switch {
-    pub is_signed: bool,
-    pub has_tables: bool,
-    pub default: usize,
+// Works out how to find the case for a value of some type.
+pub fn plan(
+    air: &AirArena,
+    ty: &TypeRef,
+    cases: &[(u64, AirId)],
+    default: AirId,
+    has_tables: bool,
+    next_label: &mut usize,
+) -> Vec<Step> {
+    let label = |id: AirId| air.label(id).unwrap();
+    let mut cases: Vec<(u64, usize)> = cases
+        .iter()
+        .map(|(value, id)| (*value, label(*id)))
+        .collect();
+    // This puts them in order whether they're signed or not.
+    let bias = (is_signed(ty) as u64) << 63;
+    cases.sort_by_key(|(value, _)| value ^ bias);
+
+    let groups = if has_tables {
+        group_cases(&cases)
+    } else {
+        cases.chunks(1).collect()
+    };
+    let mut planner = Planner {
+        default: label(default),
+        next_label,
+        steps: Vec::new(),
+    };
+    planner.search(&groups);
+    planner.steps
 }
 
-impl Switch {
-    pub fn plan(
-        &self,
-        mut cases: Vec<(u64, usize)>,
-        next_label: &mut usize,
-    ) -> Vec<Step> {
-        // This puts them in order whether they're signed or not.
-        let bias = (self.is_signed as u64) << 63;
-        cases.sort_by_key(|(value, _)| value ^ bias);
+struct Planner<'a> {
+    default: usize,
+    next_label: &'a mut usize,
+    steps: Vec<Step>,
+}
 
-        let groups = if self.has_tables {
-            group_cases(&cases)
-        } else {
-            cases.chunks(1).collect()
-        };
-        let mut steps = Vec::new();
-        self.search(&groups, next_label, &mut steps);
-        steps
-    }
-
-    fn search(
-        &self,
-        groups: &[&[(u64, usize)]],
-        next_label: &mut usize,
-        steps: &mut Vec<Step>,
-    ) {
+impl Planner<'_> {
+    fn search(&mut self, groups: &[&[(u64, usize)]]) {
         if groups.len() > MAX_CASES_IN_TURN {
             let (low, high) = groups.split_at(groups.len() / 2);
-            let label = new_label(next_label);
-            steps.push(Step::IfAtLeast(high[0][0].0, label));
-            self.search(low, next_label, steps);
-            steps.push(Step::Label(label));
-            self.search(high, next_label, steps);
+            let label = new_label(self.next_label);
+            self.steps.push(Step::IfAtLeast(high[0][0].0, label));
+            self.search(low);
+            self.steps.push(Step::Label(label));
+            self.search(high);
             return;
         }
 
         for group in groups {
             if let [(case, label)] = group {
-                steps.push(Step::IfEqual(*case, *label));
+                self.steps.push(Step::IfEqual(*case, *label));
                 continue;
             }
             let first = group[0].0;
@@ -93,11 +104,11 @@ impl Switch {
             for (case, label) in *group {
                 labels[case.wrapping_sub(first) as usize] = *label;
             }
-            let next = new_label(next_label);
-            steps.push(Step::Table(first, labels, next));
-            steps.push(Step::Label(next));
+            let next = new_label(self.next_label);
+            self.steps.push(Step::Table(first, labels, next));
+            self.steps.push(Step::Label(next));
         }
-        steps.push(Step::Jump(self.default));
+        self.steps.push(Step::Jump(self.default));
     }
 }
 
