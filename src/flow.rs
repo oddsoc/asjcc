@@ -102,7 +102,7 @@ pub fn find_blocks(ops: &[Flow]) -> Vec<Block> {
 
 // Orders the blocks so that each comes before those it leads to, other than
 // when going round a loop. Those which can't be reached are left out.
-fn reverse_postorder(blocks: &[Block]) -> Vec<usize> {
+pub fn reverse_postorder(blocks: &[Block]) -> Vec<usize> {
     let mut visited = vec![false; blocks.len()];
     let mut order = Vec::with_capacity(blocks.len());
     // Each block being visited, and how many of its successors have been.

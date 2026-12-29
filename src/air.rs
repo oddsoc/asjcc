@@ -27,6 +27,7 @@ use crate::long_double::LongDouble;
 use crate::symtab::*;
 use crate::types::*;
 
+pub mod block_order;
 mod cfg;
 mod generate;
 pub mod inline;

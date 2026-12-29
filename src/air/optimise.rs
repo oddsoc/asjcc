@@ -82,6 +82,8 @@ optimisations! {
     keep_running_totals,
     step_addresses,
     use_conditional_moves,
+    // This is done after the others, by air::block_order.
+    reorder_blocks,
     eliminate_dead_stores,
     shorten_instructions,
 }

@@ -30,7 +30,7 @@ use std::process::Command;
 
 use crate::abi::set_abi;
 use crate::air::optimise::{Optimisations, optimise};
-use crate::air::{self, inline, rotate, ssa};
+use crate::air::{self, block_order, inline, rotate, ssa};
 use crate::errors::Error;
 use crate::expr::Folder;
 use crate::jumps::check_jumps;
@@ -116,6 +116,9 @@ Options:
                      Choose between two values without a branch
   --eliminate-dead-stores
                      Remove writes which are never read
+  --reorder-blocks   Put the code which is likely to run next after each
+                     branch, and what's unlikely to run at the end, unless -g
+                     is used
   --shorten-instructions
                      Use smaller instructions which do the same thing
   -o <output>        Write output to <output>
@@ -236,6 +239,8 @@ pub fn parse_args(args: &[String]) -> (Vec<PathBuf>, Config) {
         // A debugger couldn't find the variables of what was inlined.
         config.optimise.inline_functions = false;
         config.optimise.inline_longer_functions = false;
+        // Moving blocks would leave its scopes in the wrong places.
+        config.optimise.reorder_blocks = false;
     }
     if !config.target.has_conditional_moves() {
         config.optimise.use_conditional_moves = false;
@@ -420,6 +425,9 @@ fn codegen(files: &[PathBuf], config: &Config) {
         }
         ssa::build(&mut ir);
         optimise(&mut ir, &config.optimise);
+        if config.optimise.reorder_blocks {
+            block_order::run(&mut ir);
+        }
         if debug {
             println!("Air: {:#?}", ir);
         }

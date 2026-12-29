@@ -141,7 +141,7 @@ Every optimisation has its own option, and `-O1` and `-O2` turn on several at on
 
 `-O2` turns on everything. `-O1` leaves out [inlining longer functions](#inlining), which is the only optimisation that makes programs much larger, and takes the most time. With it, SQLite is 15% larger and takes about 30% longer to compile, for 3% to 5% more speed. Everything else tends to make programs smaller as well as faster, so there's no use for a level in between. `-O0` is the default. A level replaces whatever came before it, so other options for optimisations go after it.
 
-`-g` turns inlining off, because there's no way yet to describe where an inlined variable went. The other optimisations still run, but have less to do, for reasons given under [debug information](#debug-information).
+`-g` turns inlining off, because there's no way yet to describe where an inlined variable went. It turns [ordering blocks](#ordering-blocks) off too, as the debug information says where each scope starts and ends, and moving blocks around would put some of the code of one outside it. The other optimisations still run, but have less to do, for reasons given under [debug information](#debug-information).
 
 ## Targets and ABIs
 
@@ -707,7 +707,7 @@ The optimiser works on AIR in SSA form and leaves it in SSA form. It's off by de
 9. [running totals](#running-totals) (`--keep-running-totals`)
 10. [dead stores](#dead-stores) (`--eliminate-dead-stores`)
 
-When there's nothing left for those to do, [addresses are stepped](#stepped-addresses) (`--step-addresses`), and if that changes anything they all go again. Last of all, short branches become [conditional moves](#conditional-moves) (`--use-conditional-moves`). The x86-64 backend also has [shorter instructions](#shorter-instructions) (`--shorten-instructions`).
+When there's nothing left for those to do, [addresses are stepped](#stepped-addresses) (`--step-addresses`), and if that changes anything they all go again. Last of all, short branches become [conditional moves](#conditional-moves) (`--use-conditional-moves`). Once the phis have been taken out, the blocks are [put in order](#ordering-blocks) (`--reorder-blocks`). The x86-64 backend also has [shorter instructions](#shorter-instructions) (`--shorten-instructions`).
 
 They feed each other. Copy propagation puts a constant into a comparison, folding decides a jump with it, the code that can't be reached goes away, and then the stores it was reading are dead.
 
@@ -991,9 +991,36 @@ This comes last because the other passes learn a lot from branches, and nothing 
 
 It's only for x86-64. RISC-V has an extension for this, which isn't part of what asjcc compiles for.
 
+### Ordering blocks
+
+`src/air/block_order.rs` (`--reorder-blocks`) chooses the order of the blocks of each function. A jump which goes to the next block isn't needed, and a conditional one which isn't taken costs almost nothing, so what's most likely to run next should follow each block. What's unlikely to run at all is better out of the way, where it doesn't take up room in the cache between the parts which do.
+
+Nothing says which way a branch goes, so it's guessed from what's on each side, in the way that GCC does without a profile. Each of these makes a guess, and they're combined:
+
+| Going to | Chance |
+| --- | --- |
+| a call to `abort`, `exit`, `longjmp` or similar, or what can only lead to one | 0.5% |
+| outside the loop the branch is in | 12.5% |
+| a `return`, if the other way doesn't | 35% |
+| where a pointer is null, or equal to another | 30% |
+| where two integers are equal, unless one is zero | 34% |
+| where an integer is less than zero | 36% |
+
+How often each block runs is then worked out from the chances, guessing that a loop goes round eight times as the register allocator does. Blocks are joined into chains, taking the most frequent ways from one to another first, as Pettis and Hansen did. The chains go in the order which their first blocks were in, apart from the first block of the function, which stays first, and those which are guessed to run less than once in twenty calls, which go at the end. Lastly, the jumps are changed so that each block still goes where it did: a conditional jump to what's now next is turned round, and a block which used to carry on into one which has moved gets a jump to it.
+
+A few things stop it from making the code worse:
+
+- A jump back to the start of a loop is never made into a block carrying on to the next. [Rotating loops](#rotating-loops) already gives the best order, with the test at the end, and joining that jump into a chain would undo it.
+- Moving a block away from the one before it means jumping there and then back. That costs more than the jump it saves unless the block runs less than about 30% of the time, so the way into a block from the one before it counts for two and a half times as much. A block which returns doesn't need to jump back, and doesn't get this.
+- When nothing is known, the order stays as it was, which is the order of the source.
+
+It's done after the phis have been removed, unlike the other passes. Taking them out can add blocks of copies on the way from one block to another, and those go at the end of the function, which needs two jumps on the way through. This puts them where they're needed.
+
+With it, SQLite is 1% to 2% faster and 1% larger, and has 2% fewer unconditional jumps. Taking out the guesses, one kind at a time or all at once, made no difference that could be measured, so it isn't clear which part of this helps most. They're kept because they're cheap and other programs may depend more on them. Turning off the same thing in `gcc -O2` makes its SQLite 5% to 6% slower, but its code has fewer other costs for this to be a part of. A guess that a block which makes a call is unlikely was tried too, as Ball and Larus suggest, and made no difference, so it was left out.
+
 ## Leaving SSA form
 
-Processors don't have a phi, so the first thing each backend does is call `remove_phis`, in `src/air/ssa/phis.rs`.
+Processors don't have a phi, so the first thing each backend does is call `remove_phis`, in `src/air/ssa/phis.rs`. When [blocks are being ordered](#ordering-blocks), that's already been done, and there's nothing left for it to do.
 
 A phi can be replaced by copies at the end of each block that leads to it. Most of those copies would be pointless, so first it tries to give the phi's result and its sources the same name, which works as long as none of them are needed at the same time. In the example, `total#1`, `total#2` and `total#3` all become one variable again and no copies are needed.
 
@@ -1520,7 +1547,6 @@ What the generated code can't do:
 
 What the optimiser and backends could do better, roughly in order of how much it would be likely to help:
 
-- Put code which is unlikely to run out of the way, and guess which way branches go. Nothing does this. gcc's SQLite is 8% slower without it.
 - Use what was last stored in one round of a loop in the next, instead of loading it again. That's safe even if another pointer could overlap it, unlike a [running total](#running-totals).
 - Fold constants into an index, so that `a[i - 1]` is a single load. Now it takes three instructions to make the address.
 - Use the instruction for `sqrt`. Tidy up arithmetic on values which are on the stack, which can store and load the same value several times.

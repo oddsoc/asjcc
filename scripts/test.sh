@@ -60,7 +60,7 @@ check_each_optimisation() {
         --eliminate-common-subexpressions \
         --propagate-copies --follow-known-branches --move-loop-invariants \
         --keep-running-totals --eliminate-dead-stores --step-addresses \
-        --use-conditional-moves \
+        --use-conditional-moves --reorder-blocks \
         --shorten-instructions; do
         check tests/portable/values.c $option
     done
