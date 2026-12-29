@@ -58,7 +58,7 @@ check_each_optimisation() {
         --simplify-arithmetic \
         --eliminate-unreachable-code --eliminate-common-subexpressions \
         --propagate-copies --follow-known-branches --move-loop-invariants \
-        --eliminate-dead-stores \
+        --keep-running-totals --eliminate-dead-stores \
         --shorten-instructions; do
         check tests/portable/values.c $option
     done

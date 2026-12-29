@@ -102,6 +102,9 @@ Options:
                      Don't test what's already known
   --move-loop-invariants
                      Do what's the same each time round a loop only once
+  --keep-running-totals
+                     Keep what a loop changes in memory in a register until
+                     the loop ends
   --eliminate-dead-stores
                      Remove writes which are never read
   --shorten-instructions
@@ -176,6 +179,9 @@ pub fn parse_args(args: &[String]) -> (Vec<PathBuf>, Config) {
             }
             "--move-loop-invariants" => {
                 config.optimise.move_loop_invariants = true
+            }
+            "--keep-running-totals" => {
+                config.optimise.keep_running_totals = true
             }
             "--propagate-copies" => config.optimise.propagate_copies = true,
             "--shorten-instructions" => {

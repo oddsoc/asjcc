@@ -27,6 +27,7 @@ mod copy_propagation;
 mod dead_stores;
 mod known_branches;
 mod loop_invariants;
+mod running_totals;
 mod simpler_arithmetic;
 mod unreachable_code;
 
@@ -49,6 +50,7 @@ pub struct Optimisations {
     pub propagate_copies: bool,
     pub follow_known_branches: bool,
     pub move_loop_invariants: bool,
+    pub keep_running_totals: bool,
     pub eliminate_dead_stores: bool,
     pub shorten_instructions: bool,
 }
@@ -65,6 +67,7 @@ impl Optimisations {
             propagate_copies: true,
             follow_known_branches: true,
             move_loop_invariants: true,
+            keep_running_totals: true,
             eliminate_dead_stores: true,
             shorten_instructions: true,
         }
@@ -277,6 +280,12 @@ fn optimise_function(
         }
         if options.move_loop_invariants {
             changed |= loop_invariants::run(tac, body, &vars);
+        }
+        if options.keep_running_totals && running_totals::run(tac, body, &vars)
+        {
+            ssa::build_function(tac, params, body);
+            vars = Vars::new(tac, params, body);
+            changed = true;
         }
         if options.eliminate_dead_stores {
             changed |= dead_stores::run(tac, body, &vars);

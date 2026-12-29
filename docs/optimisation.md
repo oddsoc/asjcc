@@ -13,7 +13,8 @@ The optimiser works on [AIR](air.md) in SSA form and leaves it in SSA form. It's
 5. copy propagation (`--propagate-copies`)
 6. known branches (`--follow-known-branches`)
 7. loop invariants (`--move-loop-invariants`)
-8. dead stores (`--eliminate-dead-stores`)
+8. running totals (`--keep-running-totals`)
+9. dead stores (`--eliminate-dead-stores`)
 
 The x86-64 backend also has `--shorten-instructions`, which is in [x86_64.md](x86_64.md).
 
@@ -127,6 +128,19 @@ It could be wasted work, or worse, if the loop wouldn't have done it, so there a
 A loop needs a single block before it which leads nowhere else. Nearly all do, and the rest are left alone.
 
 What moves needs a register for the whole loop. To choose what doesn't get one, the register allocator counts a use inside a loop as eight, and one in a loop inside that as 64.
+
+## Running totals
+
+`total += x` in a loop loads `total`, adds to it, and stores it again, every time. If nothing else could see it, then it can be kept in a register, with one load before the loop and one store after it. The processor has to wait for each store before the next load, so this can double the speed of a short loop.
+
+It's easy to get wrong, so all of these have to be true:
+
+- The loop has only one way out, which is where the store goes.
+- The loop is sure to store it at least once. Otherwise it would be written to when it shouldn't be, which could trap if it's read only.
+- There are no calls, and nothing atomic or volatile in the loop.
+- Nothing else in the loop could overlap it. Two things don't overlap if they're in different variables, or at different distances from the same pointer. A pointer from somewhere unknown could be to any variable that has had its address taken.
+
+It becomes an ordinary variable that's set more than once, so SSA is built again to split it into values.
 
 ## Dead stores
 

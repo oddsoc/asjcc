@@ -24,7 +24,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::air::tac::*;
-use crate::flow::{self, Flow};
+use crate::flow::{self, Flow, Loop};
 
 pub use crate::flow::{Block, immediate_dominators};
 
@@ -174,6 +174,80 @@ pub fn dominance_frontiers(
     }
 
     frontiers
+}
+
+// The block which is always run just before a loop, if there's only one.
+pub fn block_before(blocks: &[Block], each: &Loop) -> Option<usize> {
+    let mut outside = blocks[each.first]
+        .preds
+        .iter()
+        .filter(|pred| !each.blocks.contains(**pred));
+    let before = *outside.next()?;
+    outside.next().is_none().then_some(before)
+}
+
+// Whether there's somewhere that's only run when going from one block to another.
+// This is given what's in each block now, which can be more than there was.
+pub fn can_insert_between(
+    tac: &TacArena,
+    blocks: &[Block],
+    contents: &[Vec<TacId>],
+    from: usize,
+    to: usize,
+) -> bool {
+    let is_jump = || {
+        let label = tac.label(contents[to][0]);
+        contents[from].last().is_some_and(|id| {
+            jump_targets(tac, *id).iter().any(|t| Some(*t) == label)
+        })
+    };
+    blocks[from].succs.len() == 1
+        || (to != 0 && blocks[to].preds.len() == 1)
+        || (from + 1 == to && !is_jump())
+}
+
+pub fn insert_between(
+    tac: &mut TacArena,
+    blocks: &[Block],
+    contents: &mut [Vec<TacId>],
+    from: usize,
+    to: usize,
+    ops: Vec<TacId>,
+) {
+    if blocks[from].succs.len() == 1 {
+        // It could end with a jump.
+        let has_jump = contents[from]
+            .last()
+            .is_some_and(|id| !jump_targets(tac, *id).is_empty());
+        let end = contents[from].len() - has_jump as usize;
+        contents[from].splice(end..end, ops);
+        return;
+    }
+    if blocks[to].preds.len() == 1 {
+        let start = contents[to]
+            .iter()
+            .take_while(|id| tac.label(**id).is_some() || tac[**id].is_phi())
+            .count();
+        contents[to].splice(start..start, ops);
+        return;
+    }
+
+    // This makes another block, so the phis after it have to know.
+    let old_label = tac.label(contents[from][0]);
+    let new_label = tac.new_label();
+    for id in &contents[to] {
+        if let Some(Op::Phi { srcs, dst }) = tac.op(*id) {
+            let (mut srcs, dst) = (srcs.clone(), *dst);
+            for (label, _) in &mut srcs {
+                if tac.label(*label) == old_label {
+                    *label = new_label;
+                }
+            }
+            tac.arena[id.0] = Tac::Op(Op::Phi { srcs, dst });
+        }
+    }
+    contents[from].push(new_label);
+    contents[from].extend(ops);
 }
 
 // Whether each phi is at the start of a block, and only has values for those

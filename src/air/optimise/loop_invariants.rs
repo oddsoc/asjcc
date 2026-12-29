@@ -50,59 +50,6 @@ struct Moving {
 }
 
 impl Mover<'_> {
-    // The block which is always run just before a loop, if there's only one. If it
-    // also leads somewhere else, the loop has to come straight after it.
-    fn block_before(&self, each: &Loop) -> Option<usize> {
-        let mut outside = self.blocks[each.first]
-            .preds
-            .iter()
-            .filter(|pred| !each.blocks.contains(**pred));
-        let before = *outside.next()?;
-
-        let label = self.tac.label(self.contents[each.first][0]);
-        let is_next = before + 1 == each.first
-            && self.contents[before].last().is_some_and(|id| {
-                !cfg::jump_targets(self.tac, *id)
-                    .iter()
-                    .any(|target| Some(*target) == label)
-            });
-        (outside.next().is_none()
-            && (self.blocks[before].succs.len() == 1 || is_next))
-            .then_some(before)
-    }
-
-    // Puts instructions at the end of a block which only leads to a loop, or
-    // between them if it could also go somewhere else.
-    fn put_before(&mut self, before: usize, first: usize, moved: Vec<TacId>) {
-        if self.blocks[before].succs.len() == 1 {
-            // It could end by jumping to the loop.
-            let block = &mut self.contents[before];
-            let has_jump = block
-                .last()
-                .and_then(|id| self.tac.op(*id))
-                .is_some_and(|op| !op.jump_labels().is_empty());
-            let end = block.len() - has_jump as usize;
-            block.splice(end..end, moved);
-            return;
-        }
-
-        let old_label = self.tac.label(self.contents[before][0]);
-        let new_label = self.tac.new_label();
-        for id in &self.contents[first] {
-            if let Some(Op::Phi { srcs, dst }) = self.tac.op(*id) {
-                let (mut srcs, dst) = (srcs.clone(), *dst);
-                for (label, _) in &mut srcs {
-                    if self.tac.label(*label) == old_label {
-                        *label = new_label;
-                    }
-                }
-                self.tac.arena[id.0] = Tac::Op(Op::Phi { srcs, dst });
-            }
-        }
-        self.contents[before].push(new_label);
-        self.contents[before].extend(moved);
-    }
-
     fn is_memory_fixed(&self, each: &Loop) -> bool {
         each.blocks.iter().all(|idx| {
             self.tac
@@ -195,9 +142,18 @@ impl Mover<'_> {
     }
 
     fn move_from_loop(&mut self, each: &Loop) -> bool {
-        let Some(before) = self.block_before(each) else {
+        let Some(before) = cfg::block_before(self.blocks, each) else {
             return false;
         };
+        if !cfg::can_insert_between(
+            self.tac,
+            self.blocks,
+            &self.contents,
+            before,
+            each.first,
+        ) {
+            return false;
+        }
         let is_memory_fixed = self.is_memory_fixed(each);
         let mut moving = Moving {
             before,
@@ -235,7 +191,14 @@ impl Mover<'_> {
 
         let changed = !moving.moved.is_empty();
         if changed {
-            self.put_before(before, each.first, moving.moved);
+            cfg::insert_between(
+                self.tac,
+                self.blocks,
+                &mut self.contents,
+                before,
+                each.first,
+                moving.moved,
+            );
         }
         changed
     }
