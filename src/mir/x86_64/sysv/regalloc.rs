@@ -156,7 +156,7 @@ impl Nodes<'_> {
                 if !is_move {
                     self.read(*dst, &mut info);
                 }
-                if !matches!(op, Binary::Cmp | Binary::CmpFp) {
+                if !matches!(op, Binary::Cmp | Binary::Test | Binary::CmpFp) {
                     self.write(*dst, &mut info);
                 }
                 if matches!(op, Binary::Mov | Binary::MovFp) {

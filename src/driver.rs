@@ -103,6 +103,8 @@ Options:
                      Do what's the same each time round a loop only once
   --eliminate-dead-stores
                      Remove writes which are never read
+  --shorten-instructions
+                     Use smaller instructions which do the same thing
   -o <output>        Write output to <output>
   -l <library>       Link against <library>
   -D <name>[=value]  Define a macro
@@ -174,6 +176,9 @@ pub fn parse_args(args: &[String]) -> (Vec<PathBuf>, Config) {
                 config.optimise.move_loop_invariants = true
             }
             "--propagate-copies" => config.optimise.propagate_copies = true,
+            "--shorten-instructions" => {
+                config.optimise.shorten_instructions = true
+            }
             "--eliminate-dead-stores" => {
                 config.optimise.eliminate_dead_stores = true
             }
@@ -421,7 +426,7 @@ fn codegen(files: &[PathBuf], config: &Config) {
             println!("Tac: {:#?}", ir);
         }
 
-        let mir = config.target.generate(ir);
+        let mir = config.target.generate(ir, &config.optimise);
         if debug {
             println!("Mir: {:#?}", mir);
         }

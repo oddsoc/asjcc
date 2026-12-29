@@ -49,6 +49,7 @@ pub struct Optimisations {
     pub follow_known_branches: bool,
     pub move_loop_invariants: bool,
     pub eliminate_dead_stores: bool,
+    pub shorten_instructions: bool,
 }
 
 impl Optimisations {
@@ -63,6 +64,7 @@ impl Optimisations {
             follow_known_branches: true,
             move_loop_invariants: true,
             eliminate_dead_stores: true,
+            shorten_instructions: true,
         }
     }
 }

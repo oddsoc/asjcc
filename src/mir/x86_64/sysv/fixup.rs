@@ -352,7 +352,7 @@ impl Fixup<'_> {
                 | Binary::And
                 | Binary::Or
                 | Binary::Xor => self.arithmetic(op, src, dst),
-                Binary::Cmp => {
+                Binary::Cmp | Binary::Test => {
                     let is_imm = self.operands.is_immediate(dst);
                     let dst = self.load_if(is_imm, dst, Register::R10);
                     self.arithmetic(op, src, dst);

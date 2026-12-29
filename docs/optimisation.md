@@ -15,6 +15,8 @@ The optimiser works on [AIR](air.md) in SSA form and leaves it in SSA form. It's
 7. loop invariants (`--move-loop-invariants`)
 8. dead stores (`--eliminate-dead-stores`)
 
+The x86-64 backend also has `--shorten-instructions`, which is in [x86_64.md](x86_64.md).
+
 They feed each other. Copy propagation puts a constant into a comparison, folding decides a jump with it, the code that can't be reached goes away, and then the stores it was reading are dead.
 
 After the third step there's a check on which variables still have their address taken. If the last use of `&x` has gone, `x` no longer has to be in memory, so SSA is built again and `x` is split into values like any other variable.

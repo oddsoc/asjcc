@@ -252,6 +252,8 @@ pub enum Binary {
     Shr,
     Sar,
     Cmp,
+    // Compares what both have in common with zero.
+    Test,
     MovFp,
     AddFp,
     SubFp,

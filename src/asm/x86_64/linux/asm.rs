@@ -114,6 +114,7 @@ fn binary_name(op: Binary, src: usize, dst: usize) -> String {
         Binary::Shr => format!("shr{int}"),
         Binary::Sar => format!("sar{int}"),
         Binary::Cmp => format!("cmp{int}"),
+        Binary::Test => format!("test{int}"),
         Binary::MovFp => format!("movs{fp}"),
         Binary::AddFp => format!("adds{fp}"),
         Binary::SubFp => format!("subs{fp}"),

@@ -24,8 +24,12 @@
 use std::fmt::Debug;
 
 use crate::abi::Abi;
+use crate::air::optimise::Optimisations;
 use crate::air::tac::AirStage;
-use crate::mir::{riscv64, x86_64::sysv};
+use crate::mir::{
+    riscv64,
+    x86_64::sysv::{self, shorten::shorten},
+};
 
 // What the program is being compiled to run on.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -218,9 +222,19 @@ impl Target {
         }
     }
 
-    pub fn generate(self, stage: AirStage) -> Box<dyn Code> {
+    pub fn generate(
+        self,
+        stage: AirStage,
+        options: &Optimisations,
+    ) -> Box<dyn Code> {
         match self {
-            Self::X86_64Linux => Box::new(sysv::lower::lower(stage)),
+            Self::X86_64Linux => {
+                let mut program = sysv::lower::lower(stage);
+                if options.shorten_instructions {
+                    shorten(&mut program.objects);
+                }
+                Box::new(program)
+            }
             Self::Riscv64Linux
             | Self::Riscv64Purecap
             | Self::Riscv64Cheribsd => Box::new(riscv64::lower::lower(stage)),
