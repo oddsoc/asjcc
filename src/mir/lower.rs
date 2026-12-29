@@ -24,6 +24,7 @@
 // What going from AIR to instructions has in common, whatever they are.
 
 use crate::air::{self, Air, AirArena, AirId, Op};
+use crate::ast::BinaryOp;
 use crate::debug::Line;
 use crate::mir::addressing::{Variables, as_compare_and_jump};
 use crate::mir::data::{Data, Object, Tables};
@@ -43,8 +44,15 @@ pub trait Lower<'a> {
     fn op(&mut self, op: &Op);
     fn emit_label(&mut self, label: usize);
     fn emit_line(&mut self, _line: Line) {}
-    // Does a comparison, returning when it's true.
-    fn comparison(&mut self, op: &Op) -> Self::Test;
+    // These do a comparison, returning when it's true.
+    fn is_zero(&mut self, src: AirId) -> Self::Test;
+    fn compare(
+        &mut self,
+        op: BinaryOp,
+        ty: &TypeRef,
+        lhs: AirId,
+        rhs: AirId,
+    ) -> Self::Test;
     fn jump_when(&mut self, test: Self::Test, when: bool, label: AirId);
 
     fn label(&self, id: AirId) -> usize {
@@ -61,6 +69,16 @@ pub trait Lower<'a> {
 
     fn is_long_double(&self, id: AirId) -> bool {
         is_long_double_type(&self.operand_type(id))
+    }
+
+    fn comparison(&mut self, op: &Op) -> Self::Test {
+        match op {
+            Op::Unary { src, .. } => self.is_zero(*src),
+            Op::Binary {
+                op, ty, lhs, rhs, ..
+            } => self.compare(*op, ty, *lhs, *rhs),
+            _ => unreachable!(),
+        }
     }
 
     fn body(&mut self, body: &[AirId]) {

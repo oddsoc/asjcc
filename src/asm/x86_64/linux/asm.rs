@@ -26,7 +26,8 @@ use std::path::Path;
 
 use super::dwarf::{Dwarf, FunctionCode, fmt_cfi};
 use crate::asm::syntax::{
-    finish, fmt_symbol, symbol_name, write_function, write_insts, write_objects,
+    finish, fmt_symbol, fp_suffix, symbol_name, write_function, write_insts,
+    write_objects,
 };
 use crate::debug::Line;
 use crate::mir::x86_64::sysv::mir::*;
@@ -40,10 +41,6 @@ fn int_suffix(size: usize) -> &'static str {
         8 => "q",
         _ => unreachable!(),
     }
-}
-
-fn fp_suffix(size: usize) -> &'static str {
-    if size == 4 { "s" } else { "d" }
 }
 
 fn fmt_operand(operands: &Operands, id: OperandId) -> String {
@@ -70,23 +67,30 @@ fn fmt_operand(operands: &Operands, id: OperandId) -> String {
 }
 
 fn unary_name(op: Unary, size: usize) -> String {
-    let (name, suffix) = match op {
-        Unary::Not => ("not", int_suffix(size)),
-        Unary::Neg => ("neg", int_suffix(size)),
-        Unary::Idiv => ("idiv", int_suffix(size)),
-        Unary::Div => ("div", int_suffix(size)),
-        Unary::ImulHigh => ("imul", int_suffix(size)),
-        Unary::MulHigh => ("mul", int_suffix(size)),
-        Unary::Push => ("push", int_suffix(size)),
-        Unary::Pop => ("pop", int_suffix(size)),
-        Unary::Fld if size == 16 => ("fld", "t"),
-        Unary::Fld => ("fld", if size == 4 { "s" } else { "l" }),
-        Unary::Fstp if size == 16 => ("fstp", "t"),
-        Unary::Fstp => ("fstp", if size == 4 { "s" } else { "l" }),
-        Unary::Fild => ("fild", if size == 4 { "l" } else { "ll" }),
-        Unary::Fistp => ("fistp", if size == 4 { "l" } else { "ll" }),
-        Unary::Fldcw => ("fldcw", ""),
-        Unary::Fnstcw => ("fnstcw", ""),
+    let name = match op {
+        Unary::Not => "not",
+        Unary::Neg => "neg",
+        Unary::Idiv => "idiv",
+        Unary::Div => "div",
+        Unary::ImulHigh => "imul",
+        Unary::MulHigh => "mul",
+        Unary::Push => "push",
+        Unary::Pop => "pop",
+        Unary::Fld => "fld",
+        Unary::Fstp => "fstp",
+        Unary::Fild => "fild",
+        Unary::Fistp => "fistp",
+        Unary::Fldcw => "fldcw",
+        Unary::Fnstcw => "fnstcw",
+    };
+    let suffix = match (op, size) {
+        (Unary::Fldcw | Unary::Fnstcw, _) => "",
+        (Unary::Fld | Unary::Fstp, 4) => "s",
+        (Unary::Fld | Unary::Fstp, 8) => "l",
+        (Unary::Fld | Unary::Fstp, _) => "t",
+        (Unary::Fild | Unary::Fistp, 4) => "l",
+        (Unary::Fild | Unary::Fistp, _) => "ll",
+        _ => int_suffix(size),
     };
     format!("{name}{suffix}")
 }

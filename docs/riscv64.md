@@ -9,6 +9,7 @@ It's in `src/mir/riscv64/` and `src/asm/riscv64/mod.rs`. Registers and addresses
 | `mir.rs` | the instructions |
 | `lower.rs` | choosing them |
 | `calls.rs` | passing arguments and results |
+| `bounds.rs` | finds out which bounds capabilities need |
 | `regalloc.rs` | describes the registers to the shared allocator |
 | `frame.rs` | the stack frame, and anything the allocator put on the stack |
 | `abi.rs` | sizes and alignments |

@@ -22,6 +22,7 @@
  */
 
 pub mod abi;
+mod bounds;
 mod calls;
 mod frame;
 pub mod lower;

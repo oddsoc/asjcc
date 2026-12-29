@@ -1,6 +1,6 @@
 # AIR
 
-AIR is asjcc's intermediate representation. It's three-address code: a function is a flat list of instructions, each of which does one thing to a couple of operands and puts the result somewhere. There are no expressions within expressions, and all control flow is labels and jumps. The definitions and the code which generates it are both in `src/air.rs`.
+AIR is asjcc's intermediate representation. It's three-address code: a function is a flat list of instructions, each of which does one thing to a couple of operands and puts the result somewhere. There are no expressions within expressions, and all control flow is labels and jumps. The definitions are in `src/air.rs`, and `src/air/generate.rs` makes it from the syntax tree.
 
 This function:
 
@@ -52,13 +52,13 @@ Taking the address of what a pointer points at gives back the pointer, so `&*p` 
 
 An access to something `volatile` happens exactly as often as it was written. The other stages leave these alone too.
 
-`src/air/atomics.rs` is for `_Atomic` objects. Adding to an integer is one instruction. Anything else that changes an object is a loop, which works out the new value and stores it if the object still has the old one. A `float` or a small struct is used as an integer of the same size. Objects which are too large for the processor are left to functions from libatomic.
+`src/air/generate/atomics.rs` is for `_Atomic` objects. Adding to an integer is one instruction. Anything else that changes an object is a loop, which works out the new value and stores it if the object still has the old one. A `float` or a small struct is used as an integer of the same size. Objects which are too large for the processor are left to functions from libatomic.
 
 If the memory order given to one of the functions isn't constant, it's taken to be the strictest.
 
-`src/air/variable_arrays.rs` is for variable-length arrays. When the program reaches a type with one in it, the length is stored in a variable of its own, so changing `n` after `int a[n]` doesn't change `sizeof a`. A typedef stores it where it's declared, and not where it's used. The array itself is a pointer to space on the stack, which is made by moving the end of the stack with `GetStack` and `SetStack`. Leaving the array's scope sets it back to the old value, which is kept in another variable. That includes a `goto`, `break` or `continue`, and without it a loop would use more of the stack each time.
+`src/air/generate/variable_arrays.rs` is for variable-length arrays. When the program reaches a type with one in it, the length is stored in a variable of its own, so changing `n` after `int a[n]` doesn't change `sizeof a`. A typedef stores it where it's declared, and not where it's used. The array itself is a pointer to space on the stack, which is made by moving the end of the stack with `GetStack` and `SetStack`. Leaving the array's scope sets it back to the old value, which is kept in another variable. That includes a `goto`, `break` or `continue`, and without it a loop would use more of the stack each time.
 
-`src/air/complex.rs` splits operations on complex numbers into ones on their parts, so nothing after this has to know how to do them. A complex value is kept in memory, like a struct. The parts of one which has just been worked out are remembered, which saves loading them again. Multiplying only calls a function from libgcc if both parts come out as NaNs, which could be because of an infinity. Division always calls one, as doing it without overflowing on the way takes a lot of code.
+`src/air/generate/complex.rs` splits operations on complex numbers into ones on their parts, so nothing after this has to know how to do them. A complex value is kept in memory, like a struct. The parts of one which has just been worked out are remembered, which saves loading them again. Multiplying only calls a function from libgcc if both parts come out as NaNs, which could be because of an infinity. Division always calls one, as doing it without overflowing on the way takes a lot of code.
 
 Bit-fields are loaded with the smallest aligned access which covers them. A store only writes the bytes which the field is in, so it can't disturb a neighbouring member that another thread is using.
 

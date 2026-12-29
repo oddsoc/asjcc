@@ -50,6 +50,16 @@ struct Piece {
     location: Location,
 }
 
+impl Piece {
+    // Results are only ever in registers.
+    fn reg(&self) -> Reg {
+        match self.location {
+            Location::Reg(reg) => reg,
+            Location::Stack(_) => unreachable!(),
+        }
+    }
+}
+
 #[derive(Debug)]
 enum Passing {
     Pieces(Vec<Piece>),
@@ -575,10 +585,7 @@ impl MirGenerator<'_> {
             && let Passing::Pieces(pieces) = self.assigner().assign(ty, true)
         {
             for piece in pieces {
-                let Location::Reg(reg) = piece.location else {
-                    unreachable!()
-                };
-                self.receive(dst, ty, &piece, reg);
+                self.receive(dst, ty, &piece, piece.reg());
             }
         }
     }
@@ -603,11 +610,8 @@ impl MirGenerator<'_> {
         if is_in_memory(ty) {
             let address = self.whole_words(value, ty);
             for piece in pieces {
-                let Location::Reg(reg) = piece.location else {
-                    unreachable!()
-                };
-                self.load_piece(&piece, &address, reg);
-                used.push(reg);
+                self.load_piece(&piece, &address, piece.reg());
+                used.push(piece.reg());
             }
         } else {
             let reg = if is_fp_type(ty) { FA0 } else { A0 };

@@ -32,12 +32,7 @@ impl AirGenerator<'_> {
         let part_ty = unqualified_type(&self.operand_type(parts[0]));
         let dst = self.tmp_var(complex_type(&part_ty));
         for (idx, src) in parts.into_iter().enumerate() {
-            self.emit_op(Op::CopyToOffset {
-                ty: part_ty.clone(),
-                src,
-                dst,
-                off: idx * size_of(&part_ty),
-            });
+            self.store_part(&part_ty, src, dst, idx * size_of(&part_ty));
         }
         self.complex_parts.insert(dst, parts);
         dst
@@ -77,7 +72,7 @@ impl AirGenerator<'_> {
         parts: &[LongDouble; 2],
     ) -> AirId {
         let parts =
-            parts.map(|part| self.operand(part_constant(&real_type(ty), part)));
+            parts.map(|part| self.operand(fp_constant(&real_type(ty), part)));
         self.complex(parts)
     }
 
@@ -175,11 +170,7 @@ impl AirGenerator<'_> {
         let imaginary = self.binary(BinaryOp::Add, ty, ad, bc);
 
         let end = self.air.new_label();
-        let result = [real, imaginary].map(|part| {
-            let result = self.tmp_var(ty.clone());
-            self.emit_copy(part, result);
-            result
-        });
+        let result = [real, imaginary].map(|part| self.copy_of(ty, part));
         for part in [real, imaginary] {
             let is_nan = self.binary(BinaryOp::NotEq, ty, part, part);
             self.jump_when(is_nan, false, end);
@@ -211,16 +202,5 @@ impl AirGenerator<'_> {
             args.to_vec(),
             complex_type(ty),
         )
-    }
-}
-
-// A part of a constant which has this type.
-pub(super) fn part_constant(ty: &TypeRef, part: LongDouble) -> Operand {
-    if is_float_type(ty) {
-        Operand::Float(part.to_f32())
-    } else if is_double_type(ty) {
-        Operand::Double(part.to_f64())
-    } else {
-        Operand::LongDouble(part)
     }
 }

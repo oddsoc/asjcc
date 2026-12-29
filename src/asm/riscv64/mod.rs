@@ -27,7 +27,8 @@ use std::fmt::{Display, Formatter, Result, Write};
 
 use crate::air::{AtomicOp, CapabilityOp};
 use crate::asm::syntax::{
-    finish, fmt_symbol, symbol_name, write_function, write_insts, write_objects,
+    finish, fmt_symbol, fp_suffix, symbol_name, write_function, write_insts,
+    write_objects,
 };
 use crate::mir::data::{Object, is_purecap};
 use crate::mir::riscv64::mir::*;
@@ -72,10 +73,6 @@ impl Display for Address {
             Base::Sym(name) => f.write_str(&fmt_symbol(name, self.off)),
         }
     }
-}
-
-fn fp_suffix(size: usize) -> &'static str {
-    if size == 4 { "s" } else { "d" }
 }
 
 fn int_suffix(size: usize, is_signed: bool) -> &'static str {

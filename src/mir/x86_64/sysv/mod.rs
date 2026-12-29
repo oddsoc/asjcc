@@ -22,6 +22,7 @@
  */
 
 pub mod abi;
+mod calls;
 mod fixup;
 pub mod lower;
 pub mod mir;

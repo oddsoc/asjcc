@@ -13,6 +13,10 @@ Both backends go through the same steps:
 
 The rest of this is about the code they share, which is in `src/mir/`.
 
+## Lowering
+
+`lower.rs` has the trait `Lower`, which goes through the objects in a program and the instructions of each function. A backend implements it by saying how to do one AIR instruction, a comparison and a jump, and how to start and finish a function.
+
 ## Which variables can be in registers
 
 A variable gets a pseudo register if it's small enough to fit and nothing takes its address. Everything else is given a place in the stack frame straight away. `aliased_variables` in `addressing.rs` finds those which have to be in memory.

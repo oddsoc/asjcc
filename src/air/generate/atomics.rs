@@ -70,12 +70,7 @@ impl<'a> AirGenerator<'a> {
     // Something in memory which can be used as either of two types of the same
     // size, and its address.
     fn shared_object(&mut self, ty: &TypeRef) -> (AirId, AirId) {
-        let object = Operand::Pseudo {
-            ty: ty.clone(),
-            name: self.tmp_name(),
-            alignment: alignment_of(ty).max(size_of(ty).min(8)),
-        };
-        let object = self.operand(object);
+        let object = self.aligned_object(ty, size_of(ty).min(8));
         let address = self.address(Base::Object(object), ty);
         (object, address)
     }
@@ -91,10 +86,7 @@ impl<'a> AirGenerator<'a> {
         }
         let (object, src) = self.shared_object(ty);
         self.emit_copy(value, object);
-        let dst = self.tmp_var(unit.clone());
-        let ty = unit.clone();
-        self.emit_op(Op::Load { ty, src, dst });
-        dst
+        self.load(unit, src)
     }
 
     fn object_value(
@@ -107,8 +99,7 @@ impl<'a> AirGenerator<'a> {
             return src;
         }
         let (object, dst) = self.shared_object(ty);
-        let ty = unit.clone();
-        self.emit_op(Op::Store { ty, src, dst });
+        self.store(unit, src, dst);
         object
     }
 
@@ -240,12 +231,7 @@ impl<'a> AirGenerator<'a> {
             return self.call_libatomic(name, ty, &args, &orders, bool_type());
         };
 
-        let expected = self.tmp_var(ty.clone());
-        self.emit_op(Op::Load {
-            ty: ty.clone(),
-            src: expected_ptr,
-            dst: expected,
-        });
+        let expected = self.load(ty, expected_ptr);
         let expected = self.unit_value(expected, ty, unit);
         let new = self.unit_value(value, ty, unit);
         let (seen, is_same) = self.replace_if_same(ptr, unit, expected, new);
@@ -253,11 +239,7 @@ impl<'a> AirGenerator<'a> {
         let end = self.air.new_label();
         self.jump_when(is_same, true, end);
         let src = self.object_value(seen, ty, unit);
-        self.emit_op(Op::Store {
-            ty: ty.clone(),
-            src,
-            dst: expected_ptr,
-        });
+        self.store(ty, src, expected_ptr);
         self.emit(end);
         self.cast(&int_type(true), &bool_type(), is_same)
     }
@@ -287,12 +269,10 @@ impl<'a> AirGenerator<'a> {
             return (old, new);
         };
 
-        let bits = self.tmp_var(unit.clone());
         let loaded = self.atomic(AtomicOp::Load, unit, ptr, None, None, order);
-        self.emit_copy(loaded, bits);
+        let bits = self.copy_of(unit, loaded);
         self.emit(retry);
-        let expected = self.tmp_var(unit.clone());
-        self.emit_copy(bits, expected);
+        let expected = self.copy_of(unit, bits);
         let old = self.object_value(expected, ty, unit);
         let new = change(self, old);
         let new_bits = self.unit_value(new, ty, unit);

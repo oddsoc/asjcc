@@ -23,6 +23,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use super::bounds::{find_contained, largest_object};
 use super::frame;
 use super::mir::*;
 use crate::abi::{STACK_ALIGNMENT, abi};
@@ -100,7 +101,7 @@ pub struct MirGenerator<'a> {
 // Registers always hold all of a value, extended to 64 bits. That's from 32 bits
 // with the sign, even for an unsigned int, and what's smaller is extended to 32
 // bits first.
-fn extend(value: u64, ty: &TypeRef) -> i64 {
+pub fn extend(value: u64, ty: &TypeRef) -> i64 {
     let shift = 64 - size_of(ty).min(8) as u32 * 8;
     if size_of(ty) >= 4 || is_signed(ty) {
         ((value << shift) as i64) >> shift
@@ -852,28 +853,6 @@ impl<'a> MirGenerator<'a> {
         result
     }
 
-    fn is_zero(&mut self, src: AirId) -> Test {
-        let ty = self.operand_type(src);
-
-        if is_long_double_type(&ty) {
-            let mut args = self.long_double_args(&[src]);
-            for idx in [2, 3] {
-                self.emit(Op::LoadImm(int_arg(idx), 0));
-                args.push(int_arg(idx));
-            }
-            self.call_library("__eqtf2", args);
-            let result = self.int_pseudo();
-            self.emit(Op::Move(result, A0));
-            (Cond::Equal, result, ZERO)
-        } else if is_fp_type(&ty) {
-            let value = self.value(src);
-            let zero = self.fp_zero(size_of(&ty));
-            self.fp_test(FpOp::Equal, value, zero, &ty)
-        } else {
-            (Cond::Equal, self.value(src), ZERO)
-        }
-    }
-
     fn is_equal(&mut self, lhs: AirId, rhs: AirId) -> Test {
         let ty = self.operand_type(lhs);
         if is_long_double_type(&ty) {
@@ -1181,14 +1160,35 @@ impl<'a> Lower<'a> for MirGenerator<'a> {
         self.branch((cond, lhs, rhs), self.label(label));
     }
 
-    fn comparison(&mut self, op: &air::Op) -> Test {
-        let (op, ty, lhs, rhs) = match op {
-            air::Op::Unary { src, .. } => return self.is_zero(*src),
-            air::Op::Binary {
-                op, ty, lhs, rhs, ..
-            } => (op, ty, *lhs, *rhs),
-            _ => unreachable!(),
-        };
+    fn is_zero(&mut self, src: AirId) -> Test {
+        let ty = self.operand_type(src);
+
+        if is_long_double_type(&ty) {
+            let mut args = self.long_double_args(&[src]);
+            for idx in [2, 3] {
+                self.emit(Op::LoadImm(int_arg(idx), 0));
+                args.push(int_arg(idx));
+            }
+            self.call_library("__eqtf2", args);
+            let result = self.int_pseudo();
+            self.emit(Op::Move(result, A0));
+            (Cond::Equal, result, ZERO)
+        } else if is_fp_type(&ty) {
+            let value = self.value(src);
+            let zero = self.fp_zero(size_of(&ty));
+            self.fp_test(FpOp::Equal, value, zero, &ty)
+        } else {
+            (Cond::Equal, self.value(src), ZERO)
+        }
+    }
+
+    fn compare(
+        &mut self,
+        op: BinaryOp,
+        ty: &TypeRef,
+        lhs: AirId,
+        rhs: AirId,
+    ) -> Test {
         match op {
             BinaryOp::Equal => self.is_equal(lhs, rhs),
             BinaryOp::NotEq => {
@@ -1411,107 +1411,6 @@ fn can_hold_pointer(ty: &TypeRef) -> bool {
         }
         _ => has_pointer(ty),
     }
-}
-
-// This includes the variables which are only used through a pointer, and what a
-// call returns even if that isn't used.
-fn largest_object(air: &AirArena, body: &[AirId]) -> usize {
-    let size_of_objects = |op: &air::Op| {
-        let pointee = match op {
-            air::Op::GetAddr { src, .. } => Some(*src),
-            _ => None,
-        };
-        let result = match op {
-            air::Op::Call { ty, .. } => size_of(ty),
-            _ => 0,
-        };
-        op.sources()
-            .into_iter()
-            .chain(op.target())
-            .chain(pointee)
-            .filter(|id| pseudo_name(air, *id).is_some())
-            .map(|id| size_of(&air.operand_type(id)))
-            .fold(result, usize::max)
-    };
-    air.ops(body).map(size_of_objects).max().unwrap_or(0)
-}
-
-// Finds the pointers to variables which are only ever used at a known offset
-// that's inside the variable, which are fine without bounds.
-fn find_contained(
-    air: &AirArena,
-    body: &[AirId],
-    foldable: &HashSet<String>,
-) -> HashSet<String> {
-    struct Pointer<'a> {
-        origin: &'a str,
-        size: usize,
-        off: i64,
-    }
-    let mut pointers: HashMap<&str, Pointer> = HashMap::new();
-    let mut origins = HashSet::new();
-    let mut escaped = HashSet::new();
-
-    let foldable_name =
-        |id| pseudo_name(air, id).filter(|name| foldable.contains(*name));
-
-    for op in air.ops(body) {
-        let (ptr, size) = match op {
-            air::Op::GetAddr { src, dst, .. } => {
-                if let Some(origin) = foldable_name(*dst) {
-                    let size = size_of(&air.operand_type(*src));
-                    let off = 0;
-                    pointers.insert(origin, Pointer { origin, size, off });
-                    origins.insert(origin);
-                }
-                continue;
-            }
-            air::Op::AddPtr {
-                lhs,
-                rhs,
-                scale,
-                dst,
-            } => {
-                let Some(ptr) =
-                    pseudo_name(air, *lhs).and_then(|p| pointers.get(p))
-                else {
-                    continue;
-                };
-                let Pointer { origin, size, off } = *ptr;
-                match (&air[*rhs], foldable_name(*dst)) {
-                    (
-                        Air::Operand(air::Operand::Integer { ty, value }),
-                        Some(name),
-                    ) => {
-                        let distance =
-                            extend(*value, ty).wrapping_mul(*scale as i64);
-                        let off = off.wrapping_add(distance);
-                        pointers.insert(name, Pointer { origin, size, off });
-                    }
-                    _ => {
-                        escaped.insert(origin);
-                    }
-                }
-                continue;
-            }
-            air::Op::Load { src, dst, .. } => {
-                (*src, size_of(&air.operand_type(*dst)))
-            }
-            air::Op::Store { ty, dst, .. } => (*dst, size_of(ty)),
-            _ => continue,
-        };
-
-        if let Some(ptr) = pseudo_name(air, ptr).and_then(|p| pointers.get(p))
-            && (ptr.off < 0 || ptr.off as usize + size > ptr.size)
-        {
-            escaped.insert(ptr.origin);
-        }
-    }
-
-    origins
-        .difference(&escaped)
-        .map(|s| s.to_string())
-        .collect()
 }
 
 // Whether a register which holds a value of one type is the same as it would be

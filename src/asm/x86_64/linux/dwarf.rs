@@ -212,6 +212,15 @@ impl Entry {
         self
     }
 
+    fn with_number(self, at: At, value: usize) -> Self {
+        self.with(at, Value::Number(value as u64))
+    }
+
+    fn with_child(mut self, child: Entry) -> Self {
+        self.children.push(child);
+        self
+    }
+
     fn with_some(self, at: At, value: Option<Value>) -> Self {
         match value {
             Some(value) => self.with(at, value),
@@ -235,8 +244,8 @@ impl Entry {
         match place {
             // The files are numbered from one.
             Some(place) => self
-                .with(At::DeclFile, Value::Number(place.file as u64 + 1))
-                .with(At::DeclLine, Value::Number(place.line as u64)),
+                .with_number(At::DeclFile, place.file + 1)
+                .with_number(At::DeclLine, place.line),
             None => self,
         }
     }
@@ -433,7 +442,7 @@ impl Types {
                 let base = self.get(&as_base_type(ty));
                 Some(self.add(TypeKey::Pointer(base), |_| {
                     Entry::new(Tag::PointerType)
-                        .with(At::ByteSize, Value::Number(8))
+                        .with_number(At::ByteSize, 8)
                         .with_type(base)
                 }))
             }
@@ -442,12 +451,7 @@ impl Types {
                 Some(self.add(TypeKey::Array(elem, *len), |_| {
                     // One without a length is at the end of a struct.
                     let count = (*len > 0).then_some(Value::Number(*len as _));
-                    let mut entry = Entry::new(Tag::ArrayType).with_type(elem);
-                    entry.children.push(
-                        Entry::new(Tag::SubrangeType)
-                            .with_some(At::Count, count),
-                    );
-                    entry
+                    array_entry(elem, count)
                 }))
             }
             TypeKind::VariableArray(dimension) => {
@@ -458,12 +462,7 @@ impl Types {
                         .lengths
                         .get(&length_name(*dimension))
                         .map(|off| stack_value(*off, true));
-                    let mut entry = Entry::new(Tag::ArrayType).with_type(elem);
-                    entry.children.push(
-                        Entry::new(Tag::SubrangeType)
-                            .with_some(At::Count, count),
-                    );
-                    entry
+                    array_entry(elem, count)
                 }))
             }
             TypeKind::Function {
@@ -512,7 +511,7 @@ impl Types {
             Entry::new(Tag::BaseType)
                 .with_name(Some(name))
                 .with(At::Encoding, Value::Number(encoding))
-                .with(At::ByteSize, Value::Number(size_of(ty) as u64))
+                .with_number(At::ByteSize, size_of(ty))
         })
     }
 
@@ -527,7 +526,7 @@ impl Types {
             return entry.with_flag(At::Declaration, true);
         }
 
-        let mut entry = entry.with(At::ByteSize, Value::Number(size as u64));
+        let mut entry = entry.with_number(At::ByteSize, size);
         for member in def.members() {
             let id = self.get(&member.ty);
             let child = Entry::new(Tag::Member)
@@ -535,12 +534,11 @@ impl Types {
                 .with_type(id);
             entry.children.push(match member.bits {
                 Some(bits) => child
-                    .with(At::BitSize, Value::Number(bits.width as u64))
-                    .with(At::DataBitOffset, Value::Number(bits.start as u64)),
-                None => child.with(
-                    At::DataMemberLocation,
-                    Value::Number(member.offset as u64),
-                ),
+                    .with_number(At::BitSize, bits.width)
+                    .with_number(At::DataBitOffset, bits.start),
+                None => {
+                    child.with_number(At::DataMemberLocation, member.offset)
+                }
             });
         }
         entry
@@ -551,7 +549,7 @@ impl Types {
             let base = types.base(ty);
             let mut entry = Entry::new(Tag::EnumerationType)
                 .with_name(def.tag.as_deref())
-                .with(At::ByteSize, Value::Number(size_of(ty) as u64))
+                .with_number(At::ByteSize, size_of(ty))
                 .with_type(Some(base));
             entry.children.extend(def.enumerators.iter().map(
                 |(name, value)| {
@@ -563,6 +561,12 @@ impl Types {
             entry
         })
     }
+}
+
+fn array_entry(elem: Option<TypeId>, count: Option<Value>) -> Entry {
+    Entry::new(Tag::ArrayType)
+        .with_type(elem)
+        .with_child(Entry::new(Tag::SubrangeType).with_some(At::Count, count))
 }
 
 // The name of an arithmetic type, and how it's encoded.
@@ -895,23 +899,13 @@ fn fmt_loc(place: &Place) -> String {
 // What DWARF numbers a register as.
 fn dwarf_reg(reg: Register) -> u8 {
     match reg {
-        Register::Rax => 0,
         Register::Rdx => 1,
         Register::Rcx => 2,
         Register::Rbx => 3,
-        Register::Rsi => 4,
-        Register::Rdi => 5,
         Register::Rbp => 6,
         Register::Rsp => 7,
-        Register::R8 => 8,
-        Register::R9 => 9,
-        Register::R10 => 10,
-        Register::R11 => 11,
-        Register::R12 => 12,
-        Register::R13 => 13,
-        Register::R14 => 14,
-        Register::R15 => 15,
-        _ => unreachable!(),
+        // The rest are in the same order as here.
+        _ => reg as u8,
     }
 }
 

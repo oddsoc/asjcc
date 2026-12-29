@@ -60,6 +60,10 @@ pub fn fmt_symbol(name: &str, off: i64) -> String {
     }
 }
 
+pub fn fp_suffix(size: usize) -> &'static str {
+    if size == 4 { "s" } else { "d" }
+}
+
 pub fn escape_ascii(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len());
     for &b in bytes {
