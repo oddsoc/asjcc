@@ -4,6 +4,8 @@
 
 **asjcc** is an in-development C compiler, written in Rust. The long-term vision is for it to serve as a playground for exploring language design.
 
+[docs/DESIGN.md](docs/DESIGN.md) describes how each stage works and why it was done that way.
+
 ---
 
 ## Current Limitations
