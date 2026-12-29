@@ -165,6 +165,11 @@ impl Target {
         self == Self::X86_64Linux
     }
 
+    // Whether there's an instruction which chooses between two values.
+    pub fn has_conditional_moves(self) -> bool {
+        self == Self::X86_64Linux
+    }
+
     // Defines the macros which other targets don't have, or have other values
     // for.
     pub fn macros(self) -> &'static str {

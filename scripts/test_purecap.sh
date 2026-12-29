@@ -58,7 +58,7 @@ if [ "$PURECAP_LIBS" != "" ]; then
     files+=" tests/hosted/complex_numbers.c"
 fi
 
-for option in "" --optimize; do
+for option in "" -O2; do
     for file in $files; do
         check 0 $file $option
     done

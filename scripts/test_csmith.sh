@@ -21,7 +21,7 @@
 # compiler, such as the size of a long.
 #
 # Each program prints a checksum of its variables, which has to be the same with
-# and without --optimize. Ones which gcc doesn't always agree with itself about, or
+# and without -O2. Ones which gcc doesn't always agree with itself about, or
 # which take too long, are left out. The ones which fail are kept.
 
 cd "$(dirname "$0")/.." || exit 1
@@ -174,7 +174,7 @@ check() {
         return
     fi
 
-    for optimize in "" --optimize; do
+    for optimize in "" -O2; do
         # shellcheck disable=SC2086
         timeout 60 "$CC" -std=c17 "-I$RUNTIME" $optimize -o test test.c -lm >errors.txt 2>&1
         status=$?

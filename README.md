@@ -203,14 +203,16 @@ gdb ./prog
 | `-I <dir>` | Search `<dir>` for headers. Can be specified multiple times. |
 | `-E` | Stop after preprocessing — print the result, or write it to the `-o` path. |
 | `--lex` | Stop after tokenisation — print the token stream and exit. |
-| `--parse` | Stop after parsing — run the tokeniser and parser, then exit. |
-| `--validate` | Run the parser and full semantic analysis (type checking, etc.) without generating code. |
+| `--parse` | Parse and check the files, showing any errors and warnings, without generating code. |
 | `--codegen` | Run the full pipeline and print intermediate representations (AIR, MIR) to stdout. |
 | `-std=<standard>` | The version of C to compile: `c17`, the default, or `c23`, which isn't complete. `gnu17` and `gnu23` mean the same. |
 | `--target=<target>` | What to compile for: `x86_64-linux-gnu`, the default, `riscv64-linux-gnu`, `riscv64y-none-elf` or `riscv64y-unknown-freebsd`. |
 | `--sysroot=<dir>` | Use the headers and libraries in `<dir>`. |
-| `--optimize` | Enable all of the optimisations below. None are enabled by default. |
+| `-O0` | Don't optimise, which is the default. |
+| `-O1` | Enable the optimisations below, other than `--inline-longer-functions`, which makes programs larger and slower to compile. |
+| `-O2` | Enable all of the optimisations below. |
 | `--inline-functions` | Put short functions where they're called, and remove any `static` ones which aren't needed. This does nothing with `-g`. |
+| `--inline-longer-functions` | Do the same for longer functions if they're called in a loop, and put copies of functions which call themselves in themselves. |
 | `--rotate-loops` | Test whether a loop carries on at the end of it, so there's one jump each time round and not two. |
 | `--fold-constants` | Evaluate constant expressions at compile time. |
 | `--simplify-arithmetic` | Use shifts and masks for powers of two, multiply instead of dividing by other constants, and remove arithmetic which does nothing. |
@@ -223,6 +225,7 @@ gdb ./prog
 | `--keep-running-totals` | Keep what a loop changes in memory in a register until the loop ends. |
 | `--eliminate-dead-stores` | Remove instructions whose results are never used. |
 | `--step-addresses` | Move a pointer on each time round a loop, rather than multiplying to find where it should be. |
+| `--use-conditional-moves` | Choose between two values without a branch, on x86-64. |
 | `--shorten-instructions` | Use smaller x86-64 instructions which do the same thing. |
 | `--help` | Print usage information and exit. |
 

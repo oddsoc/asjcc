@@ -37,6 +37,8 @@ pub(super) enum Folded {
     Value(Const),
     // Where it always jumps to, or nothing if it never does.
     Jump(Option<AirId>),
+    // It's the same as this.
+    Copy(AirId),
 }
 
 impl Const {
@@ -263,6 +265,22 @@ pub(super) fn fold(air: &AirArena, op: &Op) -> Folded {
         } => constant(air, *lhs)
             .zip(constant(air, *rhs))
             .and_then(|(lhs, rhs)| fold_binary(*op, ty, lhs, rhs)),
+        Op::Select {
+            op,
+            ty,
+            lhs,
+            rhs,
+            on_true,
+            on_false,
+            ..
+        } => {
+            return constant(air, *lhs)
+                .zip(constant(air, *rhs))
+                .and_then(|(lhs, rhs)| fold_binary(*op, ty, lhs, rhs))
+                .map_or(Folded::No, |c| {
+                    Folded::Copy(if c.is_zero() { *on_false } else { *on_true })
+                });
+        }
         Op::AddPtr {
             lhs, rhs, scale, ..
         } => match (constant(air, *lhs), constant(air, *rhs)) {
@@ -318,6 +336,10 @@ pub fn run(air: &mut AirArena, body: &mut Vec<AirId>) -> bool {
                 has_new_jumps = true;
                 Op::Jump(label)
             }
+            Folded::Copy(src) => Op::Copy {
+                src,
+                dst: op.target().unwrap(),
+            },
             Folded::Value(value) => {
                 let dst = op.target().unwrap();
                 let ty = air.operand_type(dst);

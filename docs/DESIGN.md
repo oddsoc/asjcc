@@ -122,9 +122,10 @@ These options stop early, which helps when working out which stage has gone wron
 | --- | --- | --- |
 | `-E` | preprocessing | the text |
 | `--lex` | tokenising | the number of tokens |
-| `--parse` | parsing | nothing, other than errors |
-| `--validate` | type checking and analysis | errors and warnings |
+| `--parse` | type checking and analysis | errors and warnings |
 | `--codegen` | generating code, unless there's also `-S` or `-o` | the AIR and the MIR as Rust structures |
+
+Parsing and checking share an option. They're separate stages in the code, but a parser which accepts a program with a type error in it isn't much use to anyone, and the messages are clear about what was wrong.
 
 If more than one is given, the one that's furthest down the `Action` enum wins, whatever order they're written in. `--codegen` prints a lot for anything but a tiny file.
 
@@ -136,9 +137,9 @@ The assembler is relied on for a few other things: it makes the DWARF line table
 
 ### Optimisation options
 
-Every optimisation has its own option, and `--optimize` turns them all on. They're listed once, in the `optimisations!` macro in `src/air/optimise.rs`, which makes a struct of flags and works out the name of each option from its field. Having them separate makes it possible to find which pass broke a program, and the tests for the book asjcc began with need them that way.
+Every optimisation has its own option, and `-O1` and `-O2` turn on several at once. They're listed once, in the `optimisations!` macro in `src/air/optimise.rs`, which makes a struct of flags and works out the name of each option from its field. Having them separate makes it possible to find which pass broke a program, and the tests for the book asjcc began with need them that way.
 
-There are no levels such as `-O1`. Compiling SQLite takes about three times as long with everything on, and nothing in the set is slow enough or risky enough to need choosing separately.
+`-O2` turns on everything. `-O1` leaves out [inlining longer functions](#inlining), which is the only optimisation that makes programs much larger, and takes the most time. With it, SQLite is 15% larger and takes about 30% longer to compile, for 3% to 5% more speed. Everything else tends to make programs smaller as well as faster, so there's no use for a level in between. `-O0` is the default. A level replaces whatever came before it, so other options for optimisations go after it.
 
 `-g` turns inlining off, because there's no way yet to describe where an inlined variable went. The other optimisations still run, but have less to do, for reasons given under [debug information](#debug-information).
 
@@ -548,7 +549,7 @@ The [example from the overview](#following-a-function-through) becomes something
 
 | Group | Instructions |
 | --- | --- |
-| Arithmetic | `Unary`, `Binary`, `AddPtr` |
+| Arithmetic | `Unary`, `Binary`, `AddPtr`, `Select` |
 | Moving values | `Copy`, `CopyToOffset`, `CopyFromOffset` |
 | Memory | `GetAddr`, `Load`, `Store` |
 | Control flow | `Jump`, `JumpIf`, `Switch`, `Return`, `Phi` |
@@ -564,6 +565,7 @@ Some of the choices are about what the backends need:
 
 - `AddPtr` is a pointer, an index and a scale. It could be a multiplication and an addition, but then each backend would have to recognise them again to use an addressing mode, and on CHERI a pointer can't be added to like an integer.
 - `CopyToOffset` and `CopyFromOffset` use part of a named variable. Taking its address and loading through that would work too, but would make every struct look as though its address had escaped.
+- `Select` compares two operands and gives one of two values. The comparison is part of it, so nothing can come between them and change the processor's flags. Only the [optimiser](#conditional-moves) makes these, and only for targets with an instruction to do it.
 - `Switch` stays as one instruction, since the best way to do one depends on the target.
 - A comparison is an ordinary `Binary` that gives 0 or 1, and `JumpIf` tests a value. The two are joined up again in the backend. Combining them in AIR would save that, but there would be two kinds of comparison for every pass to deal with.
 
@@ -705,7 +707,7 @@ The optimiser works on AIR in SSA form and leaves it in SSA form. It's off by de
 9. [running totals](#running-totals) (`--keep-running-totals`)
 10. [dead stores](#dead-stores) (`--eliminate-dead-stores`)
 
-When there's nothing left for those to do, [addresses are stepped](#stepped-addresses) (`--step-addresses`), and if that changes anything they all go again. The x86-64 backend also has [shorter instructions](#shorter-instructions) (`--shorten-instructions`).
+When there's nothing left for those to do, [addresses are stepped](#stepped-addresses) (`--step-addresses`), and if that changes anything they all go again. Last of all, short branches become [conditional moves](#conditional-moves) (`--use-conditional-moves`). The x86-64 backend also has [shorter instructions](#shorter-instructions) (`--shorten-instructions`).
 
 They feed each other. Copy propagation puts a constant into a comparison, folding decides a jump with it, the code that can't be reached goes away, and then the stores it was reading are dead.
 
@@ -734,14 +736,17 @@ The limits are at the top of the file:
 | Function | Most instructions |
 | --- | --- |
 | any | 8 |
-| declared `inline`, or called in a loop | 60 |
+| declared `inline` | 60 |
+| called in a loop, with `--inline-longer-functions` | 60 |
 | `static` and only used once | 200 |
 
 A call in a loop is likely to be run more often than others, and it's where the passes for loops can do the most with what's inlined. The last limit is higher because the original isn't needed any more. The sizes are from before anything is optimised, so copies and jumps aren't counted, and a call counts one more for each argument. Counting after optimising would be more accurate, but the passes would then have to be run on each function before inlining as well as after.
 
-The limits come from measuring SQLite. Allowing 60 in loops made it 5% to 9% faster and 15% larger than the limit of 8 did, and compiling it with `--optimize` takes about 40% longer. The time grows faster than the size, probably because some passes take longer for each instruction in a larger function. Around half of that speed can be had for 1% more code with a limit of 16, which adds less than 10% to the time, so this is the limit to lower if either matters more. Raising the limit for every call to 16 was no faster than doing that for loops, and added 6%.
+The limits come from measuring SQLite. Allowing 60 in loops made it 5% to 9% faster and 15% larger than the limit of 8 did, and compiling it takes 30% to 40% longer. The time grows faster than the size, probably because some passes take longer for each instruction in a larger function. Around half of that speed can be had for 1% more code with a limit of 16, which adds less than 10% to the time, so this is the limit to lower if either matters more. Raising the limit for every call to 16 was no faster than doing that for loops, and added 6%.
 
-A function which calls itself has those calls replaced with copies of how it was to begin with, up to twice, so that one call does the work of several. It stops before the function gets larger than 100 instructions. Working out Fibonacci numbers this way takes two thirds of the time. A function with variables in memory is left alone, as every copy would need its own, and deep recursion could run out of stack sooner.
+That's why it has an option of its own, which `-O2` turns on and `-O1` doesn't.
+
+The same option is for recursion. A function which calls itself has those calls replaced with copies of how it was to begin with, up to twice, so that one call does the work of several. It stops before the function gets larger than 100 instructions. Working out Fibonacci numbers this way takes two thirds of the time. A function with variables in memory is left alone, as every copy would need its own, and deep recursion could run out of stack sooner.
 
 These aren't inlined, whatever their size:
 
@@ -955,7 +960,36 @@ It also has to be one which is used every time round. On CHERI, a pointer that g
 
 The counter stays even if nothing but the test uses it. Comparing the pointer with where it will end up would save an instruction and a register.
 
-This goes last because it hides which variable a pointer is to, and running totals need to know that.
+This goes after the others because it hides which variable a pointer is to, and running totals need to know that.
+
+### Conditional moves
+
+A processor guesses which way each branch goes, and has to throw away what it's done since if it was wrong. In `total += v > limit ? v & 7 : 1`, with values in no particular order, that's most of the time the loop takes. `src/air/optimise/conditional_moves.rs` replaces a branch like this with a `Select`, which becomes:
+
+```asm
+	andl    $7, %r8d
+	cmpl    $8000000, %edi
+	movl    $1, %edi
+	cmovg   %r8d, %edi
+```
+
+That loop takes a sixth of the time, and a binary search over an array takes less than half.
+
+It looks for a block which ends with a branch, where both ways meet again after at most one block each, and a phi there picks the result. Both sides are then always worked out, so there are limits:
+
+- They can have two instructions between them, which have to be simple arithmetic on values. Anything which could trap, reads memory, or takes a while isn't moved.
+- They can choose at most two values, neither of which is floating point, since `cmov` only works on integer registers.
+- The comparison can't be whether two floating point numbers are equal, because that depends on two of the flags.
+
+If the values are 1 and 0, the result is the comparison itself.
+
+A branch is better when it's easy to guess, since the processor can carry on without waiting for the comparison. Nothing is known about that here, other than for one common case: finding the largest or smallest of something. The best so far doesn't change often, and with a conditional move each round of the loop would have to wait for the one before. So if a value is compared with what it was the last time round, the branch stays. Without this check, looking for the largest number in an array took nearly twice as long.
+
+It made no difference to SQLite, where most branches choose what to do and not only a value.
+
+This comes last because the other passes learn a lot from branches, and nothing from a `Select`. Some tidying up is done afterwards, but not all of the passes again. When it did repeat them, SQLite took about a quarter longer to compile and was no faster.
+
+It's only for x86-64. RISC-V has an extension for this, which isn't part of what asjcc compiles for.
 
 ## Leaving SSA form
 
@@ -1438,7 +1472,7 @@ There are few warnings, and no options to choose them. They're for code which is
 | Csmith | combinations which nobody would think of writing |
 | SQLite | a large real program, and how fast it runs |
 
-Most work by comparison. A program has to do the same as when it's compiled by gcc, or return zero after checking itself, on every target and with and without `--optimize`. That suits a compiler better than checking the assembly, which would have to be updated every time it got better.
+Most work by comparison. A program has to do the same as when it's compiled by gcc, or return zero after checking itself, on every target and with and without `-O2`. That suits a compiler better than checking the assembly, which would have to be updated every time it got better.
 
 The outside tests are downloaded, not copied into the repository. A few of the things they check are wrong in asjcc and known about, and are listed in `tests/known`, so that anything new stands out.
 
@@ -1450,14 +1484,15 @@ These are from `scripts/bench_sqlite.sh` in December 2026, on one machine. The t
 
 | Compiler | Compiling | Size | Running |
 | --- | --- | --- | --- |
-| `gcc -O0` | 4.2 | 1,141 KB | 0.93 |
-| `gcc -O2` | 30.8 | 1,035 KB | 0.27 |
-| `asjcc` | 2.1 | 782 KB | 0.45 |
-| `asjcc --optimize` | 6.7 | 852 KB | 0.33 |
+| `gcc -O0` | 4.2 | 1,141 KB | 0.83 |
+| `gcc -O2` | 30.8 | 1,035 KB | 0.25 |
+| `asjcc` | 2.0 | 782 KB | 0.42 |
+| `asjcc -O1` | 5.4 | 741 KB | 0.34 |
+| `asjcc -O2` | 7.0 | 853 KB | 0.33 |
 
 The times are for the processor, and compiling includes running the assembler. `gcc -O0` keeps every variable in memory, while asjcc always allocates registers, which probably explains most of the difference between them. The [limits](#known-limits) below are the likely reasons for being behind `gcc -O2`.
 
-Without the assembler, `asjcc -S` takes 1.7 seconds, or about 6.5 with `--optimize`. Running the stages one at a time with `-E`, `--lex`, `--parse` and `--validate` shows where it goes:
+Without the assembler, `asjcc -S` takes 1.7 seconds, or 6.8 with `-O2`. Running the first stages by themselves shows where it goes:
 
 | Stage | Seconds |
 | --- | --- |
@@ -1466,7 +1501,7 @@ Without the assembler, `asjcc -S` takes 1.7 seconds, or about 6.5 with `--optimi
 | Parsing | 0.15 |
 | Checking and folding | 0.14 |
 | Everything from AIR to assembly | 1.36 |
-| Optimising, if it's on | about 5, including work on the larger code it gives |
+| Optimising with `-O2` | about 5, including work on the larger code it gives |
 
 This copy of SQLite has already been preprocessed, so that stage has less to do than usual. Memory reaches about 270 MB.
 
@@ -1486,7 +1521,6 @@ What the generated code can't do:
 What the optimiser and backends could do better, roughly in order of how much it would be likely to help:
 
 - Put code which is unlikely to run out of the way, and guess which way branches go. Nothing does this. gcc's SQLite is 8% slower without it.
-- Use conditional moves for a short `if` or `?:` whose condition is hard to predict. A loop which adds up one of two values took gcc five times as long without them.
 - Use what was last stored in one round of a loop in the next, instead of loading it again. That's safe even if another pointer could overlap it, unlike a [running total](#running-totals).
 - Fold constants into an index, so that `a[i - 1]` is a single load. Now it takes three instructions to make the address.
 - Use the instruction for `sqrt`. Tidy up arithmetic on values which are on the stack, which can store and load the same value several times.

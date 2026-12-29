@@ -33,7 +33,7 @@ enum Flags {
 
 fn flags(op: &Op) -> Flags {
     match op {
-        Op::Jcc(..) | Op::Setcc(..) => Flags::Read,
+        Op::Jcc(..) | Op::Setcc(..) | Op::Cmov(..) => Flags::Read,
         // Shifting by zero keeps them.
         Op::Binary(Binary::Shl | Binary::Shr | Binary::Sar, ..) => Flags::Kept,
         Op::Binary(

@@ -251,6 +251,7 @@ struct Inliner<'a> {
     // How many times each name is used.
     nr_uses: HashMap<String, usize>,
     nr_copies: usize,
+    with_longer: bool,
 }
 
 impl Inliner<'_> {
@@ -313,7 +314,9 @@ impl Inliner<'_> {
             !function.is_global && self.nr_uses.get(&function.name) == Some(&1);
         if is_only_call {
             MAX_ONLY_CALL_SIZE
-        } else if is_in_loop || function.inlining == Inlining::Preferred {
+        } else if function.inlining == Inlining::Preferred
+            || (is_in_loop && self.with_longer)
+        {
             MAX_PREFERRED_SIZE
         } else {
             MAX_SIZE
@@ -369,7 +372,9 @@ impl Inliner<'_> {
             let is_recursive = called_names(self.air, &function.body)
                 .any(|called| called == name);
             if is_recursive {
-                self.inline_recursion(&mut function);
+                if self.with_longer {
+                    self.inline_recursion(&mut function);
+                }
             } else {
                 let callee = Callee {
                     size: size(self.air, &function.body),
@@ -382,7 +387,8 @@ impl Inliner<'_> {
     }
 }
 
-pub fn run(stage: &mut AirStage) {
+// Only the shortest functions are inlined, unless longer ones are wanted too.
+pub fn run(stage: &mut AirStage, with_longer: bool) {
     let air = &mut stage.air;
     let order = callees_first(air);
 
@@ -398,6 +404,7 @@ pub fn run(stage: &mut AirStage) {
         callees: HashMap::new(),
         nr_uses,
         nr_copies: 0,
+        with_longer,
     };
     for id in order {
         inliner.function(id);

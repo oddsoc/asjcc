@@ -18,7 +18,7 @@ results=$DIR/results.txt
 add() {
     local name=$1 status=$2 option
     shift 2
-    for option in "" --optimize; do
+    for option in "" -O2; do
         if compile $option -o "$DIR/root/tests/$name$option" "$@" -lm \
             -lpthread; then
             echo "$name$option $status" >> "$expected"

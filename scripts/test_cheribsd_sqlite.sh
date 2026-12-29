@@ -10,7 +10,7 @@
 # for x86_64. scripts/cheribsd.sh explains the others, and what has to be
 # installed. gcc is needed too.
 #
-# CheriBSD is started twice at once, with and without --optimize, and each uses
+# CheriBSD is started twice at once, with and without -O2, and each uses
 # up to 1GB of memory. TIMEOUT is 300 seconds by default.
 
 TIMEOUT=${TIMEOUT:-300}
@@ -97,7 +97,7 @@ gcc -w "${DEFINES[@]}" -o "$DIR/expected" "${SOURCES[@]}" -lm \
 echo "Running SQLite on CheriBSD"
 run unoptimised &
 unoptimised=$!
-run optimised --optimize &
+run optimised -O2 &
 optimised=$!
 
 failed=0

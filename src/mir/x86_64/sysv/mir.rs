@@ -281,6 +281,8 @@ pub enum Op {
     Locked(Locked, OperandId, OperandId),
     Fence,
     Setcc(CondCode, OperandId),
+    // Copies the first operand to the second if the condition holds.
+    Cmov(CondCode, OperandId, OperandId),
     Cqo(usize),
     Fpu(FpuOp),
     // The function, and the registers which hold its arguments.

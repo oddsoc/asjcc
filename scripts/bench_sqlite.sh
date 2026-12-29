@@ -117,8 +117,10 @@ for cc in "$@"; do
     idx=$((idx + 1))
     compile "asjcc$idx" "$cc"
     measure "$cc" "asjcc$idx" || failed=1
-    compile "asjcc$idx-optimised" "$cc" --optimize
-    measure "$cc --optimize" "asjcc$idx-optimised" || failed=1
+    for level in -O1 -O2; do
+        compile "asjcc$idx$level" "$cc" $level
+        measure "$cc $level" "asjcc$idx$level" || failed=1
+    done
 done
 
 exit $failed

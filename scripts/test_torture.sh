@@ -16,7 +16,7 @@
 # them with gcc. Which tests are left is kept for next time.
 #
 # Tests in compile only have to compile. The ones in execute have to run too.
-# Each is tried with and without --optimize.
+# Each is tried with and without -O2.
 
 cd "$(dirname "$0")/.." || exit 1
 
@@ -152,7 +152,7 @@ run_test() {
     # This is where the compiler puts its own files.
     export TMPDIR=$work
 
-    for option in "" --optimize; do
+    for option in "" -O2; do
         local args=(-std=c17 $option -o test "$TESTS/$name")
         if [[ $name == execute/* ]]; then
             args+=(-lm)

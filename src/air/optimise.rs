@@ -22,6 +22,7 @@
  */
 
 mod common_subexpressions;
+mod conditional_moves;
 mod constant_folding;
 mod copy_propagation;
 mod dead_stores;
@@ -48,7 +49,7 @@ macro_rules! optimisations {
         }
 
         impl Optimisations {
-            pub fn all() -> Self {
+            fn all() -> Self {
                 Self { $($name: true,)* }
             }
 
@@ -68,6 +69,7 @@ macro_rules! optimisations {
 optimisations! {
     // This is done before the others, by air::inline.
     inline_functions,
+    inline_longer_functions,
     rotate_loops,
     fold_constants,
     simplify_arithmetic,
@@ -79,8 +81,29 @@ optimisations! {
     move_loop_invariants,
     keep_running_totals,
     step_addresses,
+    use_conditional_moves,
     eliminate_dead_stores,
     shorten_instructions,
+}
+
+impl Optimisations {
+    // Those for -O0, -O1 and so on, if there's a level with this number.
+    pub fn for_level(level: &str) -> Option<Self> {
+        match level {
+            "0" => Some(Self::default()),
+            // This leaves out what makes programs larger and slower to compile.
+            "1" => Some(Self {
+                inline_longer_functions: false,
+                ..Self::all()
+            }),
+            "2" => Some(Self::all()),
+            _ => None,
+        }
+    }
+
+    pub fn inlines(&self) -> bool {
+        self.inline_functions || self.inline_longer_functions
+    }
 }
 
 pub(super) type VarId = usize;
@@ -320,9 +343,27 @@ fn optimise_function(
             vars = split_vars(air, body);
             changed = true;
         }
-
         if !changed {
             break;
+        }
+    }
+
+    // The passes which know about branches can't see through these, so they're left
+    // until there's nothing else to do. All that's needed then is tidying up.
+    if options.use_conditional_moves {
+        let mut changed = false;
+        while conditional_moves::run(air, body, &vars) {
+            vars = Vars::new(air, params, body);
+            changed = true;
+        }
+        if changed && options.propagate_copies {
+            copy_propagation::run(air, body, &vars);
+        }
+        if changed && options.eliminate_dead_stores {
+            dead_stores::run(air, body, &vars);
+        }
+        if changed && options.eliminate_unreachable_code {
+            unreachable_code::run(air, body);
         }
     }
 

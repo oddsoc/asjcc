@@ -1346,7 +1346,8 @@ impl<'a> Lower<'a> for MirGenerator<'a> {
             } => self.call(ty, *func, args, *nr_named, *dst),
             air::Op::Return(ty, value) => self.return_stmt(ty, *value),
             // These were removed before starting.
-            air::Op::Phi { .. } => unreachable!(),
+            // There's no instruction for this without an extension.
+            air::Op::Select { .. } | air::Op::Phi { .. } => unreachable!(),
         }
     }
 

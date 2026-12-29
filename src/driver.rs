@@ -49,7 +49,6 @@ enum Action {
     Compile,
     Tokenise,
     Parse,
-    Validate,
     // Compiles, and prints what the program is lowered to along the way.
     Codegen,
     Preprocess,
@@ -74,8 +73,7 @@ const USAGE: &str = "\
 Options:
   -E                 Only preprocess the input file(s)
   --lex              Only lex the input file(s)
-  --parse            Only parse the input file(s)
-  --validate         Parse and validate the input file(s)
+  --parse            Only check the input file(s) for errors
   --codegen          Generate code and print debug output
   -S                 Produce assembly output (.s) files
   -c                 Compile only; do not link
@@ -85,9 +83,15 @@ Options:
                      riscv64-linux-gnu, riscv64y-none-elf or
                      riscv64y-unknown-freebsd
   --sysroot=<dir>    Use the headers and libraries in <dir>
-  --optimize         Enable all of the optimisations below
+  -O0                Don't optimise, which is the default
+  -O1                Enable the optimisations below, other than
+                     --inline-longer-functions
+  -O2                Enable all of the optimisations below
   --inline-functions Put short functions where they're called, unless -g is
                      used
+  --inline-longer-functions
+                     Do the same for longer ones which are called in loops,
+                     and for functions which call themselves
   --rotate-loops     Test whether a loop carries on at the end of it
   --fold-constants   Evaluate constant expressions
   --simplify-arithmetic
@@ -108,6 +112,8 @@ Options:
                      the loop ends
   --step-addresses   Move a pointer on each time round a loop, rather than
                      multiplying to find where it should be
+  --use-conditional-moves
+                     Choose between two values without a branch
   --eliminate-dead-stores
                      Remove writes which are never read
   --shorten-instructions
@@ -150,7 +156,6 @@ pub fn parse_args(args: &[String]) -> (Vec<PathBuf>, Config) {
             "-E" => Action::Preprocess,
             "--lex" => Action::Tokenise,
             "--parse" => Action::Parse,
-            "--validate" => Action::Validate,
             "--codegen" => Action::Codegen,
             _ => Action::Compile,
         };
@@ -164,7 +169,10 @@ pub fn parse_args(args: &[String]) -> (Vec<PathBuf>, Config) {
             "-S" => config.output_asm = true,
             "-c" => config.no_link = true,
             "-g" => config.debug = true,
-            "--optimize" => config.optimise = Optimisations::all(),
+            _ if let Some(level) = arg.strip_prefix("-O") => {
+                config.optimise = Optimisations::for_level(level)
+                    .unwrap_or_else(|| fail(format!("unknown option: {arg}")));
+            }
             _ if let Some(name) = arg.strip_prefix("--")
                 && config.optimise.enable(name) => {}
             "--help" => {
@@ -227,6 +235,10 @@ pub fn parse_args(args: &[String]) -> (Vec<PathBuf>, Config) {
     if config.debug {
         // A debugger couldn't find the variables of what was inlined.
         config.optimise.inline_functions = false;
+        config.optimise.inline_longer_functions = false;
+    }
+    if !config.target.has_conditional_moves() {
+        config.optimise.use_conditional_moves = false;
     }
 
     if config.output_dir.is_none()
@@ -382,9 +394,7 @@ fn parse(files: &[PathBuf], config: &Config) {
     for c_file in files {
         let source = Source::load_for_tokeniser(c_file, config);
         let mut stage = parse_source(&source, config.standard);
-        if config.action == Action::Validate {
-            verify(&mut stage, &source);
-        }
+        verify(&mut stage, &source);
     }
 }
 
@@ -400,10 +410,10 @@ fn codegen(files: &[PathBuf], config: &Config) {
         verify(&mut stage, &source);
 
         let preprocessor = config.debug.then_some(&source.preprocessor);
-        let inlines = config.optimise.inline_functions;
+        let inlines = config.optimise.inlines();
         let mut ir = air::generate(&stage, preprocessor, inlines);
         if inlines {
-            inline::run(&mut ir);
+            inline::run(&mut ir, config.optimise.inline_longer_functions);
         }
         if config.optimise.rotate_loops {
             rotate::run(&mut ir);
@@ -493,7 +503,7 @@ pub fn run(files: &[PathBuf], config: &Config) {
     match config.action {
         Action::Compile | Action::Codegen => codegen(files, config),
         Action::Tokenise => tokenise(files, config),
-        Action::Parse | Action::Validate => parse(files, config),
+        Action::Parse => parse(files, config),
         Action::Preprocess => preprocess_only(files, config),
     }
 }

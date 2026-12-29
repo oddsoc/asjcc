@@ -1134,6 +1134,26 @@ impl<'a> Lower<'a> for MirGenerator<'a> {
             } => self.call(ty, *func, args, nr_named.is_some(), *dst),
             air::Op::Return(ty, value) => self.return_stmt(ty, *value),
             // These were removed before starting.
+            air::Op::Select {
+                op,
+                ty,
+                lhs,
+                rhs,
+                on_true,
+                on_false,
+                dst,
+            } => {
+                let Cond::Code(code) = self.compare(*op, ty, *lhs, *rhs) else {
+                    unreachable!()
+                };
+                // Moves don't change the flags. The result could be in the same
+                // place as either value, so isn't set until the end.
+                let [v0, v1, v2] = self.operands([*on_true, *on_false, *dst]);
+                let result = self.pseudo(self.size(v2), false);
+                self.mov(v1, result);
+                self.emit(Op::Cmov(code, v0, result));
+                self.mov(result, v2);
+            }
             air::Op::Phi { .. } => unreachable!(),
         }
     }

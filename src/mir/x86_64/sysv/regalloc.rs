@@ -138,6 +138,11 @@ impl Function {
                 }
                 self.write(*dst, &mut info);
             }
+            Op::Cmov(_, src, dst) => {
+                self.read(*src, &mut info);
+                self.read(*dst, &mut info);
+                self.write(*dst, &mut info);
+            }
             Op::Cqo(_) => {
                 info.reads.extend(REGISTERS.nodes(&[Rax]));
                 info.writes.extend(REGISTERS.nodes(&[Rdx]));

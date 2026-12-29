@@ -369,6 +369,15 @@ impl Fixup<'_> {
                 | Binary::XorFp
                 | Binary::CmpFp => self.fp_arithmetic(op, src, dst),
             },
+            Op::Cmov(cond, src, dst) => {
+                let is_imm = self.operands.is_immediate(src);
+                let src = self.load_if(is_imm, src, R11);
+                let reg = self.load_if(self.operands.is_memory(dst), dst, R10);
+                self.emit(Op::Cmov(cond, src, reg));
+                if reg != dst {
+                    self.binary(Binary::Mov, reg, dst);
+                }
+            }
             Op::Locked(op, src, dst) => {
                 let dst = self.address(dst, R10);
                 self.emit(Op::Locked(op, src, dst));

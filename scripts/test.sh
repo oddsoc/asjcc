@@ -54,12 +54,13 @@ check_programs() {
 # Each optimisation has to work without the others.
 check_each_optimisation() {
     local option
-    for option in --inline-functions --rotate-loops --fold-constants \
+    for option in --inline-functions --inline-longer-functions --rotate-loops --fold-constants \
         --simplify-arithmetic \
         --eliminate-unreachable-code --split-structs \
         --eliminate-common-subexpressions \
         --propagate-copies --follow-known-branches --move-loop-invariants \
         --keep-running-totals --eliminate-dead-stores --step-addresses \
+        --use-conditional-moves \
         --shorten-instructions; do
         check tests/portable/values.c $option
     done
@@ -100,7 +101,7 @@ END
 # Structs have to be passed in the same way as they are by another compiler.
 check_struct_args() {
     local other_cc=$1 option ours theirs
-    for option in "" --optimize; do
+    for option in "" -O2; do
         for ours in struct_args struct_args_other; do
             theirs=struct_args_other
             [ $ours == struct_args ] || theirs=struct_args
@@ -118,9 +119,10 @@ test_x86_64() {
 
     # Being able to debug a program shouldn't change what it does.
     check_programs
-    check_programs --optimize
+    check_programs -O1
+    check_programs -O2
     check_programs -g
-    check_programs -g --optimize
+    check_programs -g -O2
     check_struct_args gcc
 
     check_each_optimisation
@@ -139,7 +141,7 @@ kept: also_kept: third: main: half half third only_inline too_long kept also_kep
     done
 
     for file in $(tests_in diagnostics); do
-        $cc --validate $file 2>&1 | sed 's/\x1b\[[0-9]*m//g' \
+        $cc --parse $file 2>&1 | sed 's/\x1b\[[0-9]*m//g' \
             | diff ${file%.c}.txt - || fail "$file"
     done
 
@@ -155,7 +157,7 @@ kept: also_kept: third: main: half half third only_inline too_long kept also_kep
 
     # The addresses and the messages about threads aren't always the same.
     if command -v gdb >/dev/null; then
-        for option in "" --optimize; do
+        for option in "" -O2; do
             $cc -g $option -o $OUT/debug tests/debug/debug.c \
                 && gdb -q -nx -batch -x tests/debug/debug.gdb $OUT/debug 2>&1 \
                 | grep -v -e libthread_db -e '^\[Inferior' \
@@ -187,7 +189,7 @@ END
     for decl in 'int a[] = "a"' 'char a[] = L"a"' 'unsigned a[] = L"a"' \
         'int a[1] = L"ab"' 'char *a = L"a"'; do
         echo "$decl;" > "$OUT/$decl.c"
-        reject --validate "$OUT/$decl.c"
+        reject --parse "$OUT/$decl.c"
     done
 
     reject --target=unknown -S tests/portable/values.c
@@ -211,7 +213,7 @@ test_riscv64() {
 
     echo "Testing $cc for riscv64"
     check_programs
-    check_programs --optimize
+    check_programs -O2
     check_each_optimisation
     check_struct_args riscv64-linux-gnu-gcc
     reject $flags -g -S tests/portable/values.c

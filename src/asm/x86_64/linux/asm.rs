@@ -155,6 +155,9 @@ fn fmt_op(operands: &Operands, op: &Op) -> String {
         }
         Op::Fence => "mfence".to_string(),
         Op::Setcc(cond, dst) => format!("set{cond} {}", fmt(dst)),
+        Op::Cmov(cond, src, dst) => {
+            format!("cmov{cond} {}, {}", fmt(src), fmt(dst))
+        }
         Op::Cqo(8) => "cqo".to_string(),
         Op::Cqo(_) => "cdq".to_string(),
         // The names of the reversed forms are swapped in this syntax.

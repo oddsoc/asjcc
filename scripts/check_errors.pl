@@ -168,7 +168,7 @@ my @gcc = ("gcc", @options, "-pedantic-errors", "-fdiagnostics-plain-output");
 my @check = $kind eq "preprocess" ? ("-E")
     # Some errors are only found by compiling all of it.
     : ("-S", "-o", "/dev/null");
-my @validate = $kind eq "preprocess" ? ("-E") : ("--validate");
+my @validate = $kind eq "preprocess" ? ("-E") : ("--parse");
 
 chdir $ENV{WORK} or die;
 mkdir $$ and chdir $$ or die;
@@ -217,7 +217,7 @@ if ($runs) {
 }
 
 my $accepted = 1;
-for my $optimize ([], ["--optimize"]) {
+for my $optimize ([], ["-O2"]) {
     my @output = $kind eq "preprocess" ? ("-E")
         : $runs ? ("-o", "test") : ("-c", "-o", "test.o");
     ($status, $output) = run(@cc, @options, @$optimize, @output, $base,

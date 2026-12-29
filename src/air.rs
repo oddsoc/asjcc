@@ -148,6 +148,17 @@ pub enum Op {
         rhs: AirId,
         dst: AirId,
     },
+    // Compares two operands, as Binary does, and gives one of two values. Neither of
+    // them is a floating point number.
+    Select {
+        op: BinaryOp,
+        ty: TypeRef,
+        lhs: AirId,
+        rhs: AirId,
+        on_true: AirId,
+        on_false: AirId,
+        dst: AirId,
+    },
     AddPtr {
         lhs: AirId,
         rhs: AirId,
@@ -236,6 +247,13 @@ macro_rules! sources {
             Self::Binary { lhs, rhs, .. } | Self::AddPtr { lhs, rhs, .. } => {
                 vec![lhs, rhs]
             }
+            Self::Select {
+                lhs,
+                rhs,
+                on_true,
+                on_false,
+                ..
+            } => vec![lhs, rhs, on_true, on_false],
             Self::JumpIf { expr, .. } | Self::Switch { expr, .. } => vec![expr],
             Self::Return(_, expr) => expr.into_iter().collect(),
             Self::Phi { srcs, .. } => {
@@ -274,6 +292,7 @@ macro_rules! target {
             | Self::Load { dst, .. }
             | Self::VaArg { dst, .. }
             | Self::Binary { dst, .. }
+            | Self::Select { dst, .. }
             | Self::AddPtr { dst, .. }
             | Self::Phi { dst, .. } => Some(dst),
             Self::Store { .. }
