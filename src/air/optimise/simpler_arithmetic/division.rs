@@ -62,13 +62,7 @@ impl Simplifier<'_> {
         rhs: AirId,
     ) -> AirId {
         let dst = self.tmp(ty);
-        self.emit(Op::Binary {
-            op,
-            ty: ty.clone(),
-            lhs,
-            rhs,
-            dst,
-        });
+        self.emit_binary(op, ty, lhs, rhs, dst);
         dst
     }
 
@@ -164,13 +158,7 @@ impl Simplifier<'_> {
             self.emit(Op::Copy { src: result, dst });
         } else {
             let rhs = self.by_constant(BinaryOp::Multiply, ty, result, divisor);
-            self.emit(Op::Binary {
-                op: BinaryOp::Subtract,
-                ty: ty.clone(),
-                lhs,
-                rhs,
-                dst,
-            });
+            self.emit_binary(BinaryOp::Subtract, ty, lhs, rhs, dst);
         }
     }
 }

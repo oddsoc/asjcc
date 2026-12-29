@@ -24,21 +24,11 @@
 use std::collections::HashMap;
 
 use super::constant_folding::int_constant;
+use super::loops::{LoopEditor, edit_loops};
 use super::{VarId, Vars, changes_memory, is_volatile_access};
-use crate::air::cfg::{self, Block};
 use crate::air::*;
 use crate::ast::BinaryOp;
-use crate::flow::{self, Loop};
-
-struct Mover<'a> {
-    air: &'a mut AirArena,
-    vars: &'a Vars,
-    blocks: &'a [Block],
-    // What's in each block now.
-    contents: Vec<Vec<AirId>>,
-    // The block which sets each value, if one does.
-    set_in: Vec<Option<usize>>,
-}
+use crate::flow::Loop;
 
 // What's being moved out of a loop.
 struct Moving {
@@ -48,12 +38,10 @@ struct Moving {
     free: HashMap<VarId, AirId>,
 }
 
-impl Mover<'_> {
+impl LoopEditor<'_> {
     fn is_memory_fixed(&self, each: &Loop) -> bool {
         each.blocks.iter().all(|idx| {
-            self.air
-                .ops(&self.contents[idx])
-                .all(|op| !changes_memory(self.vars, op))
+            self.code.ops(idx).all(|op| !changes_memory(self.vars, op))
         })
     }
 
@@ -62,7 +50,9 @@ impl Mover<'_> {
     fn is_free(&self, op: &Op) -> bool {
         match op {
             Op::GetAddr { .. } => true,
-            Op::AddPtr { rhs, .. } => int_constant(self.air, *rhs).is_some(),
+            Op::AddPtr { rhs, .. } => {
+                int_constant(self.code.air, *rhs).is_some()
+            }
             _ => false,
         }
     }
@@ -87,7 +77,7 @@ impl Mover<'_> {
                 ..
             } => {
                 is_fp_type(ty)
-                    || int_constant(self.air, *rhs)
+                    || int_constant(self.code.air, *rhs)
                         .is_some_and(|value| value as i64 > 0)
             }
             Op::Unary { .. }
@@ -99,7 +89,7 @@ impl Mover<'_> {
         };
 
         is_allowed
-            && !is_volatile_access(self.air, op)
+            && !is_volatile_access(self.code.air, op)
             && op
                 .target()
                 .is_some_and(|dst| self.vars.value(dst).is_some())
@@ -113,9 +103,7 @@ impl Mover<'_> {
     fn is_fixed(&self, id: AirId, each: &Loop) -> bool {
         match self.vars.get(id) {
             Some(var) => {
-                self.vars.values.contains(var)
-                    && self.set_in[var]
-                        .is_none_or(|idx| !each.blocks.contains(idx))
+                self.vars.values.contains(var) && !self.is_from_loop(var, each)
             }
             None => true,
         }
@@ -123,34 +111,27 @@ impl Mover<'_> {
 
     // Moves an instruction, after any free addresses which it uses.
     fn move_with_addresses(&mut self, id: AirId, moving: &mut Moving) {
-        let op = self.air.op(id).unwrap();
-        let dst = op.target().and_then(|dst| self.vars.get(dst));
+        let op = self.code.air.op(id).unwrap();
+        let dst = op.target().and_then(|dst| self.vars.value(dst));
         for var in op.sources().into_iter().filter_map(|id| self.vars.get(id)) {
             if let Some(address) = moving.free.remove(&var) {
-                if let Some(idx) = self.set_in[var] {
-                    self.contents[idx].retain(|id| *id != address);
-                }
                 self.move_with_addresses(address, moving);
             }
         }
 
-        if let Some(var) = dst {
-            self.set_in[var] = Some(moving.before);
+        if let Some(var) = dst
+            && let Some(idx) = self.move_setter(var, moving.before)
+        {
+            self.code.contents[idx].retain(|other| *other != id);
         }
         moving.moved.push(id);
     }
 
     fn move_from_loop(&mut self, each: &Loop) -> bool {
-        let Some(before) = cfg::block_before(self.blocks, each) else {
+        let Some(before) = each.before else {
             return false;
         };
-        if !cfg::can_insert_between(
-            self.air,
-            self.blocks,
-            &self.contents,
-            before,
-            each.first,
-        ) {
+        if !self.code.can_insert_between(before, each.first) {
             return false;
         }
         let is_memory_fixed = self.is_memory_fixed(each);
@@ -168,8 +149,8 @@ impl Mover<'_> {
             // always be run.
             let mut is_after_jump = false;
 
-            for id in std::mem::take(&mut self.contents[idx]) {
-                let op = self.air.op(id).filter(|op| {
+            for id in std::mem::take(&mut self.code.contents[idx]) {
+                let op = self.code.air.op(id).filter(|op| {
                     is_after_jump |= !op.jump_labels().is_empty();
                     !is_after_jump
                         && self.can_move(op, each, &moving.free, can_load)
@@ -179,25 +160,18 @@ impl Mover<'_> {
                         self.move_with_addresses(id, &mut moving);
                     }
                     Some(op) => {
-                        self.contents[idx].push(id);
+                        self.code.contents[idx].push(id);
                         let var = op.target().and_then(|id| self.vars.get(id));
                         moving.free.extend(var.map(|var| (var, id)));
                     }
-                    None => self.contents[idx].push(id),
+                    None => self.code.contents[idx].push(id),
                 }
             }
         }
 
         let changed = !moving.moved.is_empty();
         if changed {
-            cfg::insert_between(
-                self.air,
-                self.blocks,
-                &mut self.contents,
-                before,
-                each.first,
-                moving.moved,
-            );
+            self.code.insert_between(before, each.first, moving.moved);
         }
         changed
     }
@@ -205,38 +179,8 @@ impl Mover<'_> {
 
 // Moves instructions which do the same thing each time round a loop to before it.
 pub fn run(air: &mut AirArena, body: &mut Vec<AirId>, vars: &Vars) -> bool {
-    let blocks = cfg::build(air, body);
-    let mut loops = flow::find_loops(&blocks);
-    // Those inside others come first, so that things can move out of both.
-    loops.sort_by_key(|each| each.blocks.iter().count());
-
-    let contents: Vec<Vec<AirId>> = blocks
-        .iter()
-        .map(|block| body[block.ops.clone()].to_vec())
-        .collect();
-    let mut set_in: Vec<Option<usize>> = vec![None; vars.len()];
-    for (idx, ops) in contents.iter().enumerate() {
-        for op in air.ops(ops) {
-            if let Some(var) = op.target().and_then(|dst| vars.get(dst)) {
-                set_in[var] = Some(idx);
-            }
-        }
-    }
-
-    let mut mover = Mover {
-        air,
-        vars,
-        blocks: &blocks,
-        contents,
-        set_in,
-    };
-    let mut changed = false;
-    for each in &loops {
-        changed |= mover.move_from_loop(each);
-    }
-
-    if changed {
-        *body = mover.contents.concat();
-    }
-    changed
+    edit_loops(air, body, vars, |editor, loops| {
+        let changed = loops.iter().filter(|each| editor.move_from_loop(each));
+        changed.count() != 0
+    })
 }

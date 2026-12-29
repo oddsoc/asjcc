@@ -185,7 +185,7 @@ impl Copier<'_> {
             name: format!("{name}@{}", self.idx),
             alignment: *alignment,
         };
-        let copy = self.air.alloc(Air::Operand(copy));
+        let copy = self.air.new_operand(copy);
         self.operands.insert(id, copy);
         copy
     }
@@ -209,7 +209,7 @@ impl Copier<'_> {
         for (arg, param) in args.iter().zip(&callee.params) {
             let dst = self.operand(*param);
             let copy = Op::Copy { src: *arg, dst };
-            body.push(self.air.alloc(Air::Op(copy)));
+            body.push(self.air.new_op(copy));
         }
 
         let end = self.air.new_label();
@@ -224,16 +224,16 @@ impl Copier<'_> {
                     {
                         let src = self.operand(src);
                         let copy = Op::Copy { src, dst };
-                        body.push(self.air.alloc(Air::Op(copy)));
+                        body.push(self.air.new_op(copy));
                     }
-                    body.push(self.air.alloc(Air::Op(Op::Jump(end))));
+                    body.push(self.air.new_op(Op::Jump(end)));
                 }
                 Air::Op(mut op) => {
                     op.update_operands(|id| *id = self.operand(*id));
                     for label in op.jump_labels_mut() {
                         *label = self.label(*label);
                     }
-                    body.push(self.air.alloc(Air::Op(op)));
+                    body.push(self.air.new_op(op));
                 }
                 _ => body.push(*id),
             }
@@ -320,14 +320,14 @@ impl Inliner<'_> {
 
     fn function(&mut self, id: AirId) {
         let Air::Object(Object::Function { air, alignment, .. }) =
-            &mut self.air.arena[id.0]
+            &mut self.air[id]
         else {
             unreachable!()
         };
         let (mut body, alignment) = (std::mem::take(air), *alignment);
         let new_alignment = self.inline_calls(&mut body, alignment);
         if let Air::Object(Object::Function { air, alignment, .. }) =
-            &mut self.air.arena[id.0]
+            &mut self.air[id]
         {
             *air = body;
             *alignment = new_alignment;

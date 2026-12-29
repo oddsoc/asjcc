@@ -29,7 +29,7 @@ use super::constant_folding::{
 };
 use super::copy_propagation::Value;
 use super::{VarId, Vars};
-use crate::air::cfg::{self, Block};
+use crate::air::cfg::{self, Block, BlockEditor};
 use crate::air::*;
 use crate::ast::BinaryOp;
 use crate::flow;
@@ -162,17 +162,9 @@ impl<'a> Facts<'a> {
         vars: &'a Vars,
         blocks: &[Block],
     ) -> Self {
-        let mut set_by = vec![None; vars.len()];
-        for id in body {
-            let dst = air.op(*id).and_then(|op| op.target());
-            if let Some(var) = dst.and_then(|dst| vars.value(dst)) {
-                set_by[var] = Some(*id);
-            }
-        }
-
         let mut facts = Self {
             vars,
-            set_by,
+            set_by: vars.setters(air, body),
             idoms: cfg::immediate_dominators(blocks),
             entering: Vec::new(),
         };
@@ -297,10 +289,7 @@ fn answer_tests(
                 continue;
             };
 
-            let src = air.alloc(Air::Operand(Operand::Integer {
-                ty: int_type(true),
-                value: answer as u64,
-            }));
+            let src = air.new_integer(int_type(true), answer as u64);
             match air.op_mut(*id).unwrap() {
                 Op::JumpIf { expr, .. } => *expr = src,
                 op => {
@@ -315,13 +304,11 @@ fn answer_tests(
 }
 
 struct Skipper<'a> {
-    air: &'a mut AirArena,
+    code: BlockEditor<'a>,
     vars: &'a Vars,
     // The constants which values are set to, as those for a phi are kept in
     // variables.
     constants: HashMap<VarId, AirId>,
-    // What's in each block now.
-    contents: Vec<Vec<AirId>>,
 }
 
 impl Skipper<'_> {
@@ -336,7 +323,7 @@ impl Skipper<'_> {
         let mut known = vec![(self.vars.value(dst)?, value)];
 
         for id in ops {
-            let mut op = self.air.op(*id)?.clone();
+            let mut op = self.code.air.op(*id)?.clone();
             for src in op.sources_mut() {
                 let var = self.vars.get(*src);
                 if let Some((_, value)) =
@@ -346,11 +333,11 @@ impl Skipper<'_> {
                 }
             }
 
-            let value = match (fold(self.air, &op), &op) {
+            let value = match (fold(self.code.air, &op), &op) {
                 (Folded::Jump(target), _) => return Some(target),
                 (Folded::Value(value), _) => {
-                    let ty = self.air.operand_type(op.target()?);
-                    new_operand(self.air, value, ty)
+                    let ty = self.code.air.operand_type(op.target()?);
+                    new_operand(self.code.air, value, ty)
                 }
                 (Folded::No, Op::Copy { src, .. })
                     if self.vars.get(*src).is_none() =>
@@ -364,16 +351,9 @@ impl Skipper<'_> {
         None
     }
 
-    fn label_of(&self, idx: usize) -> Option<usize> {
-        self.air.label(*self.contents[idx].first()?)
-    }
-
-    fn label_block(&mut self, idx: usize) -> AirId {
-        if self.label_of(idx).is_none() {
-            let label = self.air.new_label();
-            self.contents[idx].insert(0, label);
-        }
-        self.contents[idx][0]
+    fn block_with(&self, label: AirId) -> Option<usize> {
+        let label = self.code.air.label(label);
+        (0..self.code.blocks.len()).find(|idx| self.code.label(*idx) == label)
     }
 
     // Goes from one block straight to another, rather than through the one which
@@ -384,13 +364,13 @@ impl Skipper<'_> {
         skipped: usize,
         to: usize,
     ) -> Option<()> {
-        let last = *self.contents[from].last()?;
-        let old = self.label_of(skipped);
-        let old_targets = cfg::jump_targets(self.air, last);
+        let last = *self.code.contents[from].last()?;
+        let old = self.code.label(skipped);
+        let old_targets = self.code.jump_targets(from);
         let is_jump = old_targets.iter().any(|label| Some(*label) == old);
         let is_next = from + 1 == skipped
             && !matches!(
-                self.air.op(last),
+                self.code.air.op(last),
                 Some(Op::Jump(_) | Op::Switch { .. } | Op::Return(..))
             );
         if !is_jump && !is_next {
@@ -398,20 +378,21 @@ impl Skipper<'_> {
         }
 
         // What follows needs the same values as it would have been given.
-        let from_label = self.label_of(from).map(|_| self.contents[from][0]);
+        let from_label =
+            self.code.label(from).map(|_| self.code.contents[from][0]);
         let mut phis = Vec::new();
-        for id in &self.contents[to] {
-            if let Some(Op::Phi { srcs, dst }) = self.air.op(*id) {
+        for id in &self.code.contents[to] {
+            if let Some(Op::Phi { srcs, dst }) = self.code.air.op(*id) {
                 // Falling through after a jump would be from another block.
                 if is_next && !old_targets.is_empty() {
                     return None;
                 }
                 let is_from = |label: Option<usize>| {
                     srcs.iter()
-                        .find(|(id, _)| self.air.label(*id) == label)
+                        .find(|(id, _)| self.code.air.label(*id) == label)
                         .map(|(_, src)| *src)
                 };
-                if is_from(self.label_of(from)).is_some() {
+                if is_from(self.code.label(from)).is_some() {
                     return None;
                 }
                 let mut srcs = srcs.clone();
@@ -420,50 +401,39 @@ impl Skipper<'_> {
             }
         }
         for (id, phi) in phis {
-            self.air.arena[id.0] = Air::Op(phi);
+            self.code.air[id] = Air::Op(phi);
         }
 
-        let target = self.label_block(to);
+        let target = self.code.label_block(to);
         if is_jump {
-            let mut op = self.air.op(last)?.clone();
-            for label in op.jump_labels_mut() {
-                if self.air.label(*label) == old {
-                    *label = target;
-                }
-            }
-            self.air.arena[last.0] = Air::Op(op);
+            self.code.air.redirect(last, old, target);
         }
         if is_next {
-            let jump = self.air.alloc(Air::Op(Op::Jump(target)));
-            self.contents[from].push(jump);
+            let jump = self.code.air.new_op(Op::Jump(target));
+            self.code.contents[from].push(jump);
         }
         Some(())
     }
 
     // Skips a block which only jumps somewhere else.
-    fn skip_jump(&mut self, idx: usize, preds: &[usize]) -> bool {
-        let [_, jump] = self.contents[idx][..] else {
+    fn skip_jump(&mut self, idx: usize) -> bool {
+        let [_, jump] = self.code.contents[idx][..] else {
             return false;
         };
-        let Some(Op::Jump(label)) = self.air.op(jump) else {
+        let Some(Op::Jump(label)) = self.code.air.op(jump) else {
             return false;
         };
-        let label = self.air.label(*label);
-        let to =
-            (0..self.contents.len()).find(|to| self.label_of(*to) == label);
+        let Some(to) = self.block_with(*label).filter(|to| *to != idx) else {
+            return false;
+        };
 
         let mut changed = false;
-        for from in preds {
+        for from in self.code.blocks[idx].preds.clone() {
             // One which would need another jump may as well keep this one.
-            let is_after_test = from + 1 == idx
-                && self.contents[*from].last().is_some_and(|id| {
-                    !cfg::jump_targets(self.air, *id).is_empty()
-                });
-            if let Some(to) = to
-                && to != idx
-                && !is_after_test
-            {
-                changed |= self.redirect(*from, idx, to).is_some();
+            let is_after_test =
+                from + 1 == idx && !self.code.jump_targets(from).is_empty();
+            if !is_after_test {
+                changed |= self.redirect(from, idx, to).is_some();
             }
         }
         changed
@@ -472,18 +442,13 @@ impl Skipper<'_> {
     // Finds which blocks lead to one that only tests a constant they give it, and
     // makes them jump to where that would.
     fn skip_test(&mut self, idx: usize) -> bool {
-        let ops = self.contents[idx].clone();
+        let ops = self.code.contents[idx].clone();
         let [_, phi, rest @ ..] = &ops[..] else {
             return false;
         };
-        let Some(Op::Phi { srcs, dst }) = self.air.op(*phi).cloned() else {
+        let Some(Op::Phi { srcs, dst }) = self.code.air.op(*phi).cloned()
+        else {
             return false;
-        };
-        let blocks: Vec<Option<usize>> = (0..self.contents.len())
-            .map(|idx| self.label_of(idx))
-            .collect();
-        let find = |label: Option<usize>| {
-            label.and_then(|_| blocks.iter().position(|each| *each == label))
         };
 
         let mut changed = false;
@@ -498,12 +463,12 @@ impl Skipper<'_> {
                 continue;
             };
             let to = match target {
-                Some(label) => find(self.air.label(label)),
+                Some(label) => self.block_with(label),
                 None => Some(idx + 1),
             };
-            if let (Some(from), Some(to)) = (find(self.air.label(from)), to)
+            if let (Some(from), Some(to)) = (self.block_with(from), to)
                 && to != idx
-                && to < self.contents.len()
+                && to < self.code.contents.len()
             {
                 changed |= self.redirect(from, idx, to).is_some();
             }
@@ -557,26 +522,20 @@ fn skip_tests(
             _ => None,
         })
         .collect();
-    let contents = blocks
-        .iter()
-        .map(|block| body[block.ops.clone()].to_vec())
-        .collect();
     let mut skipper = Skipper {
-        air,
+        code: BlockEditor::new(air, body),
         vars,
         constants,
-        contents,
     };
     let mut changed = false;
     for (idx, is_used_after) in is_used_after.into_iter().enumerate() {
         if !is_used_after && !is_first(idx) {
-            changed |= skipper.skip_jump(idx, &blocks[idx].preds)
-                || skipper.skip_test(idx);
+            changed |= skipper.skip_jump(idx) || skipper.skip_test(idx);
         }
     }
 
     if changed {
-        *body = skipper.contents.concat();
+        *body = skipper.code.finish();
         cfg::remove_unreachable_blocks(air, body);
     }
     changed

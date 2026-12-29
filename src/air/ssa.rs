@@ -118,10 +118,10 @@ impl Builder<'_> {
     fn alloc_phi(&mut self, var: VarId) -> Phi {
         Phi {
             var,
-            dst: self.air.alloc(Air::Operand(Operand::pseudo(
+            dst: self.air.new_operand(Operand::pseudo(
                 self.vars.types[var].clone(),
                 self.vars.names[var].clone(),
-            ))),
+            )),
             srcs: Vec::new(),
         }
     }
@@ -188,7 +188,7 @@ impl Builder<'_> {
     // An operand with the same type as another, but the name of a value.
     fn rename(&mut self, id: AirId, name: String) -> AirId {
         let ty = self.air.operand_type(id);
-        self.air.alloc(Air::Operand(Operand::pseudo(ty, name)))
+        self.air.new_operand(Operand::pseudo(ty, name))
     }
 
     fn new_value(&mut self, var: VarId, dst: AirId) -> AirId {
@@ -243,7 +243,7 @@ impl Builder<'_> {
                 *dst = self.new_value(var, *dst);
                 set.push(var);
             }
-            self.air.arena[id.0] = Air::Op(op);
+            self.air[*id] = Air::Op(op);
         }
 
         for succ in &self.blocks[idx].succs {
@@ -299,7 +299,7 @@ impl Builder<'_> {
                 new_body.extend(label);
             }
             for Phi { srcs, dst, .. } in phis {
-                new_body.push(self.air.alloc(Air::Op(Op::Phi { srcs, dst })));
+                new_body.push(self.air.new_op(Op::Phi { srcs, dst }));
             }
             new_body.extend(ops);
         }

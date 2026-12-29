@@ -184,7 +184,7 @@ pub fn run(air: &mut AirArena, body: &[AirId], vars: &Vars) -> bool {
             };
 
             if let Some(src) = results.get(&expression) {
-                air.arena[id.0] = Air::Op(Op::Copy { src: *src, dst });
+                air[*id] = Air::Op(Op::Copy { src: *src, dst });
                 changed = true;
             } else {
                 results.insert(expression, dst);

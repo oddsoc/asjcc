@@ -171,7 +171,6 @@ struct PhiRemover<'a> {
     air: &'a mut AirArena,
     vars: Vars,
     names: Names,
-    next_tmp: usize,
 }
 
 impl PhiRemover<'_> {
@@ -180,7 +179,7 @@ impl PhiRemover<'_> {
     }
 
     fn copy(&mut self, src: AirId, dst: AirId) -> AirId {
-        self.air.alloc(Air::Op(Op::Copy { src, dst }))
+        self.air.new_op(Op::Copy { src, dst })
     }
 
     // Makes copies which act as if they all happen at once.
@@ -201,9 +200,7 @@ impl PhiRemover<'_> {
 
             // They go round in a circle, so keep one of the old values.
             let ty = self.air.operand_type(first_dst);
-            let name = format!(".phi.{}", self.next_tmp);
-            self.next_tmp += 1;
-            let tmp = self.air.alloc(Air::Operand(Operand::pseudo(ty, name)));
+            let tmp = self.air.new_var(&ty, "phi");
             ops.push(self.copy(first_dst, tmp));
 
             let old = self.name(first_dst);
@@ -259,7 +256,7 @@ impl PhiRemover<'_> {
             let new_var = self.names.find(*var);
             if new_var != *var
                 && let Air::Operand(Operand::Pseudo { name, .. }) =
-                    &mut self.air.arena[id.0]
+                    &mut self.air[*id]
             {
                 name.clone_from(&names[&new_var]);
             }
@@ -297,13 +294,12 @@ impl PhiRemover<'_> {
                 let target = self.air.label(body[blocks[succ].ops.start]);
                 if target.is_some_and(|label| targets.contains(&label)) {
                     let label = self.air.new_label();
-                    let jump = self
-                        .air
-                        .alloc(Air::Op(Op::Jump(body[blocks[succ].ops.start])));
+                    let jump =
+                        self.air.new_op(Op::Jump(body[blocks[succ].ops.start]));
                     new_blocks.push(label);
                     new_blocks.extend(&copies);
                     new_blocks.push(jump);
-                    self.redirect(last, target, label);
+                    self.air.redirect(last, target, label);
                 }
 
                 let falls_through = succ == idx + 1
@@ -317,16 +313,6 @@ impl PhiRemover<'_> {
         new_body.extend(new_blocks);
         cfg::remove_useless_labels(self.air, &mut new_body);
         new_body
-    }
-
-    fn redirect(&mut self, jump: AirId, from: Option<usize>, to: AirId) {
-        let mut op = self.air.op(jump).unwrap().clone();
-        for label in op.jump_labels_mut() {
-            if self.air.label(*label) == from {
-                *label = to;
-            }
-        }
-        self.air.arena[jump.0] = Air::Op(op);
     }
 }
 
@@ -370,12 +356,7 @@ fn remove_from_function(
         names.merge(dst, src);
     }
 
-    let mut remover = PhiRemover {
-        air,
-        vars,
-        names,
-        next_tmp: 0,
-    };
+    let mut remover = PhiRemover { air, vars, names };
     *body = remover.replace_phis(body, &blocks);
     remover.rename();
 }

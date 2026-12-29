@@ -506,11 +506,35 @@ impl std::ops::Index<AirId> for AirArena {
     }
 }
 
+impl std::ops::IndexMut<AirId> for AirArena {
+    fn index_mut(&mut self, id: AirId) -> &mut Air {
+        &mut self.arena[id.0]
+    }
+}
+
 impl AirArena {
     pub fn alloc(&mut self, air: Air) -> AirId {
         let id = AirId(self.arena.len());
         self.arena.push(air);
         id
+    }
+
+    pub fn new_op(&mut self, op: Op) -> AirId {
+        self.alloc(Air::Op(op))
+    }
+
+    pub fn new_operand(&mut self, operand: Operand) -> AirId {
+        self.alloc(Air::Operand(operand))
+    }
+
+    pub fn new_integer(&mut self, ty: TypeRef, value: u64) -> AirId {
+        self.new_operand(Operand::Integer { ty, value })
+    }
+
+    // A variable which isn't in the program, with a name that says what it's for.
+    pub fn new_var(&mut self, ty: &TypeRef, purpose: &str) -> AirId {
+        let name = format!(".{purpose}.{}", self.arena.len());
+        self.new_operand(Operand::pseudo(unqualified_type(ty), name))
     }
 
     pub fn operand_type(&self, id: AirId) -> TypeRef {
@@ -543,10 +567,30 @@ impl AirArena {
     }
 
     pub fn op_mut(&mut self, id: AirId) -> Option<&mut Op> {
-        match &mut self.arena[id.0] {
+        match &mut self[id] {
             Air::Op(op) => Some(op),
             _ => None,
         }
+    }
+
+    // Changes one label to another, for a jump or for where a phi gets its values
+    // from.
+    pub fn redirect(&mut self, id: AirId, from: Option<usize>, to: AirId) {
+        let Some(mut op) = self.op(id).cloned() else {
+            return;
+        };
+        let labels = match &mut op {
+            Op::Phi { srcs, .. } => {
+                srcs.iter_mut().map(|(label, _)| label).collect()
+            }
+            op => op.jump_labels_mut(),
+        };
+        for label in labels {
+            if self.label(*label) == from {
+                *label = to;
+            }
+        }
+        self[id] = Air::Op(op);
     }
 
     pub fn ops(&self, body: &[AirId]) -> impl Iterator<Item = &Op> {
@@ -560,7 +604,7 @@ impl AirArena {
     ) {
         for id in self.top_level.clone() {
             let Air::Object(Object::Function { params, air, .. }) =
-                &mut self.arena[id.0]
+                &mut self[id]
             else {
                 continue;
             };
@@ -569,9 +613,7 @@ impl AirArena {
 
             update(self, &params, &mut body);
 
-            if let Air::Object(Object::Function { air, .. }) =
-                &mut self.arena[id.0]
-            {
+            if let Air::Object(Object::Function { air, .. }) = &mut self[id] {
                 *air = body;
             }
         }
@@ -809,7 +851,7 @@ impl<'a> AirGenerator<'a> {
     }
 
     fn emit_op(&mut self, op: Op) {
-        let id = self.alloc(Air::Op(op));
+        let id = self.air.new_op(op);
         self.emit(id);
     }
 
@@ -893,11 +935,11 @@ impl<'a> AirGenerator<'a> {
     }
 
     fn operand(&mut self, operand: Operand) -> AirId {
-        self.alloc(Air::Operand(operand))
+        self.air.new_operand(operand)
     }
 
     fn operand_type(&self, id: AirId) -> TypeRef {
-        self.air.arena[id.0].operand_type()
+        self.air.operand_type(id)
     }
 
     fn add_ptr(&mut self, lhs: AirId, rhs: AirId, scale: usize, dst: AirId) {
@@ -962,7 +1004,7 @@ impl<'a> AirGenerator<'a> {
     // The most which is needed by the variables used since this point, and the
     // arguments passed.
     fn stack_alignment(&self, start: usize) -> usize {
-        let of_operand = |id: &AirId| match &self.air.arena[id.0] {
+        let of_operand = |id: &AirId| match &self.air[*id] {
             Air::Operand(Operand::Sym(ty, _) | Operand::ThreadLocal(ty, _)) => {
                 alignment_of(ty)
             }
@@ -1043,8 +1085,7 @@ impl<'a> AirGenerator<'a> {
     }
 
     fn integer(&mut self, ty: &TypeRef, value: u64) -> AirId {
-        let ty = ty.clone();
-        self.operand(Operand::Integer { ty, value })
+        self.air.new_integer(ty.clone(), value)
     }
 
     // Moves the bits of a value to the left, or to the right if it's negative.
@@ -1532,7 +1573,7 @@ impl<'a> AirGenerator<'a> {
         let is_untagged = |id: &AirId| {
             self.untagged.contains(id)
                 || matches!(
-                    self.air.arena[id.0],
+                    self.air[*id],
                     Air::Operand(Operand::Integer { .. })
                 )
         };
@@ -2779,10 +2820,9 @@ impl<'a> AirGenerator<'a> {
     }
 
     fn static_integer_value(&self, init: AirId) -> u64 {
-        if let Air::Object(Object::StaticInit(_, value)) =
-            &self.air.arena[init.0]
+        if let Air::Object(Object::StaticInit(_, value)) = &self.air[init]
             && let Air::Operand(Operand::Integer { value, .. }) =
-                &self.air.arena[value.0]
+                &self.air[*value]
         {
             *value
         } else {

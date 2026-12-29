@@ -444,7 +444,7 @@ fn replace_pointers(air: &mut AirArena, body: &[AirId], vars: &Vars) -> bool {
             _ => continue,
         };
         if let (Some(src), Some(dst)) = (src, dst) {
-            air.arena[id.0] = Air::Op(Op::Copy { src, dst });
+            air[*id] = Air::Op(Op::Copy { src, dst });
             changed = true;
         }
     }

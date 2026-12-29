@@ -27,6 +27,7 @@ mod copy_propagation;
 mod dead_stores;
 mod known_branches;
 mod loop_invariants;
+mod loops;
 mod running_totals;
 mod simpler_arithmetic;
 mod stepped_addresses;
@@ -38,42 +39,46 @@ use crate::air::ssa;
 use crate::air::*;
 use crate::bitset::BitSet;
 
-#[derive(Debug, Default, Clone, PartialEq)]
-pub struct Optimisations {
-    // This is done before the others, by air::inline.
-    pub inline_functions: bool,
-    pub rotate_loops: bool,
-    pub fold_constants: bool,
-    pub simplify_arithmetic: bool,
-    pub eliminate_unreachable_code: bool,
-    pub eliminate_common_subexpressions: bool,
-    pub propagate_copies: bool,
-    pub follow_known_branches: bool,
-    pub move_loop_invariants: bool,
-    pub keep_running_totals: bool,
-    pub step_addresses: bool,
-    pub eliminate_dead_stores: bool,
-    pub shorten_instructions: bool,
+macro_rules! optimisations {
+    ($($name:ident,)*) => {
+        #[derive(Debug, Default, Clone, PartialEq)]
+        pub struct Optimisations {
+            $(pub $name: bool,)*
+        }
+
+        impl Optimisations {
+            pub fn all() -> Self {
+                Self { $($name: true,)* }
+            }
+
+            // Turns on the one with this option, which is its name with dashes,
+            // returning whether there is one.
+            pub fn enable(&mut self, option: &str) -> bool {
+                $(if option == stringify!($name).replace('_', "-") {
+                    self.$name = true;
+                    return true;
+                })*
+                false
+            }
+        }
+    };
 }
 
-impl Optimisations {
-    pub fn all() -> Self {
-        Self {
-            inline_functions: true,
-            rotate_loops: true,
-            fold_constants: true,
-            simplify_arithmetic: true,
-            eliminate_unreachable_code: true,
-            eliminate_common_subexpressions: true,
-            propagate_copies: true,
-            follow_known_branches: true,
-            move_loop_invariants: true,
-            keep_running_totals: true,
-            step_addresses: true,
-            eliminate_dead_stores: true,
-            shorten_instructions: true,
-        }
-    }
+optimisations! {
+    // This is done before the others, by air::inline.
+    inline_functions,
+    rotate_loops,
+    fold_constants,
+    simplify_arithmetic,
+    eliminate_unreachable_code,
+    eliminate_common_subexpressions,
+    propagate_copies,
+    follow_known_branches,
+    move_loop_invariants,
+    keep_running_totals,
+    step_addresses,
+    eliminate_dead_stores,
+    shorten_instructions,
 }
 
 pub(super) type VarId = usize;
@@ -175,6 +180,18 @@ impl Vars {
         self.values = BitSet::from_flags(&is_value);
     }
 
+    // The instruction which sets each value.
+    fn setters(&self, air: &AirArena, body: &[AirId]) -> Vec<Option<AirId>> {
+        let mut set_by = vec![None; self.len()];
+        for id in body {
+            let dst = air.op(*id).and_then(|op| op.target());
+            if let Some(var) = dst.and_then(|dst| self.value(dst)) {
+                set_by[var] = Some(*id);
+            }
+        }
+        set_by
+    }
+
     pub fn get(&self, operand: AirId) -> Option<VarId> {
         self.ids.get(&operand).copied()
     }
@@ -247,6 +264,10 @@ fn optimise_function(
     body: &mut Vec<AirId>,
     options: &Optimisations,
 ) {
+    let split_vars = |air: &mut AirArena, body: &mut Vec<AirId>| {
+        ssa::build_function(air, params, body);
+        Vars::new(air, params, body)
+    };
     let mut vars = Vars::new(air, params, body);
 
     loop {
@@ -264,11 +285,9 @@ fn optimise_function(
         // Once nothing uses its address, a variable can be split into values.
         let old_aliased = std::mem::take(&mut vars.aliased);
         vars.find_aliased(air, body);
-        let can_split = vars.aliased != old_aliased;
-        if can_split {
-            ssa::build_function(air, params, body);
-        }
-        if can_split || has_new_vars {
+        if vars.aliased != old_aliased {
+            vars = split_vars(air, body);
+        } else if has_new_vars {
             vars = Vars::new(air, params, body);
         }
         if options.eliminate_common_subexpressions {
@@ -285,8 +304,7 @@ fn optimise_function(
         }
         if options.keep_running_totals && running_totals::run(air, body, &vars)
         {
-            ssa::build_function(air, params, body);
-            vars = Vars::new(air, params, body);
+            vars = split_vars(air, body);
             changed = true;
         }
         if options.eliminate_dead_stores {
@@ -298,8 +316,7 @@ fn optimise_function(
             && options.step_addresses
             && stepped_addresses::run(air, body, &vars)
         {
-            ssa::build_function(air, params, body);
-            vars = Vars::new(air, params, body);
+            vars = split_vars(air, body);
             changed = true;
         }
 

@@ -24,7 +24,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::air::*;
-use crate::flow::{self, Flow, Loop};
+use crate::flow::{self, Flow};
 
 pub use crate::flow::{Block, immediate_dominators};
 
@@ -176,78 +176,100 @@ pub fn dominance_frontiers(
     frontiers
 }
 
-// The block which is always run just before a loop, if there's only one.
-pub fn block_before(blocks: &[Block], each: &Loop) -> Option<usize> {
-    let mut outside = blocks[each.first]
-        .preds
-        .iter()
-        .filter(|pred| !each.blocks.contains(**pred));
-    let before = *outside.next()?;
-    outside.next().is_none().then_some(before)
+// For changing what's in several blocks of a function, or going from one to another.
+pub struct BlockEditor<'a> {
+    pub air: &'a mut AirArena,
+    // How the blocks were to begin with.
+    pub blocks: Vec<Block>,
+    // What's in each block now.
+    pub contents: Vec<Vec<AirId>>,
 }
 
-// Whether there's somewhere that's only run when going from one block to another.
-// This is given what's in each block now, which can be more than there was.
-pub fn can_insert_between(
-    air: &AirArena,
-    blocks: &[Block],
-    contents: &[Vec<AirId>],
-    from: usize,
-    to: usize,
-) -> bool {
-    let is_jump = || {
-        let label = air.label(contents[to][0]);
-        contents[from].last().is_some_and(|id| {
-            jump_targets(air, *id).iter().any(|t| Some(*t) == label)
-        })
-    };
-    blocks[from].succs.len() == 1
-        || (to != 0 && blocks[to].preds.len() == 1)
-        || (from + 1 == to && !is_jump())
-}
-
-pub fn insert_between(
-    air: &mut AirArena,
-    blocks: &[Block],
-    contents: &mut [Vec<AirId>],
-    from: usize,
-    to: usize,
-    ops: Vec<AirId>,
-) {
-    if blocks[from].succs.len() == 1 {
-        // It could end with a jump.
-        let has_jump = contents[from]
-            .last()
-            .is_some_and(|id| !jump_targets(air, *id).is_empty());
-        let end = contents[from].len() - has_jump as usize;
-        contents[from].splice(end..end, ops);
-        return;
-    }
-    if blocks[to].preds.len() == 1 {
-        let start = contents[to]
+impl<'a> BlockEditor<'a> {
+    pub fn new(air: &'a mut AirArena, body: &[AirId]) -> Self {
+        let blocks = build(air, body);
+        let contents = blocks
             .iter()
-            .take_while(|id| air.label(**id).is_some() || air[**id].is_phi())
-            .count();
-        contents[to].splice(start..start, ops);
-        return;
-    }
-
-    // This makes another block, so the phis after it have to know.
-    let old_label = air.label(contents[from][0]);
-    let new_label = air.new_label();
-    for id in &contents[to] {
-        if let Some(Op::Phi { srcs, dst }) = air.op(*id) {
-            let (mut srcs, dst) = (srcs.clone(), *dst);
-            for (label, _) in &mut srcs {
-                if air.label(*label) == old_label {
-                    *label = new_label;
-                }
-            }
-            air.arena[id.0] = Air::Op(Op::Phi { srcs, dst });
+            .map(|block| body[block.ops.clone()].to_vec())
+            .collect();
+        Self {
+            air,
+            blocks,
+            contents,
         }
     }
-    contents[from].push(new_label);
-    contents[from].extend(ops);
+
+    pub fn finish(self) -> Vec<AirId> {
+        self.contents.concat()
+    }
+
+    pub fn ops(&self, idx: usize) -> impl Iterator<Item = &Op> {
+        self.air.ops(&self.contents[idx])
+    }
+
+    pub fn label(&self, idx: usize) -> Option<usize> {
+        self.air.label(*self.contents[idx].first()?)
+    }
+
+    // The label of a block, which is given one if it doesn't have any.
+    pub fn label_block(&mut self, idx: usize) -> AirId {
+        if self.label(idx).is_none() {
+            let label = self.air.new_label();
+            self.contents[idx].insert(0, label);
+        }
+        self.contents[idx][0]
+    }
+
+    // Everywhere that the end of a block could jump to.
+    pub fn jump_targets(&self, idx: usize) -> Vec<usize> {
+        self.contents[idx]
+            .last()
+            .map(|id| jump_targets(self.air, *id))
+            .unwrap_or_default()
+    }
+
+    // Whether there's somewhere that's only run when going from one block to
+    // another.
+    pub fn can_insert_between(&self, from: usize, to: usize) -> bool {
+        let is_jump = || {
+            let label = self.label(to);
+            self.jump_targets(from).iter().any(|t| Some(*t) == label)
+        };
+        self.blocks[from].succs.len() == 1
+            || (to != 0 && self.blocks[to].preds.len() == 1)
+            || (from + 1 == to && !is_jump())
+    }
+
+    pub fn insert_between(&mut self, from: usize, to: usize, ops: Vec<AirId>) {
+        if self.blocks[from].succs.len() == 1 {
+            // It could end with a jump.
+            let has_jump = !self.jump_targets(from).is_empty();
+            let end = self.contents[from].len() - has_jump as usize;
+            self.contents[from].splice(end..end, ops);
+            return;
+        }
+        if self.blocks[to].preds.len() == 1 {
+            let start = self.contents[to]
+                .iter()
+                .take_while(|id| {
+                    self.air.label(**id).is_some() || self.air[**id].is_phi()
+                })
+                .count();
+            self.contents[to].splice(start..start, ops);
+            return;
+        }
+
+        // This makes another block, so the phis after it have to know.
+        let old_label = self.label(from);
+        let new_label = self.air.new_label();
+        for id in &self.contents[to] {
+            if self.air[*id].is_phi() {
+                self.air.redirect(*id, old_label, new_label);
+            }
+        }
+        self.contents[from].push(new_label);
+        self.contents[from].extend(ops);
+    }
 }
 
 // Whether each phi is at the start of a block, and only has values for those

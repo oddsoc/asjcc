@@ -29,6 +29,7 @@ use std::ops::Range;
 use crate::bitset::BitSet;
 
 // The blocks which come before and after are in order, without any repeats.
+#[derive(Default)]
 pub struct Block {
     pub ops: Range<usize>,
     pub preds: Vec<usize>,
@@ -46,7 +47,7 @@ pub enum Flow {
 
 // Splits a function into blocks, the first of which is where it starts.
 pub fn find_blocks(ops: &[Flow]) -> Vec<Block> {
-    let mut blocks: Vec<Block> = Vec::new();
+    let mut ranges = Vec::new();
     let mut labels: HashMap<usize, usize> = HashMap::new();
     let mut start = 0;
 
@@ -57,24 +58,23 @@ pub fn find_blocks(ops: &[Flow]) -> Vec<Block> {
             Flow::Label(_) => pos,
         };
         if start < end {
-            blocks.push(Block {
-                ops: start..end,
-                preds: Vec::new(),
-                succs: Vec::new(),
-            });
+            ranges.push(start..end);
             start = end;
         }
         if let Flow::Label(label) = op {
-            labels.insert(*label, blocks.len());
+            labels.insert(*label, ranges.len());
         }
     }
     if start < ops.len() {
-        blocks.push(Block {
-            ops: start..ops.len(),
-            preds: Vec::new(),
-            succs: Vec::new(),
-        });
+        ranges.push(start..ops.len());
     }
+    let mut blocks: Vec<Block> = ranges
+        .into_iter()
+        .map(|ops| Block {
+            ops,
+            ..Block::default()
+        })
+        .collect();
 
     for idx in 0..blocks.len() {
         let (targets, falls_through) = match &ops[blocks[idx].ops.end - 1] {
@@ -186,6 +186,10 @@ fn dominates(idoms: &[usize], block: usize, mut other: usize) -> bool {
 // The first block is the only way in.
 pub struct Loop {
     pub first: usize,
+    // The block which is always run just before it, if there's only one.
+    pub before: Option<usize>,
+    // Those which jump back to the start.
+    pub ends: Vec<usize>,
     pub blocks: BitSet,
     // Those which are run every time round.
     pub always_run: BitSet,
@@ -197,18 +201,15 @@ pub fn find_loops(blocks: &[Block]) -> Vec<Loop> {
     let mut loops = Vec::new();
 
     for (first, block) in blocks.iter().enumerate() {
-        // Those which jump back to the start, and then what leads to them.
-        let mut pending: Vec<usize> = block
+        let (ends, outside): (Vec<usize>, Vec<usize>) = block
             .preds
             .iter()
-            .copied()
-            .filter(|pred| dominates(&idoms, first, *pred))
-            .collect();
-        if pending.is_empty() {
+            .partition(|pred| dominates(&idoms, first, **pred));
+        if ends.is_empty() {
             continue;
         }
-        let ends = pending.clone();
 
+        let mut pending = ends.clone();
         let mut found = BitSet::empty(blocks.len());
         found.insert(first);
         while let Some(idx) = pending.pop() {
@@ -225,6 +226,11 @@ pub fn find_loops(blocks: &[Block]) -> Vec<Loop> {
         }
         loops.push(Loop {
             first,
+            before: match outside[..] {
+                [before] => Some(before),
+                _ => None,
+            },
+            ends,
             blocks: found,
             always_run,
         });

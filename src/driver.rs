@@ -164,35 +164,8 @@ pub fn parse_args(args: &[String]) -> (Vec<PathBuf>, Config) {
             "-c" => config.no_link = true,
             "-g" => config.debug = true,
             "--optimize" => config.optimise = Optimisations::all(),
-            "--inline-functions" => config.optimise.inline_functions = true,
-            "--rotate-loops" => config.optimise.rotate_loops = true,
-            "--fold-constants" => config.optimise.fold_constants = true,
-            "--simplify-arithmetic" => {
-                config.optimise.simplify_arithmetic = true
-            }
-            "--eliminate-unreachable-code" => {
-                config.optimise.eliminate_unreachable_code = true
-            }
-            "--eliminate-common-subexpressions" => {
-                config.optimise.eliminate_common_subexpressions = true
-            }
-            "--follow-known-branches" => {
-                config.optimise.follow_known_branches = true
-            }
-            "--move-loop-invariants" => {
-                config.optimise.move_loop_invariants = true
-            }
-            "--keep-running-totals" => {
-                config.optimise.keep_running_totals = true
-            }
-            "--step-addresses" => config.optimise.step_addresses = true,
-            "--propagate-copies" => config.optimise.propagate_copies = true,
-            "--shorten-instructions" => {
-                config.optimise.shorten_instructions = true
-            }
-            "--eliminate-dead-stores" => {
-                config.optimise.eliminate_dead_stores = true
-            }
+            _ if let Some(name) = arg.strip_prefix("--")
+                && config.optimise.enable(name) => {}
             "--help" => {
                 eprintln!(
                     "Usage: {} [options] <c-file> [<c-file> ...]\n\n{USAGE}",

@@ -296,7 +296,7 @@ pub(super) fn new_operand(
             ty,
         },
     };
-    air.alloc(Air::Operand(operand))
+    air.new_operand(operand)
 }
 
 pub fn run(air: &mut AirArena, body: &mut Vec<AirId>) -> bool {
@@ -326,7 +326,7 @@ pub fn run(air: &mut AirArena, body: &mut Vec<AirId>) -> bool {
             }
         };
 
-        air.arena[id.0] = Air::Op(new_op);
+        air[*id] = Air::Op(new_op);
         changed = true;
         true
     });

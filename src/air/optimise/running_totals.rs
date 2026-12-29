@@ -22,10 +22,10 @@
  */
 
 use super::constant_folding::int_constant;
+use super::loops::{LoopEditor, edit_loops};
 use super::{VarId, Vars, is_interchangeable, is_volatile_access};
-use crate::air::cfg::{self, Block};
 use crate::air::*;
-use crate::flow::{self, Loop};
+use crate::flow::Loop;
 
 // What the distance to something in memory is from.
 #[derive(Clone, Copy, PartialEq)]
@@ -69,21 +69,7 @@ impl Access {
     }
 }
 
-struct Finder<'a> {
-    air: &'a mut AirArena,
-    vars: &'a Vars,
-    blocks: &'a [Block],
-    // What's in each block now.
-    contents: Vec<Vec<AirId>>,
-    // The block and instruction which set each value.
-    set_by: Vec<Option<(usize, AirId)>>,
-}
-
-impl Finder<'_> {
-    fn setter(&self, var: VarId) -> Option<&Op> {
-        self.set_by[var].and_then(|(_, id)| self.air.op(id))
-    }
-
+impl LoopEditor<'_> {
     // The variable which a pointer points into, if it's known.
     fn object(&self, mut ptr: AirId) -> Option<VarId> {
         loop {
@@ -109,7 +95,7 @@ impl Finder<'_> {
             match self.setter(var) {
                 Some(Op::AddPtr {
                     lhs, rhs, scale, ..
-                }) if let Some(index) = int_constant(self.air, *rhs) => {
+                }) if let Some(index) = int_constant(self.code.air, *rhs) => {
                     off = (index as i64)
                         .checked_mul(*scale as i64)
                         .and_then(|distance| off.checked_add(distance))?;
@@ -160,7 +146,7 @@ impl Finder<'_> {
             | Op::SetStack { .. }
             | Op::VaStart { .. }
             | Op::VaArg { .. } => return None,
-            _ if op.synchronises() || is_volatile_access(self.air, op) => {
+            _ if op.synchronises() || is_volatile_access(self.code.air, op) => {
                 return None;
             }
             Op::Load { ty, src, .. } => {
@@ -189,26 +175,22 @@ impl Finder<'_> {
         let target = op.target().into_iter().map(|id| (id, true));
         for (id, is_store) in named.chain(target) {
             if part.is_none_or(|(operand, ..)| operand != id) {
-                let ty = self.air.operand_type(id);
+                let ty = self.code.air.operand_type(id);
                 accesses.extend(self.by_name(id, 0, &ty, is_store));
             }
         }
         Some(accesses)
     }
 
-    fn is_from_loop(&self, var: VarId, each: &Loop) -> bool {
-        self.set_by[var].is_some_and(|(idx, _)| each.blocks.contains(idx))
-    }
-
     fn is_whole(&self, access: &Access) -> bool {
-        let ty = self.air.operand_type(access.operand);
+        let ty = self.code.air.operand_type(access.operand);
         is_interchangeable(&ty, &access.ty) && !is_array_type(&ty)
     }
 
     // A variable without any parts might not be in memory itself, so it can't be
     // used as if it had another type.
     fn can_copy(&self, access: &Access) -> bool {
-        let ty = self.air.operand_type(access.operand);
+        let ty = self.code.air.operand_type(access.operand);
         matches!(access.root, Root::Pointer(_))
             || self.is_whole(access)
             || is_in_parts(&ty)
@@ -269,17 +251,20 @@ impl Finder<'_> {
             Root::Pointer(_) => {
                 let mut ptr = access.operand;
                 if access.off != 0 {
-                    let rhs = self.air.alloc(Air::Operand(Operand::Integer {
-                        ty: long_type(true),
-                        value: access.off as u64,
-                    }));
-                    let dst = self.new_var(&self.air.operand_type(ptr));
-                    ops.push(self.air.alloc(Air::Op(Op::AddPtr {
+                    let rhs = self
+                        .code
+                        .air
+                        .new_integer(long_type(true), access.off as u64);
+                    let dst = self
+                        .code
+                        .air
+                        .new_var(&self.code.air.operand_type(ptr), "kept");
+                    ops.push(self.code.air.new_op(Op::AddPtr {
                         lhs: ptr,
                         rhs,
                         scale: 1,
                         dst,
-                    })));
+                    }));
                     ptr = dst;
                 }
                 if is_store {
@@ -297,19 +282,13 @@ impl Finder<'_> {
                 }
             }
         };
-        ops.push(self.air.alloc(Air::Op(op)));
+        ops.push(self.code.air.new_op(op));
         ops
-    }
-
-    fn new_var(&mut self, ty: &TypeRef) -> AirId {
-        let name = format!(".kept.{}", self.air.arena.len());
-        let var = Operand::pseudo(unqualified_type(ty), name);
-        self.air.alloc(Air::Operand(var))
     }
 
     // Uses a register instead of memory in an instruction.
     fn use_register(&mut self, id: AirId, access: &Access, kept: AirId) {
-        let Some(op) = self.air.op(id) else {
+        let Some(op) = self.code.air.op(id) else {
             return;
         };
         let found = self.accesses(op).unwrap_or_default();
@@ -331,7 +310,7 @@ impl Finder<'_> {
                 op
             }
         };
-        self.air.arena[id.0] = Air::Op(new_op);
+        self.code.air[id] = Air::Op(new_op);
     }
 
     // The only way out of a loop, if that's all there is.
@@ -340,7 +319,7 @@ impl Finder<'_> {
             .blocks
             .iter()
             .flat_map(|idx| {
-                let succs = self.blocks[idx].succs.iter();
+                let succs = self.code.blocks[idx].succs.iter();
                 succs.map(move |succ| (idx, *succ))
             })
             .filter(|(_, to)| !each.blocks.contains(*to));
@@ -353,14 +332,14 @@ impl Finder<'_> {
     fn find_total(&self, each: &Loop, exit: usize) -> Option<Access> {
         // If it can only end after a whole round, then all of the first one is run.
         let is_at_end = each.always_run.contains(exit)
-            && self.blocks[exit].succs.contains(&each.first);
+            && self.code.blocks[exit].succs.contains(&each.first);
         let mut all = Vec::new();
         let mut certain = Vec::new();
 
         for idx in each.blocks.iter() {
             let is_certain = idx == each.first
                 || (is_at_end && each.always_run.contains(idx));
-            for op in self.air.ops(&self.contents[idx]) {
+            for op in self.code.ops(idx) {
                 let accesses = self.accesses(op)?;
                 if is_certain {
                     certain.extend(
@@ -376,44 +355,32 @@ impl Finder<'_> {
     }
 
     fn keep_total(&mut self, each: &Loop) -> bool {
-        let Some(before) = cfg::block_before(self.blocks, each) else {
+        let Some(before) = each.before else {
             return false;
         };
         let Some((from, to)) = self.exit(each) else {
             return false;
         };
         let edges = [(before, each.first), (from, to)];
-        if !edges.iter().all(|(from, to)| {
-            cfg::can_insert_between(
-                self.air,
-                self.blocks,
-                &self.contents,
-                *from,
-                *to,
-            )
-        }) {
+        if !edges
+            .iter()
+            .all(|(from, to)| self.code.can_insert_between(*from, *to))
+        {
             return false;
         }
         let Some(access) = self.find_total(each, from) else {
             return false;
         };
 
-        let kept = self.new_var(&access.ty);
+        let kept = self.code.air.new_var(&access.ty, "kept");
         for idx in each.blocks.iter() {
-            for id in self.contents[idx].clone() {
+            for id in self.code.contents[idx].clone() {
                 self.use_register(id, &access, kept);
             }
         }
         for ((from, to), is_store) in edges.into_iter().zip([false, true]) {
             let ops = self.copy(&access, kept, is_store);
-            cfg::insert_between(
-                self.air,
-                self.blocks,
-                &mut self.contents,
-                from,
-                to,
-                ops,
-            );
+            self.code.insert_between(from, to, ops);
         }
         true
     }
@@ -422,36 +389,8 @@ impl Finder<'_> {
 // Keeps something which a loop changes in memory in a register, until the loop ends.
 // SSA form has to be built again if this changes anything.
 pub fn run(air: &mut AirArena, body: &mut Vec<AirId>, vars: &Vars) -> bool {
-    let blocks = cfg::build(air, body);
-    let mut loops = flow::find_loops(&blocks);
-    // Those inside others come first, so that things can move out of both.
-    loops.sort_by_key(|each| each.blocks.iter().count());
-
-    let contents: Vec<Vec<AirId>> = blocks
-        .iter()
-        .map(|block| body[block.ops.clone()].to_vec())
-        .collect();
-    let mut set_by = vec![None; vars.len()];
-    for (idx, ops) in contents.iter().enumerate() {
-        for id in ops {
-            let dst = air.op(*id).and_then(|op| op.target());
-            if let Some(var) = dst.and_then(|dst| vars.value(dst)) {
-                set_by[var] = Some((idx, *id));
-            }
-        }
-    }
-
-    let mut finder = Finder {
-        air,
-        vars,
-        blocks: &blocks,
-        contents,
-        set_by,
-    };
     // Only one is done at a time, as the blocks aren't the same afterwards.
-    let changed = loops.iter().any(|each| finder.keep_total(each));
-    if changed {
-        *body = finder.contents.concat();
-    }
-    changed
+    edit_loops(air, body, vars, |editor, loops| {
+        loops.iter().any(|each| editor.keep_total(each))
+    })
 }

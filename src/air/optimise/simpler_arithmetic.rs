@@ -35,13 +35,30 @@ struct Simplifier<'a> {
 
 impl Simplifier<'_> {
     fn emit(&mut self, op: Op) {
-        let id = self.air.alloc(Air::Op(op));
+        let id = self.air.new_op(op);
         self.body.push(id);
     }
 
     fn integer(&mut self, ty: &TypeRef, value: u64) -> AirId {
-        let ty = unqualified_type(ty);
-        self.air.alloc(Air::Operand(Operand::Integer { ty, value }))
+        self.air.new_integer(unqualified_type(ty), value)
+    }
+
+    fn emit_binary(
+        &mut self,
+        op: BinaryOp,
+        ty: &TypeRef,
+        lhs: AirId,
+        rhs: AirId,
+        dst: AirId,
+    ) {
+        let ty = ty.clone();
+        self.emit(Op::Binary {
+            op,
+            ty,
+            lhs,
+            rhs,
+            dst,
+        });
     }
 
     fn copy_constant(&mut self, ty: &TypeRef, value: u64, dst: AirId) {
@@ -57,20 +74,12 @@ impl Simplifier<'_> {
         value: u64,
         dst: AirId,
     ) {
-        let (ty, rhs) = (ty.clone(), self.integer(ty, value));
-        self.emit(Op::Binary {
-            op,
-            ty,
-            lhs,
-            rhs,
-            dst,
-        });
+        let rhs = self.integer(ty, value);
+        self.emit_binary(op, ty, lhs, rhs, dst);
     }
 
     fn tmp(&mut self, ty: &TypeRef) -> AirId {
-        let name = format!(".simpler.{}", self.air.arena.len());
-        let tmp = Operand::pseudo(unqualified_type(ty), name);
-        self.air.alloc(Air::Operand(tmp))
+        self.air.new_var(ty, "simpler")
     }
 
     // Shifting rounds down, but division rounds towards zero. Adding one less than
@@ -87,13 +96,7 @@ impl Simplifier<'_> {
         let (sign, bias, sum) = (self.tmp(ty), self.tmp(ty), self.tmp(ty));
         self.with_constant(BinaryOp::RightShift, ty, lhs, last_bit, sign);
         self.with_constant(BinaryOp::And, ty, sign, divisor - 1, bias);
-        self.emit(Op::Binary {
-            op: BinaryOp::Add,
-            ty: ty.clone(),
-            lhs,
-            rhs: bias,
-            dst: sum,
-        });
+        self.emit_binary(BinaryOp::Add, ty, lhs, bias, sum);
 
         if op == BinaryOp::Divide {
             let count = divisor.ilog2() as u64;
@@ -101,13 +104,7 @@ impl Simplifier<'_> {
         } else {
             let low = self.tmp(ty);
             self.with_constant(BinaryOp::And, ty, sum, divisor - 1, low);
-            self.emit(Op::Binary {
-                op: BinaryOp::Subtract,
-                ty: ty.clone(),
-                lhs: low,
-                rhs: bias,
-                dst,
-            });
+            self.emit_binary(BinaryOp::Subtract, ty, low, bias, dst);
         }
     }
 
