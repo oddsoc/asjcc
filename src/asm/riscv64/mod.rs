@@ -90,6 +90,8 @@ fn alu_name(op: AluOp, rhs: Source, is_word: bool) -> String {
         AluOp::Add => ("add", ""),
         AluOp::Sub => ("sub", ""),
         AluOp::Mul => ("mul", ""),
+        AluOp::MulHigh => ("mulh", ""),
+        AluOp::MulHighUnsigned => ("mulh", "u"),
         AluOp::Div => ("div", ""),
         AluOp::DivUnsigned => ("div", "u"),
         AluOp::Rem => ("rem", ""),

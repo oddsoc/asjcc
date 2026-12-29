@@ -90,7 +90,7 @@ Options:
                      used
   --fold-constants   Evaluate constant expressions
   --simplify-arithmetic
-                     Use shifts instead of multiplying or dividing, where
+                     Avoid multiplying and dividing by constants, where
                      possible
   --eliminate-unreachable-code
                      Remove code which can never run

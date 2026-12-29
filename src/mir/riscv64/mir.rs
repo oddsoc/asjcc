@@ -111,6 +111,9 @@ pub enum AluOp {
     Add,
     Sub,
     Mul,
+    // The upper half of the product.
+    MulHigh,
+    MulHighUnsigned,
     Div,
     DivUnsigned,
     Rem,

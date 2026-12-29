@@ -186,6 +186,8 @@ pub enum BinaryOp {
     LessOrEq,
     Greater,
     GreaterOrEq,
+    // The upper half of the product of two longs, which only the optimiser uses.
+    MultiplyHigh,
 }
 
 impl BinaryOp {

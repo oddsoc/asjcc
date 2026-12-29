@@ -317,7 +317,10 @@ impl Fixup<'_> {
                     Unary::Fld | Unary::Fild | Unary::Fstp | Unary::Fistp => {
                         self.address(operand, Register::R10)
                     }
-                    Unary::Idiv | Unary::Div => {
+                    Unary::Idiv
+                    | Unary::Div
+                    | Unary::ImulHigh
+                    | Unary::MulHigh => {
                         self.load_if(is_imm, operand, Register::R11)
                     }
                     Unary::Push => {

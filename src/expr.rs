@@ -217,6 +217,10 @@ impl BinaryOp {
             Self::Add => lhs.wrapping_add(rhs),
             Self::Subtract => lhs.wrapping_sub(rhs),
             Self::Multiply => lhs.wrapping_mul(rhs),
+            Self::MultiplyHigh if is_signed => {
+                ((l as i128 * r as i128) >> 64) as u64
+            }
+            Self::MultiplyHigh => ((lhs as u128 * rhs as u128) >> 64) as u64,
             Self::Divide | Self::Modulo if rhs == 0 => return None,
             Self::Divide if is_signed => l.wrapping_div(r) as u64,
             Self::Divide => lhs / rhs,

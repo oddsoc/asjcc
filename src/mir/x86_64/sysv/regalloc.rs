@@ -173,6 +173,11 @@ impl Nodes<'_> {
                     info.reads.extend(regs(&[Register::Rax, Register::Rdx]));
                     info.writes.extend(regs(&[Register::Rax, Register::Rdx]));
                 }
+                Unary::ImulHigh | Unary::MulHigh => {
+                    self.read(*operand, &mut info);
+                    info.reads.extend(regs(&[Register::Rax]));
+                    info.writes.extend(regs(&[Register::Rax, Register::Rdx]));
+                }
                 Unary::Push | Unary::Fld | Unary::Fild | Unary::Fldcw => {
                     self.read(*operand, &mut info)
                 }

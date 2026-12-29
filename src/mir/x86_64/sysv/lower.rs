@@ -519,6 +519,9 @@ impl MirGenerator<'_> {
             BinaryOp::Modulo => {
                 return self.divide(ty, lhs, rhs, dst, Register::Rdx);
             }
+            BinaryOp::MultiplyHigh => {
+                return self.multiply_high(ty, lhs, rhs, dst);
+            }
             _ => unreachable!(),
         };
         let v0 = self.operand(lhs);
@@ -607,6 +610,29 @@ impl MirGenerator<'_> {
 
         let v3 = self.operands.reg(result, size);
         self.mov(v3, v2);
+    }
+
+    fn multiply_high(
+        &mut self,
+        ty: &TypeRef,
+        lhs: TacId,
+        rhs: TacId,
+        dst: TacId,
+    ) {
+        let v0 = self.operand(lhs);
+        let v1 = self.operand(rhs);
+        let v2 = self.operand(dst);
+        let rax = self.operands.reg(Register::Rax, 8);
+        let rdx = self.operands.reg(Register::Rdx, 8);
+        let op = if is_signed(ty) {
+            Unary::ImulHigh
+        } else {
+            Unary::MulHigh
+        };
+
+        self.mov(v0, rax);
+        self.emit_unary(op, v1);
+        self.mov(rdx, v2);
     }
 
     fn add_ptr(&mut self, lhs: TacId, rhs: TacId, scale: usize, dst: TacId) {

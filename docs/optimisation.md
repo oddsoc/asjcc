@@ -57,7 +57,13 @@ Division of a negative number rounds towards zero, but a shift rounds down. So f
 
 A constant on the left of something like `2 + x` is moved to the right, so that the passes and backends only have one case to look for.
 
-Dividing by any other constant is left alone.
+Dividing by any other positive constant becomes a multiplication by its reciprocal, scaled up by a power of two, and then a shift down. The multiplier is rounded up, and has enough bits that the error never reaches the result. A remainder takes away the quotient times the divisor from the original number. This is in `simpler_arithmetic/division.rs`:
+
+- A 32 bit number is extended, since the product fits in 64 bits.
+- For 64 bits only the upper half of the product is needed, which is what `MultiplyHigh` gives. The optimiser is the only thing that makes one.
+- Some unsigned divisors, such as 7, need a multiplier with one more bit than there's room for. With 32 bits a wider multiplier is used instead, and with 64 the missing part is added on afterwards.
+
+Dividing by zero, by a negative number, or by more than half of the largest unsigned number is left alone.
 
 ## Unreachable code
 

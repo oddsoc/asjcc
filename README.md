@@ -210,7 +210,7 @@ gdb ./prog
 | `--optimize` | Enable all of the optimisations below. None are enabled by default. |
 | `--inline-functions` | Put short functions where they're called, and remove any `static` ones which aren't needed. This does nothing with `-g`. |
 | `--fold-constants` | Evaluate constant expressions at compile time. |
-| `--simplify-arithmetic` | Use shifts and masks instead of multiplying or dividing by a power of two, and remove arithmetic which does nothing. |
+| `--simplify-arithmetic` | Use shifts and masks for powers of two, multiply instead of dividing by other constants, and remove arithmetic which does nothing. |
 | `--eliminate-unreachable-code` | Remove code which can never run, along with useless jumps and labels. |
 | `--eliminate-common-subexpressions` | Work out a value once if it's needed again soon after. |
 | `--propagate-copies` | Replace variables with the values last copied to them. |

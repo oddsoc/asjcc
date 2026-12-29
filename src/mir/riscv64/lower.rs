@@ -1157,6 +1157,8 @@ impl<'a> MirGenerator<'a> {
             BinaryOp::Add => AluOp::Add,
             BinaryOp::Subtract => AluOp::Sub,
             BinaryOp::Multiply => AluOp::Mul,
+            BinaryOp::MultiplyHigh if is_signed => AluOp::MulHigh,
+            BinaryOp::MultiplyHigh => AluOp::MulHighUnsigned,
             BinaryOp::Divide if is_signed => AluOp::Div,
             BinaryOp::Divide => AluOp::DivUnsigned,
             BinaryOp::Modulo if is_signed => AluOp::Rem,

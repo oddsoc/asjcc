@@ -74,6 +74,8 @@ fn unary_name(op: Unary, size: usize) -> String {
         Unary::Neg => ("neg", int_suffix(size)),
         Unary::Idiv => ("idiv", int_suffix(size)),
         Unary::Div => ("div", int_suffix(size)),
+        Unary::ImulHigh => ("imul", int_suffix(size)),
+        Unary::MulHigh => ("mul", int_suffix(size)),
         Unary::Push => ("push", int_suffix(size)),
         Unary::Pop => ("pop", int_suffix(size)),
         Unary::Fld if size == 16 => ("fld", "t"),

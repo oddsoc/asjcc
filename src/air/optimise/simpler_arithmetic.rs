@@ -21,6 +21,8 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
+mod division;
+
 use super::constant_folding::int_constant;
 use super::is_volatile_access;
 use crate::air::tac::*;
@@ -151,6 +153,10 @@ impl Simplifier<'_> {
             }
             (Modulo, _) if is_power => {
                 self.with_constant(And, ty, lhs, value - 1, dst);
+            }
+            // Anything larger than this only goes into a number once, if at all.
+            (Divide | Modulo, 3..) if value <= all_bits >> 1 => {
+                self.divide_by_multiplying(op, ty, lhs, value, dst);
             }
             _ => return false,
         }

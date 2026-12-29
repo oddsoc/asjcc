@@ -216,6 +216,9 @@ pub enum Unary {
     Neg,
     Idiv,
     Div,
+    // These multiply by rax, and put the upper half of the product in rdx.
+    ImulHigh,
+    MulHigh,
     Push,
     Pop,
     // These move values between memory and the x87 stack, which isn't used for
