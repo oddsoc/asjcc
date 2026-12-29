@@ -16,6 +16,8 @@ The optimiser works on [AIR](air.md) in SSA form and leaves it in SSA form. It's
 8. running totals (`--keep-running-totals`)
 9. dead stores (`--eliminate-dead-stores`)
 
+When there's nothing left for those to do, [addresses are stepped](#stepped-addresses) (`--step-addresses`), and if that changes anything they all go again.
+
 The x86-64 backend also has `--shorten-instructions`, which is in [x86_64.md](x86_64.md).
 
 They feed each other. Copy propagation puts a constant into a comparison, folding decides a jump with it, the code that can't be reached goes away, and then the stores it was reading are dead.
@@ -149,3 +151,15 @@ For SSA values this starts with the instructions that have an effect, marks what
 Variables in memory use liveness: a store is dead if nothing can read it before it's overwritten or the function returns.
 
 Calls, volatile and atomic accesses, and `va_arg` are never removed.
+
+## Stepped addresses
+
+`grid[y][x]` needs `y` to be multiplied by the size of a row. In a loop over `y`, the address moves by the size of a row each time round, so a pointer can be kept and added to instead.
+
+This looks for a signed counter which changes by a constant, and for addresses worked out from it by adding and multiplying. An unsigned counter could wrap around, so it's left alone. The first address is made before the loop by copying the instructions which work it out, with the counter's first value.
+
+An address is only stepped if that saves a multiplication. An `int` or a pointer is close enough to the next one for an x86-64 instruction to find by itself, and a stepped pointer needs a register of its own.
+
+It also has to be one which is used every time round. On CHERI, a pointer that goes too far outside what it points into can't be used again, even if it comes back.
+
+This goes last because it hides which variable a pointer is to, and running totals need to know that.

@@ -29,6 +29,7 @@ mod known_branches;
 mod loop_invariants;
 mod running_totals;
 mod simpler_arithmetic;
+mod stepped_addresses;
 mod unreachable_code;
 
 use std::collections::HashMap;
@@ -51,6 +52,7 @@ pub struct Optimisations {
     pub follow_known_branches: bool,
     pub move_loop_invariants: bool,
     pub keep_running_totals: bool,
+    pub step_addresses: bool,
     pub eliminate_dead_stores: bool,
     pub shorten_instructions: bool,
 }
@@ -68,6 +70,7 @@ impl Optimisations {
             follow_known_branches: true,
             move_loop_invariants: true,
             keep_running_totals: true,
+            step_addresses: true,
             eliminate_dead_stores: true,
             shorten_instructions: true,
         }
@@ -289,6 +292,16 @@ fn optimise_function(
         }
         if options.eliminate_dead_stores {
             changed |= dead_stores::run(tac, body, &vars);
+        }
+
+        // This hides which variable a pointer is to, so everything else goes first.
+        if !changed
+            && options.step_addresses
+            && stepped_addresses::run(tac, body, &vars)
+        {
+            ssa::build_function(tac, params, body);
+            vars = Vars::new(tac, params, body);
+            changed = true;
         }
 
         if !changed {

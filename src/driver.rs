@@ -105,6 +105,8 @@ Options:
   --keep-running-totals
                      Keep what a loop changes in memory in a register until
                      the loop ends
+  --step-addresses   Move a pointer on each time round a loop, rather than
+                     multiplying to find where it should be
   --eliminate-dead-stores
                      Remove writes which are never read
   --shorten-instructions
@@ -183,6 +185,7 @@ pub fn parse_args(args: &[String]) -> (Vec<PathBuf>, Config) {
             "--keep-running-totals" => {
                 config.optimise.keep_running_totals = true
             }
+            "--step-addresses" => config.optimise.step_addresses = true,
             "--propagate-copies" => config.optimise.propagate_copies = true,
             "--shorten-instructions" => {
                 config.optimise.shorten_instructions = true

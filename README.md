@@ -219,6 +219,7 @@ gdb ./prog
 | `--move-loop-invariants` | Do what's the same each time round a loop once, before it. |
 | `--keep-running-totals` | Keep what a loop changes in memory in a register until the loop ends. |
 | `--eliminate-dead-stores` | Remove instructions whose results are never used. |
+| `--step-addresses` | Move a pointer on each time round a loop, rather than multiplying to find where it should be. |
 | `--shorten-instructions` | Use smaller x86-64 instructions which do the same thing. |
 | `--help` | Print usage information and exit. |
 
