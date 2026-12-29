@@ -75,6 +75,36 @@ static int is_even(unsigned n) { return n == 0 ? 1 : is_odd(n - 1); }
 static int is_odd(unsigned n) { return n == 0 ? 0 : is_even(n - 1); }
 static int factorial(int n) { return n < 2 ? 1 : n * factorial(n - 1); }
 
+static int fib(int n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); }
+static int gcd(int a, int b) { return b ? gcd(b, a % b) : a; }
+
+/* The parameters and variables of each level have to be kept apart. */
+static int moves(int n, int from, int to, int spare) {
+    static int nr_moves;
+    if (n == 0) return nr_moves;
+    int before = nr_moves;
+    moves(n - 1, from, spare, to);
+    nr_moves += from * 3 + to;
+    int middle = nr_moves;
+    moves(n - 1, spare, to, from);
+    return n * 100000 + (middle - before) * 100 + nr_moves - middle;
+}
+
+struct tree { struct tree *left, *right; int value; };
+static void in_order(const struct tree *tree, int *total) {
+    if (!tree) return;
+    in_order(tree->left, total);
+    *total = *total * 10 + tree->value;
+    in_order(tree->right, total);
+}
+
+/* Each level has a variable in memory. */
+static int depth(int n, int *above) {
+    int here = above ? *above + 1 : 1;
+    int below = n > 1 ? depth(n - 1, &here) : 0;
+    return here > below ? here : below;
+}
+
 static int add(int a, int b) { return a + b; }
 static int add3(int a, int b, int c) { return add(add(a, b), c); }
 static int add6(int a, int b, int c) { return add3(a, b, c) + add3(a, b, c); }
@@ -146,6 +176,15 @@ int main(void) {
 
     if (!is_even(10) || is_even(7) || factorial(5) != 120) return 11;
     if (add6(1, 2, 3) != 12) return 12;
+    if (fib(20) != 6765 || gcd(1071, 462) != 21 || depth(9, 0) != 9) return 22;
+    if (moves(5, 0, 1, 2) != 505364) return 23;
+
+    struct tree leaves[] = {{0, 0, 1}, {0, 0, 3}, {0, 0, 5}};
+    struct tree branch = {&leaves[0], &leaves[1], 2};
+    struct tree root = {&branch, &leaves[2], 4};
+    int digits = 0;
+    in_order(&root, &digits);
+    if (digits != 12345) return 24;
 
     for (int i = 0; i < 100000; i++) {
         if (fill(1000) != 3) return 13;

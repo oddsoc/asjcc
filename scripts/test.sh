@@ -83,6 +83,8 @@ inline int too_long(int x) {
     x = other(x + 1) * other(x + 2) * other(x + 3) * other(x + 4);
     x = other(x + 5) * other(x + 6) * other(x + 7) * other(x + 8);
     x = other(x + 9) * other(x + 10) * other(x + 11) * other(x + 12);
+    x = other(x + 13) * other(x + 14) * other(x + 15) * other(x + 16);
+    x = other(x + 17) * other(x + 18) * other(x + 19) * other(x + 20);
     return x;
 }
 int main(void) {

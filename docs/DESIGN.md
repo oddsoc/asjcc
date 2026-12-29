@@ -138,7 +138,7 @@ The assembler is relied on for a few other things: it makes the DWARF line table
 
 Every optimisation has its own option, and `--optimize` turns them all on. They're listed once, in the `optimisations!` macro in `src/air/optimise.rs`, which makes a struct of flags and works out the name of each option from its field. Having them separate makes it possible to find which pass broke a program, and the tests for the book asjcc began with need them that way.
 
-There are no levels such as `-O1`. Compiling SQLite takes a little over twice as long with everything on, and nothing in the set is slow enough or risky enough to need choosing separately.
+There are no levels such as `-O1`. Compiling SQLite takes about three times as long with everything on, and nothing in the set is slow enough or risky enough to need choosing separately.
 
 `-g` turns inlining off, because there's no way yet to describe where an inlined variable went. The other optimisations still run, but have less to do, for reasons given under [debug information](#debug-information).
 
@@ -727,22 +727,26 @@ SQLite has been the main way of measuring, as it's a large program with many kin
 
 `src/air/inline.rs` (`--inline-functions`) puts a copy of a function where it's called. The copy has variables and labels of its own. The arguments are copied to its parameters, and each `return` becomes a copy to the result and a jump to the end. As SSA form hasn't been built yet, it doesn't matter that these can be set more than once, and there are no phis to look after. The later passes remove the copies.
 
-Functions are done after those they call, so a short function which only calls other short functions ends up as one piece of code. This also deals with recursion, as a function can only be inlined once it's been done itself.
+Functions are done after those they call, so a short function which only calls other short functions ends up as one piece of code. If several call each other, one of them is done first and the calls to it are left alone.
 
 The limits are at the top of the file:
 
 | Function | Most instructions |
 | --- | --- |
 | any | 8 |
-| declared `inline` | 40 |
-| `static` and only used once | 50 |
+| declared `inline`, or called in a loop | 60 |
+| `static` and only used once | 200 |
 
-The last is higher because the original isn't needed any more. The sizes are from before anything is optimised, so copies and jumps aren't counted, and a call counts one more for each argument. The limits come from measuring SQLite, which got larger with higher ones but no faster. Counting after optimising would be more accurate, but the passes would then have to be run on each function before inlining as well as after.
+A call in a loop is likely to be run more often than others, and it's where the passes for loops can do the most with what's inlined. The last limit is higher because the original isn't needed any more. The sizes are from before anything is optimised, so copies and jumps aren't counted, and a call counts one more for each argument. Counting after optimising would be more accurate, but the passes would then have to be run on each function before inlining as well as after.
+
+The limits come from measuring SQLite. Allowing 60 in loops made it 5% to 9% faster and 15% larger than the limit of 8 did, and compiling it with `--optimize` takes about 40% longer. The time grows faster than the size, probably because some passes take longer for each instruction in a larger function. Around half of that speed can be had for 1% more code with a limit of 16, which adds less than 10% to the time, so this is the limit to lower if either matters more. Raising the limit for every call to 16 was no faster than doing that for loops, and added 6%.
+
+A function which calls itself has those calls replaced with copies of how it was to begin with, up to twice, so that one call does the work of several. It stops before the function gets larger than 100 instructions. Working out Fibonacci numbers this way takes two thirds of the time. A function with variables in memory is left alone, as every copy would need its own, and deep recursion could run out of stack sooner.
 
 These aren't inlined, whatever their size:
 
 - functions declared `noinline`
-- functions which call themselves
+- functions which call themselves, other than in themselves
 - those which use `va_start`, or have a variable-length array, as both depend on the function having a stack frame of its own
 - those with more than 128 bytes of large variables, which would be on the caller's stack for as long as the caller runs
 - calls with arguments which don't match the function, which is possible without a prototype
@@ -1446,14 +1450,14 @@ These are from `scripts/bench_sqlite.sh` in December 2026, on one machine. The t
 
 | Compiler | Compiling | Size | Running |
 | --- | --- | --- | --- |
-| `gcc -O0` | 4.2 | 1,141 KB | 0.83 |
-| `gcc -O2` | 30.8 | 1,035 KB | 0.25 |
-| `asjcc` | 2.0 | 782 KB | 0.43 |
-| `asjcc --optimize` | 4.6 | 740 KB | 0.34 |
+| `gcc -O0` | 4.2 | 1,141 KB | 0.93 |
+| `gcc -O2` | 30.8 | 1,035 KB | 0.27 |
+| `asjcc` | 2.1 | 782 KB | 0.45 |
+| `asjcc --optimize` | 6.7 | 852 KB | 0.33 |
 
 The times are for the processor, and compiling includes running the assembler. `gcc -O0` keeps every variable in memory, while asjcc always allocates registers, which probably explains most of the difference between them. The [limits](#known-limits) below are the likely reasons for being behind `gcc -O2`.
 
-Without the assembler, `asjcc -S` takes 1.7 seconds, or 4.4 with `--optimize`. Running the stages one at a time with `-E`, `--lex`, `--parse` and `--validate` shows where it goes:
+Without the assembler, `asjcc -S` takes 1.7 seconds, or about 6.5 with `--optimize`. Running the stages one at a time with `-E`, `--lex`, `--parse` and `--validate` shows where it goes:
 
 | Stage | Seconds |
 | --- | --- |
@@ -1462,7 +1466,7 @@ Without the assembler, `asjcc -S` takes 1.7 seconds, or 4.4 with `--optimize`. R
 | Parsing | 0.15 |
 | Checking and folding | 0.14 |
 | Everything from AIR to assembly | 1.36 |
-| Optimising, if it's on | 2.6 |
+| Optimising, if it's on | about 5, including work on the larger code it gives |
 
 This copy of SQLite has already been preprocessed, so that stage has less to do than usual. Memory reaches about 270 MB.
 
@@ -1486,7 +1490,6 @@ What the optimiser and backends could do better, roughly in order of how much it
 - Use what was last stored in one round of a loop in the next, instead of loading it again. That's safe even if another pointer could overlap it, unlike a [running total](#running-totals).
 - Fold constants into an index, so that `a[i - 1]` is a single load. Now it takes three instructions to make the address.
 - Use the instruction for `sqrt`. Tidy up arithmetic on values which are on the stack, which can store and load the same value several times.
-- Inline more, including a few rounds of a recursive function. asjcc's limits are lower than gcc's.
 - Unroll loops and use vector instructions. This halves the time for multiplying matrices, and is a lot of work.
 - Know more about which pointers can be equal, and look for common subexpressions in more than one block. Turning either of these off in gcc made SQLite about 1% slower at most, so they matter less than they might seem to.
 - Move values in and out of registers part of the way through a function.

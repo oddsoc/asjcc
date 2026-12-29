@@ -27,17 +27,26 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::air::cfg;
 use crate::air::optimise::is_interchangeable;
 use crate::air::unused;
 use crate::air::*;
+use crate::flow;
 use crate::symtab::Inlining;
 
 // The most instructions which a function can have, not counting those which are
-// likely to go away. SQLite isn't any faster with more, but it's larger.
+// likely to go away.
 const MAX_SIZE: usize = 8;
-const MAX_INLINE_SIZE: usize = 40;
+// For a function which is declared inline, or a call in a loop. SQLite is hardly any
+// faster with more, but it's larger.
+const MAX_PREFERRED_SIZE: usize = 60;
 // For a function which isn't needed afterwards.
-const MAX_ONLY_CALL_SIZE: usize = 50;
+const MAX_ONLY_CALL_SIZE: usize = 200;
+
+// A function which calls itself can have copies of itself put in it this many times,
+// each going a level further, if it doesn't get larger than this.
+const MAX_ROUNDS: usize = 2;
+const MAX_RECURSIVE_SIZE: usize = 100;
 
 // The most bytes which its variables can take up on the stack.
 const MAX_STACK_SIZE: usize = 128;
@@ -229,34 +238,60 @@ impl Copier<'_> {
     }
 }
 
+// A function which can be inlined, if it's short enough for where it's called.
+struct Callee {
+    function: Function,
+    size: usize,
+}
+
 struct Inliner<'a> {
     air: &'a mut AirArena,
     // Only those which have already had what they call inlined.
-    callees: HashMap<String, Function>,
+    callees: HashMap<String, Callee>,
     // How many times each name is used.
     nr_uses: HashMap<String, usize>,
     nr_copies: usize,
 }
 
 impl Inliner<'_> {
+    // The function to use a copy of instead of a call, if there is one.
+    fn callee(&self, id: AirId, is_in_loop: bool) -> Option<&Function> {
+        let Some(Op::Call { ty, func, args, .. }) = self.air.op(id) else {
+            return None;
+        };
+        let Callee { function, size } =
+            self.callees.get(called_name(self.air, *func)?)?;
+        let is_short = *size <= self.max_size(function, is_in_loop);
+
+        (is_short && function.is_match(self.air, args, ty)).then_some(function)
+    }
+
     // Inlines what a function calls, and gives the alignment it needs then.
     fn inline_calls(
         &mut self,
         body: &mut Vec<AirId>,
         mut alignment: usize,
     ) -> usize {
-        for id in std::mem::take(body) {
-            if let Some(Op::Call {
-                ty,
-                func,
-                args,
-                dst,
-                ..
-            }) = self.air.op(id)
-                && let Some(name) = called_name(self.air, *func)
-                && let Some(callee) = self.callees.get(name)
-                && callee.is_match(self.air, args, ty)
-            {
+        if !called_names(self.air, body)
+            .any(|name| self.callees.contains_key(name))
+        {
+            return alignment;
+        }
+
+        let blocks = cfg::build(self.air, body);
+        let loops = flow::find_loops(&blocks);
+        let old_body = std::mem::take(body);
+
+        for (idx, block) in blocks.into_iter().enumerate() {
+            let is_in_loop = loops.iter().any(|each| each.blocks.contains(idx));
+            for id in &old_body[block.ops] {
+                let Some(callee) = self.callee(*id, is_in_loop).cloned() else {
+                    body.push(*id);
+                    continue;
+                };
+                let Some(Op::Call { args, dst, .. }) = self.air.op(*id) else {
+                    unreachable!()
+                };
                 let (args, dst) = (args.clone(), *dst);
                 let copier = Copier {
                     air: self.air,
@@ -264,44 +299,84 @@ impl Inliner<'_> {
                     operands: HashMap::new(),
                     labels: HashMap::new(),
                 };
-                copier.call(callee, &args, dst, body);
+                copier.call(&callee, &args, dst, body);
                 self.nr_copies += 1;
                 alignment = alignment.max(callee.alignment);
-            } else {
-                body.push(id);
             }
         }
 
         alignment
     }
 
-    fn can_inline(&self, function: &Function) -> bool {
-        let Function { name, body, .. } = function;
-        let max_size =
-            if !function.is_global && self.nr_uses.get(name) == Some(&1) {
-                MAX_ONLY_CALL_SIZE
-            } else if function.inlining == Inlining::Preferred {
-                MAX_INLINE_SIZE
-            } else {
-                MAX_SIZE
-            };
+    fn max_size(&self, function: &Function, is_in_loop: bool) -> usize {
+        let is_only_call =
+            !function.is_global && self.nr_uses.get(&function.name) == Some(&1);
+        if is_only_call {
+            MAX_ONLY_CALL_SIZE
+        } else if is_in_loop || function.inlining == Inlining::Preferred {
+            MAX_PREFERRED_SIZE
+        } else {
+            MAX_SIZE
+        }
+    }
 
+    // Whether a function can be inlined, however short it is.
+    fn can_inline(&self, function: &Function) -> bool {
         // Only returning gives back the stack which an array uses.
         let needs_frame =
             |op: &Op| matches!(op, Op::VaStart { .. } | Op::GetStack { .. });
         function.inlining != Inlining::Never
-            && size(self.air, body) <= max_size
-            && stack_size(self.air, body) <= MAX_STACK_SIZE
-            && !self.air.ops(body).any(needs_frame)
-            && !called_names(self.air, body).any(|called| called == name)
+            && stack_size(self.air, &function.body) <= MAX_STACK_SIZE
+            && !self.air.ops(&function.body).any(needs_frame)
+    }
+
+    // Replaces a function's calls to itself with copies of how it was to begin with.
+    fn inline_recursion(&mut self, function: &mut Function) {
+        // Every copy would have its own, which could use up the stack.
+        if stack_size(self.air, &function.body) > 0 {
+            return;
+        }
+
+        let name = function.name.clone();
+        let old_size = size(self.air, &function.body);
+        // The size is checked here, instead of for each call.
+        let callee = Callee {
+            size: 0,
+            function: function.clone(),
+        };
+        self.callees.insert(name.clone(), callee);
+
+        for _ in 0..MAX_ROUNDS {
+            let nr_calls = called_names(self.air, &function.body)
+                .filter(|called| *called == name)
+                .count();
+            let new_size = size(self.air, &function.body) + nr_calls * old_size;
+            if new_size > MAX_RECURSIVE_SIZE {
+                break;
+            }
+            self.inline_calls(&mut function.body, function.alignment);
+        }
+        self.callees.remove(&name);
     }
 
     fn function(&mut self, id: AirId) {
         let mut function = self.air.function(id).unwrap().clone();
         function.alignment =
             self.inline_calls(&mut function.body, function.alignment);
+
         if self.can_inline(&function) {
-            self.callees.insert(function.name.clone(), function.clone());
+            let name = function.name.clone();
+            let is_recursive = called_names(self.air, &function.body)
+                .any(|called| called == name);
+            if is_recursive {
+                self.inline_recursion(&mut function);
+            } else {
+                let callee = Callee {
+                    size: size(self.air, &function.body),
+                    function: function.clone(),
+                };
+                self.callees.insert(name, callee);
+            }
         }
         self.air[id] = Air::Object(Object::Function(function));
     }
