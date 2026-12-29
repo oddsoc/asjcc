@@ -113,6 +113,18 @@ static double floating(double x, double y, int n) {
     return total;
 }
 
+/* The rows stay the same, but not always which one it is. */
+static int grid[4][3];
+static int rows(int y, int n) {
+    int total = 0;
+    for (int x = 0; x < 3; x++) grid[y][x] = y * 10 + x;
+    for (int i = 0; i < n; i++) {
+        int *row = grid[y];
+        for (int x = 0; x < 3; x++) total += grid[y][x] * row[2 - x] + grid[i][x];
+    }
+    return total;
+}
+
 int main(void) {
     int items[] = {1, 2, 3, 4, 5};
     struct list list = {5, items}, bad = {3, &bad.length};
@@ -130,5 +142,6 @@ int main(void) {
     if (with_jumps(2, 3) != 27 || with_jumps(101, 2) != 507) return 11;
     if (volatile_reads() != 5) return 12;
     if (floating(3, 2, 2) != 15) return 13;
+    if (rows(1, 2) != 2 * (120 + 121 + 120) + 33) return 14;
     return 0;
 }

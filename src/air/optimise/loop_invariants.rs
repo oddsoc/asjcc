@@ -41,6 +41,14 @@ struct Mover<'a> {
     set_in: Vec<Option<usize>>,
 }
 
+// What's being moved out of a loop.
+struct Moving {
+    before: usize,
+    moved: Vec<TacId>,
+    // Addresses which could move, but only will if something which needs them does.
+    free: HashMap<VarId, TacId>,
+}
+
 impl Mover<'_> {
     // The block which is always run just before a loop, if there's only one and it
     // doesn't lead anywhere else.
@@ -75,7 +83,13 @@ impl Mover<'_> {
 
     // Whether an instruction does the same thing each time round, and can be done
     // before the loop even if the loop wouldn't have got as far as doing it.
-    fn can_move(&self, op: &Op, each: &Loop, can_load: bool) -> bool {
+    fn can_move(
+        &self,
+        op: &Op,
+        each: &Loop,
+        free: &HashMap<VarId, TacId>,
+        can_load: bool,
+    ) -> bool {
         let is_allowed = match op {
             // These are usually part of a jump.
             _ if op.is_comparison() => false,
@@ -103,7 +117,10 @@ impl Mover<'_> {
             && op
                 .target()
                 .is_some_and(|dst| self.vars.value(dst).is_some())
-            && op.sources().into_iter().all(|src| self.is_fixed(src, each))
+            && op.sources().into_iter().all(|src| {
+                self.is_fixed(src, each)
+                    || self.vars.get(src).is_some_and(|v| free.contains_key(&v))
+            })
     }
 
     // Whether an operand is a constant, or a value from outside the loop.
@@ -118,12 +135,22 @@ impl Mover<'_> {
         }
     }
 
-    fn move_to(&mut self, before: usize, id: TacId, moved: &mut Vec<TacId>) {
-        let dst = self.tac.op(id).and_then(|op| op.target());
-        if let Some(var) = dst.and_then(|dst| self.vars.get(dst)) {
-            self.set_in[var] = Some(before);
+    // Moves an instruction, after any free addresses which it uses.
+    fn move_with_addresses(&mut self, id: TacId, moving: &mut Moving) {
+        let op = self.tac.op(id).unwrap();
+        for var in op.sources().into_iter().filter_map(|id| self.vars.get(id)) {
+            if let Some(address) = moving.free.remove(&var) {
+                if let Some(idx) = self.set_in[var] {
+                    self.contents[idx].retain(|id| *id != address);
+                }
+                self.move_with_addresses(address, moving);
+            }
         }
-        moved.push(id);
+
+        if let Some(var) = op.target().and_then(|dst| self.vars.get(dst)) {
+            self.set_in[var] = Some(moving.before);
+        }
+        moving.moved.push(id);
     }
 
     fn move_from_loop(&mut self, each: &Loop) -> bool {
@@ -131,43 +158,30 @@ impl Mover<'_> {
             return false;
         };
         let is_memory_fixed = self.is_memory_fixed(each);
-        let mut moved = Vec::new();
+        let mut moving = Moving {
+            before,
+            moved: Vec::new(),
+            free: HashMap::new(),
+        };
 
         for idx in each.always_run.iter() {
-            // Free addresses only move if a load which needs them does.
-            let mut free: HashMap<VarId, TacId> = HashMap::new();
-
             // The first block is always run, so a bad pointer would be used anyway.
             let can_load = is_memory_fixed && idx == each.first;
 
             for id in std::mem::take(&mut self.contents[idx]) {
-                let Some(op) = self.tac.op(id) else {
-                    self.contents[idx].push(id);
-                    continue;
-                };
-
-                let address = match op {
-                    Op::Load { src, .. } if can_load => {
-                        self.vars.get(*src).and_then(|var| free.remove(&var))
+                let op = self.tac.op(id).filter(|op| {
+                    self.can_move(op, each, &moving.free, can_load)
+                });
+                match op {
+                    Some(op) if !self.is_free(op) => {
+                        self.move_with_addresses(id, &mut moving);
                     }
-                    _ => None,
-                };
-                if let Some(address) = address {
-                    self.contents[idx].retain(|id| *id != address);
-                    self.move_to(before, address, &mut moved);
-                }
-
-                if !self.can_move(op, each, can_load) {
-                    self.contents[idx].push(id);
-                } else if self.is_free(op) {
-                    self.contents[idx].push(id);
-                    free.extend(
-                        self.vars
-                            .get(op.target().unwrap())
-                            .map(|var| (var, id)),
-                    );
-                } else {
-                    self.move_to(before, id, &mut moved);
+                    Some(op) => {
+                        self.contents[idx].push(id);
+                        let var = op.target().and_then(|id| self.vars.get(id));
+                        moving.free.extend(var.map(|var| (var, id)));
+                    }
+                    None => self.contents[idx].push(id),
                 }
             }
         }
@@ -179,8 +193,8 @@ impl Mover<'_> {
             .and_then(|id| self.tac.op(*id))
             .is_some_and(|op| !op.jump_labels().is_empty());
         let end = block.len() - has_jump as usize;
-        let changed = !moved.is_empty();
-        block.splice(end..end, moved);
+        let changed = !moving.moved.is_empty();
+        block.splice(end..end, moving.moved);
         changed
     }
 }

@@ -114,7 +114,7 @@ It could be wasted work, or worse, if the loop wouldn't have done it, so there a
 - Only blocks which are run every time round are looked at, not those after an `if`.
 - Nothing which could trap is moved, such as division, unless it's by a positive constant.
 - A load only moves if nothing in the loop changes memory, and if it's in the first block. That's always run at least once, so a bad pointer would have been used anyway.
-- An address which can be part of the instruction that uses it, such as that of a struct's member, is free. Moving it would only use up a register, so it stays unless a load which needs it moves.
+- An address which can be part of the instruction that uses it, such as that of a struct's member, is free. Moving it would only use up a register, so it stays unless something which needs it moves.
 
 A loop needs a single block before it which leads nowhere else. Nearly all do, and the rest are left alone.
 
