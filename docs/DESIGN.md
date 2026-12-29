@@ -1238,7 +1238,7 @@ This is also where the start and end of a function are added. The frame uses `rb
 
 Using `rbp` costs three instructions in each function and one register. Finding everything from `rsp` would save those, but its distance changes with each push. A fixed `rbp` also keeps variable-length arrays and debug information simple, and lets profilers follow the stack.
 
-With `--omit-frame-pointer`, a function which finds nothing from `rbp` doesn't set it up: there are no variables or values on the stack, no arguments were passed on the stack, and `rsp` isn't moved for a variable-length array or extra alignment. Its frame is only the registers it saves, and if it calls anything, eight more bytes so that `rsp` is a multiple of 16 at the call. A function like that needs nothing from `rbp`, so only those three instructions are saved, not the register. That's 1,194 of the 1,836 functions in SQLite. It made no difference to how fast that runs.
+With `--omit-frame-pointer`, a function which finds nothing from `rbp` doesn't set it up: there are no variables or values on the stack, no arguments were passed on the stack, and `rsp` isn't moved for a variable-length array or extra alignment. Its frame is only the registers it saves, and if it calls anything, eight more bytes so that `rsp` is a multiple of 16 at the call. A function like that needs nothing from `rbp`, so only those three instructions are saved, not the register. That's 1,194 of the 1,836 functions in SQLite. It made no difference to how fast that runs, and it's 0.6% smaller with this and the change to zeroing below.
 
 Profilers which follow `rbp` miss the functions without it, as with gcc's `-fomit-frame-pointer`, and nothing describes their frames other than with `-g`, which turns this off.
 
@@ -1249,7 +1249,7 @@ If a variable needs more than 16-byte alignment, the prologue rounds `rsp` down.
 With `--shorten-instructions`, `shorten.rs` goes over the finished code of each function and swaps some instructions for shorter ones:
 
 - Comparing a register with zero becomes `test`, which sets the same flags.
-- Setting a register to zero becomes `xor`.
+- Setting a register to zero becomes `xor`. If the flags are needed afterwards, which `xor` would change, it goes before what set them, as long as that and anything in between leave the register alone. Otherwise, if `setcc` is about to write the low byte, that goes first and is then zero extended. Only a few are left as moves, out of about 7,800 in SQLite.
 - Loading a small value and then extending it in the same register becomes one instruction.
 - Writing the low 32 bits of a register clears the rest, so constants and zero extension only use 64 bits if they have to.
 

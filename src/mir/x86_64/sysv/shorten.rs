@@ -73,6 +73,89 @@ fn uses_flags(code: &[Inst]) -> bool {
     false
 }
 
+fn zero(operands: &mut Operands, reg: Register) -> Op {
+    let low = operands.reg(reg, 4);
+    Op::Binary(Binary::Xor, low, low)
+}
+
+// Whether an operand is a register, or is found using one.
+fn mentions(operands: &Operands, id: OperandId, reg: Register) -> bool {
+    match operands[id] {
+        Operand::Reg(other) => other == reg,
+        Operand::Mem(base, _) => mentions(operands, base, reg),
+        Operand::Idx { base, index, .. } => {
+            mentions(operands, base, reg) || mentions(operands, index, reg)
+        }
+        _ => false,
+    }
+}
+
+// The operands of an instruction which only uses those, and doesn't change the
+// flags or only reads them.
+fn plain_operands(op: &Op) -> Option<Vec<OperandId>> {
+    match op {
+        Op::Binary(
+            Binary::Mov
+            | Binary::MovFp
+            | Binary::Movzx
+            | Binary::Movsx
+            | Binary::Lea,
+            src,
+            dst,
+        )
+        | Op::Cmov(_, src, dst) => Some(vec![*src, *dst]),
+        Op::Setcc(_, dst) => Some(vec![*dst]),
+        _ => None,
+    }
+}
+
+// The operands of an instruction which sets the flags, and only uses those.
+fn flag_setter_operands(op: &Op) -> Option<[OperandId; 2]> {
+    match op {
+        Op::Binary(
+            Binary::Cmp
+            | Binary::Test
+            | Binary::CmpFp
+            | Binary::Add
+            | Binary::Sub
+            | Binary::And
+            | Binary::Or
+            | Binary::Xor,
+            src,
+            dst,
+        ) => Some([*src, *dst]),
+        _ => None,
+    }
+}
+
+// Where a register can be set to zero with xor, when that's needed after the flags
+// have been set by something which they're still needed from. That's just before
+// it, if it doesn't use the register, and nothing in between does either.
+fn place_for_zero(
+    operands: &Operands,
+    done: &[Inst],
+    reg: Register,
+) -> Option<usize> {
+    let uses =
+        |ids: &[OperandId]| ids.iter().any(|id| mentions(operands, *id, reg));
+
+    for (pos, inst) in done.iter().enumerate().rev() {
+        let Inst::Op(op) = inst else {
+            match inst {
+                Inst::Label(_) => return None,
+                _ => continue,
+            }
+        };
+        if let Some(ids) = flag_setter_operands(op) {
+            return (!uses(&ids)).then_some(pos);
+        }
+        if uses(&plain_operands(op)?) {
+            return None;
+        }
+    }
+    None
+}
+
 fn register(operands: &Operands, id: OperandId) -> Option<Register> {
     match operands[id] {
         Operand::Reg(reg) => Some(reg),
@@ -115,10 +198,10 @@ fn shorten_op(operands: &mut Operands, op: &Op, rest: &[Inst]) -> Option<Op> {
         (Binary::Cmp, Operand::Imm(0)) => {
             Some(Op::Binary(Binary::Test, *dst, *dst))
         }
-        // Writing the low half of a register clears the rest of it.
-        (Binary::Mov, Operand::Imm(0)) if size >= 4 && !uses_flags(rest) => {
-            let low = operands.reg(reg, 4);
-            Some(Op::Binary(Binary::Xor, low, low))
+        // Writing the low half of a register clears the rest of it. Nothing needs
+        // the rest of a register which holds a value of one or two bytes.
+        (Binary::Mov, Operand::Imm(0)) if !uses_flags(rest) => {
+            Some(zero(operands, reg))
         }
         (Binary::Mov, Operand::Imm(value)) if size == 8 => {
             let value = u32::try_from(*value).ok()?;
@@ -132,6 +215,42 @@ fn shorten_op(operands: &mut Operands, op: &Op, rest: &[Inst]) -> Option<Op> {
         }
         _ => None,
     }
+}
+
+// Clears a register before the flags are set, rather than with a move after, which
+// is needed to keep the flags. If that can't be done for a register which setcc then
+// writes to, setcc goes first and is extended. Returns whether it did either.
+fn zero_early(func: &mut Function, op: &Op, rest: &mut &[Inst]) -> bool {
+    let Op::Binary(Binary::Mov, src, dst) = op else {
+        return false;
+    };
+    let Some(reg) = register(&func.operands, *dst) else {
+        return false;
+    };
+    if func.operands[*src] != Operand::Imm(0) || !uses_flags(rest) {
+        return false;
+    }
+
+    if let Some(pos) = place_for_zero(&func.operands, &func.code, reg) {
+        let xor = zero(&mut func.operands, reg);
+        func.code.insert(pos, Inst::Op(xor));
+        return true;
+    }
+
+    let [Inst::Op(Op::Setcc(cond, low)), after @ ..] = *rest else {
+        return false;
+    };
+    if register(&func.operands, *low) != Some(reg)
+        || func.operands.size(*dst) < 4
+    {
+        return false;
+    }
+    let whole = func.operands.reg(reg, 4);
+    func.code.push(Inst::Op(Op::Setcc(*cond, *low)));
+    func.code
+        .push(Inst::Op(Op::Binary(Binary::Movzx, *low, whole)));
+    *rest = after;
+    true
 }
 
 fn shorten_function(func: &mut Function) {
@@ -152,6 +271,9 @@ fn shorten_function(func: &mut Function) {
             rest = &rest[1..];
         }
         let op = extended.as_ref().unwrap_or(op);
+        if zero_early(func, op, &mut rest) {
+            continue;
+        }
         let shorter = shorten_op(&mut func.operands, op, rest);
         func.code
             .push(Inst::Op(shorter.unwrap_or_else(|| op.clone())));
