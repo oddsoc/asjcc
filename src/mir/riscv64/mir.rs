@@ -58,11 +58,21 @@ pub const ADDRESS_SCRATCH: Reg = Reg::X(31);
 pub const STACK_ARGS_PTR: Reg = Reg::X(31);
 pub const ARGS_PTR: Reg = Reg::X(5);
 
-// What an atomic instruction uses. The old value ends up in the first of these.
+// What an atomic instruction uses. The old value ends up in the first of these, and
+// the rest are overwritten.
 pub const ATOMIC_PTR: Reg = A0;
 pub const ATOMIC_VALUE: Reg = A1;
 pub const ATOMIC_EXPECTED: Reg = Reg::X(12);
-pub const NR_ATOMIC_REGS: usize = 8;
+pub const ATOMIC_REGS: [Reg; 8] = [
+    Reg::X(10),
+    Reg::X(11),
+    Reg::X(12),
+    Reg::X(13),
+    Reg::X(14),
+    Reg::X(15),
+    Reg::X(16),
+    Reg::X(17),
+];
 
 pub fn int_arg(idx: usize) -> Reg {
     Reg::X(10 + idx as u8)

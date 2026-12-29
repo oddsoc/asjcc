@@ -21,49 +21,77 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
+use super::mir::Reg::*;
 use super::mir::*;
 use crate::air::AtomicOp;
 use crate::flow::Flow;
 use crate::mir::regalloc::{self, Location, NodeId, OpInfo, Registers};
 
-// The order is the one which they're chosen in. Those which would have to be
-// saved are last.
-const INT_REGS: [u8; 23] = [
-    10, 11, 12, 13, 14, 15, 16, 17, 5, 6, 7, 28, 9, 18, 19, 20, 21, 22, 23, 24,
-    25, 26, 27,
-];
-const FP_REGS: [u8; 30] = [
-    10, 11, 12, 13, 14, 15, 16, 17, 0, 1, 2, 3, 4, 5, 6, 7, 28, 29, 8, 9, 18,
-    19, 20, 21, 22, 23, 24, 25, 26, 27,
-];
-const NR_REGS: usize = INT_REGS.len() + FP_REGS.len();
-
-const REGISTERS: Registers = Registers {
-    nr_int: INT_REGS.len(),
-    nr_fp: FP_REGS.len(),
-    is_callee_saved: |node| {
-        node < NR_REGS
-            && matches!(node_reg(node), Reg::X(n) | Reg::F(n)
-                if n == 8 || n == 9 || (18..28).contains(&n))
-    },
+const REGISTERS: Registers<Reg> = Registers {
+    int: &[
+        X(10),
+        X(11),
+        X(12),
+        X(13),
+        X(14),
+        X(15),
+        X(16),
+        X(17),
+        X(5),
+        X(6),
+        X(7),
+        X(28),
+        X(9),
+        X(18),
+        X(19),
+        X(20),
+        X(21),
+        X(22),
+        X(23),
+        X(24),
+        X(25),
+        X(26),
+        X(27),
+    ],
+    fp: &[
+        F(10),
+        F(11),
+        F(12),
+        F(13),
+        F(14),
+        F(15),
+        F(16),
+        F(17),
+        F(0),
+        F(1),
+        F(2),
+        F(3),
+        F(4),
+        F(5),
+        F(6),
+        F(7),
+        F(28),
+        F(29),
+        F(8),
+        F(9),
+        F(18),
+        F(19),
+        F(20),
+        F(21),
+        F(22),
+        F(23),
+        F(24),
+        F(25),
+        F(26),
+        F(27),
+    ],
+    is_callee_saved: |reg| matches!(reg, X(8 | 9 | 18..28) | F(8 | 9 | 18..28)),
 };
 
-fn node_reg(node: NodeId) -> Reg {
-    match FP_REGS.get(node.wrapping_sub(INT_REGS.len())) {
-        Some(n) => Reg::F(*n),
-        None => Reg::X(INT_REGS[node]),
-    }
-}
-
-// Registers which are only used for one thing don't have a node.
-fn reg_node(reg: Reg) -> Option<NodeId> {
+fn node(reg: Reg) -> Option<NodeId> {
     match reg {
-        Reg::X(n) => INT_REGS.iter().position(|r| *r == n),
-        Reg::F(n) => FP_REGS
-            .iter()
-            .position(|r| *r == n)
-            .map(|idx| idx + INT_REGS.len()),
-        Reg::Pseudo(id) => Some(NR_REGS + id),
+        Pseudo(id) => Some(REGISTERS.pseudo_node(id)),
+        reg => REGISTERS.node(reg),
     }
 }
 
@@ -74,32 +102,27 @@ fn op_info(op: &Op) -> OpInfo {
             Access::Read => &mut info.reads,
             Access::Write => &mut info.writes,
         };
-        regs.extend(reg_node(*reg));
+        regs.extend(node(*reg));
     });
 
     match op {
         Op::Move(dst, src) | Op::FpMove(dst, src, _) => {
-            info.copy = reg_node(*src).zip(reg_node(*dst));
+            info.copy = node(*src).zip(node(*dst));
         }
         Op::Call(_, args, _) => {
-            info.reads.extend(args.iter().filter_map(|r| reg_node(*r)));
-            info.writes = (0..NR_REGS)
-                .filter(|node| !(REGISTERS.is_callee_saved)(*node))
-                .collect();
+            info.reads.extend(REGISTERS.nodes(args));
+            info.writes = REGISTERS.lost_by_call();
         }
         Op::Atomic(op, _) => {
             let mut regs = vec![ATOMIC_PTR, ATOMIC_VALUE];
             if *op == AtomicOp::CompareExchange {
                 regs.push(ATOMIC_EXPECTED);
             }
-            info.reads = regs.into_iter().filter_map(reg_node).collect();
-            info.writes = (0..NR_ATOMIC_REGS)
-                .filter_map(|i| reg_node(int_arg(i)))
-                .collect();
+            info.reads = REGISTERS.nodes(&regs);
+            info.writes = REGISTERS.nodes(&ATOMIC_REGS);
         }
         Op::Return(results) => {
-            info.reads
-                .extend(results.iter().filter_map(|r| reg_node(*r)));
+            info.reads = REGISTERS.nodes(results);
         }
         _ => {}
     }
@@ -131,7 +154,7 @@ pub fn allocate(func: &mut Function) -> Vec<Place> {
             (op_info(op), next)
         }
     });
-    let locations = regalloc::allocate(REGISTERS, code, &func.pseudos);
+    let locations = regalloc::allocate(&REGISTERS, code, &func.pseudos);
 
     let mut stack = func.stack.next_multiple_of(func.word);
     let mut slots: Vec<Option<i64>> = vec![None; func.pseudos.len()];
@@ -144,9 +167,8 @@ pub fn allocate(func: &mut Function) -> Vec<Place> {
     let places = locations
         .into_iter()
         .map(|location| match location {
-            Location::Reg(node) => {
-                let reg = node_reg(node);
-                if (REGISTERS.is_callee_saved)(node)
+            Location::Reg(reg) => {
+                if (REGISTERS.is_callee_saved)(reg)
                     && !func.saved.iter().any(|(saved, _)| *saved == reg)
                 {
                     func.saved.push((reg, new_slot()));

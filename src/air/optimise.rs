@@ -235,14 +235,8 @@ fn is_volatile_access(air: &AirArena, op: &Op) -> bool {
 
 // Whether an instruction could change something in memory.
 fn changes_memory(vars: &Vars, op: &Op) -> bool {
-    matches!(
-        op,
-        Op::Call { .. }
-            | Op::Store { .. }
-            | Op::SetStack { .. }
-            | Op::VaStart { .. }
-            | Op::VaArg { .. }
-    ) || op.synchronises()
+    op.writes_memory()
+        || matches!(op, Op::SetStack { .. })
         || op.target().is_some_and(|dst| vars.value(dst).is_none())
 }
 

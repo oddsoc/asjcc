@@ -37,21 +37,49 @@ const MAX_WEIGHT: usize = 1 << 15;
 // pseudo registers of the function.
 pub type NodeId = usize;
 
-// The registers which can be chosen. The integer ones come first.
-#[derive(Clone, Copy)]
-pub struct Registers {
-    pub nr_int: usize,
-    pub nr_fp: usize,
-    pub is_callee_saved: fn(NodeId) -> bool,
+// The registers which can be chosen, in the order that they're chosen in. Those which
+// would have to be saved are last.
+pub struct Registers<R: 'static> {
+    pub int: &'static [R],
+    pub fp: &'static [R],
+    pub is_callee_saved: fn(R) -> bool,
 }
 
-impl Registers {
-    pub fn len(&self) -> usize {
-        self.nr_int + self.nr_fp
+impl<R: Copy + PartialEq> Registers<R> {
+    fn len(&self) -> usize {
+        self.int.len() + self.fp.len()
     }
 
     fn count(&self, is_fp: bool) -> usize {
-        if is_fp { self.nr_fp } else { self.nr_int }
+        if is_fp { self.fp.len() } else { self.int.len() }
+    }
+
+    fn reg(&self, node: NodeId) -> Option<R> {
+        self.int.iter().chain(self.fp).nth(node).copied()
+    }
+
+    fn is_callee_saved(&self, node: NodeId) -> bool {
+        self.reg(node).is_some_and(self.is_callee_saved)
+    }
+
+    // Registers which are only used for one thing don't have a node.
+    pub fn node(&self, reg: R) -> Option<NodeId> {
+        self.int.iter().chain(self.fp).position(|r| *r == reg)
+    }
+
+    pub fn nodes(&self, regs: &[R]) -> Vec<NodeId> {
+        regs.iter().filter_map(|reg| self.node(*reg)).collect()
+    }
+
+    pub fn pseudo_node(&self, id: usize) -> NodeId {
+        self.len() + id
+    }
+
+    // What a call could leave with another value.
+    pub fn lost_by_call(&self) -> Vec<NodeId> {
+        (0..self.len())
+            .filter(|node| !self.is_callee_saved(*node))
+            .collect()
     }
 }
 
@@ -72,14 +100,14 @@ pub struct OpInfo {
 }
 
 #[derive(Clone, Copy)]
-pub enum Location {
-    Reg(NodeId),
+pub enum Location<R> {
+    Reg(R),
     // Anything with the same number can share a place on the stack.
     Stack(usize),
 }
 
-struct Function {
-    regs: Registers,
+struct Function<'a, R: 'static> {
+    regs: &'a Registers<R>,
     ops: Vec<OpInfo>,
     blocks: Vec<Block>,
     pseudos: Vec<Pseudo>,
@@ -89,11 +117,11 @@ struct Function {
 
 // Finds where to keep each pseudo register of a function, given what each
 // instruction does.
-pub fn allocate(
-    regs: Registers,
+pub fn allocate<R: Copy + PartialEq>(
+    regs: &Registers<R>,
     code: impl Iterator<Item = (OpInfo, Flow)>,
     pseudos: &[Pseudo],
-) -> Vec<Location> {
+) -> Vec<Location<R>> {
     let (ops, flow): (Vec<OpInfo>, Vec<Flow>) = code.unzip();
     let mut func = Function {
         regs,
@@ -116,7 +144,7 @@ pub fn allocate(
             .filter(|n| func.find(*n) == *n)
             .filter(|n| func.is_fp(*n) == is_fp)
             .collect();
-        let colours = graph.colour(&regs, &nodes, &costs);
+        let colours = graph.colour(regs, &nodes, &costs);
         let by_colour: HashMap<usize, NodeId> = nodes
             .iter()
             .filter(|node| **node < regs.len())
@@ -131,7 +159,7 @@ pub fn allocate(
         .map(|idx| {
             let node = func.find(regs.len() + idx);
             match chosen.get(&node) {
-                Some(reg) => Location::Reg(*reg),
+                Some(reg) => Location::Reg(regs.reg(*reg).unwrap()),
                 None => {
                     let next = slots.len();
                     Location::Stack(*slots.entry(node).or_insert(next))
@@ -141,11 +169,11 @@ pub fn allocate(
         .collect()
 }
 
-impl Function {
+impl<R: Copy + PartialEq> Function<'_, R> {
     fn is_fp(&self, node: NodeId) -> bool {
         match self.pseudos.get(node.wrapping_sub(self.regs.len())) {
             Some(pseudo) => pseudo.is_fp,
-            None => node >= self.regs.nr_int,
+            None => node >= self.regs.int.len(),
         }
     }
 
@@ -336,9 +364,9 @@ impl Graph {
     }
 
     // Picks a register for as many nodes as possible.
-    fn colour(
+    fn colour<R: Copy + PartialEq>(
         &self,
-        regs: &Registers,
+        regs: &Registers<R>,
         nodes: &[NodeId],
         costs: &[usize],
     ) -> HashMap<NodeId, usize> {
@@ -395,7 +423,7 @@ impl Graph {
 
             // Keep apart the registers which would have to be saved, so that
             // the others get used first.
-            let colour = if node < regs.len() && (regs.is_callee_saved)(node) {
+            let colour = if regs.is_callee_saved(node) {
                 free.next_back()
             } else {
                 free.next()

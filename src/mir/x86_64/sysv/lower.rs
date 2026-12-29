@@ -25,6 +25,7 @@ use std::collections::HashMap;
 
 use super::calls::VarArgs;
 use super::fixup::fixup;
+use super::mir::Register::*;
 use super::mir::*;
 use super::regalloc::allocate;
 use crate::abi::STACK_ALIGNMENT;
@@ -230,7 +231,7 @@ impl MirGenerator<'_> {
 
     pub fn stack_slot(&mut self, size: usize, align: usize) -> OperandId {
         self.func.stack = (self.func.stack + size).next_multiple_of(align);
-        let rbp = self.reg(Register::Rbp, 8);
+        let rbp = self.reg(Rbp, 8);
         let off = -(self.func.stack as i32);
         self.mem(rbp, off, size)
     }
@@ -463,10 +464,10 @@ impl MirGenerator<'_> {
             BinaryOp::RightShift if is_signed(ty) => Binary::Sar,
             BinaryOp::RightShift => Binary::Shr,
             BinaryOp::Divide => {
-                return self.divide(ty, lhs, rhs, dst, Register::Rax);
+                return self.divide(ty, lhs, rhs, dst, Rax);
             }
             BinaryOp::Modulo => {
-                return self.divide(ty, lhs, rhs, dst, Register::Rdx);
+                return self.divide(ty, lhs, rhs, dst, Rdx);
             }
             BinaryOp::MultiplyHigh => {
                 return self.multiply_high(ty, lhs, rhs, dst);
@@ -485,7 +486,7 @@ impl MirGenerator<'_> {
                 self.imm(count, 1)
             }
             _ if is_shift => {
-                let cl = self.reg(Register::Rcx, 1);
+                let cl = self.reg(Rcx, 1);
                 self.mov(v1, cl);
                 cl
             }
@@ -541,14 +542,14 @@ impl MirGenerator<'_> {
         let v1 = self.low_bytes(v1, size);
         let v2 = self.operand(dst);
 
-        let rax = self.reg(Register::Rax, size);
+        let rax = self.reg(Rax, size);
         self.mov(v0, rax);
 
         if is_signed(ty) {
             self.emit(Op::Cqo(size));
             self.emit_unary(Unary::Idiv, v1);
         } else {
-            let edx = self.reg(Register::Rdx, 4);
+            let edx = self.reg(Rdx, 4);
             self.emit_binary(Binary::Xor, edx, edx);
             self.emit_unary(Unary::Div, v1);
         }
@@ -565,8 +566,8 @@ impl MirGenerator<'_> {
         dst: AirId,
     ) {
         let [v0, v1, v2] = self.operands([lhs, rhs, dst]);
-        let rax = self.reg(Register::Rax, 8);
-        let rdx = self.reg(Register::Rdx, 8);
+        let rax = self.reg(Rax, 8);
+        let rdx = self.reg(Rdx, 8);
         let op = if is_signed(ty) {
             Unary::ImulHigh
         } else {
@@ -843,7 +844,7 @@ impl MirGenerator<'_> {
         expected: Option<OperandId>,
     ) -> Option<OperandId> {
         let size = self.size(object);
-        let rax = self.reg(Register::Rax, size);
+        let rax = self.reg(Rax, size);
         let Some(value) = value else {
             return Some(object);
         };
@@ -853,7 +854,7 @@ impl MirGenerator<'_> {
         }
 
         if let Some(expected) = expected {
-            let rcx = self.reg(Register::Rcx, size);
+            let rcx = self.reg(Rcx, size);
             self.mov(expected, rax);
             self.mov(value, rcx);
             self.emit(Op::Locked(Locked::CompareExchange, rcx, object));
@@ -1096,12 +1097,12 @@ impl<'a> Lower<'a> for MirGenerator<'a> {
                 self.copy(ty, v0, v1);
             }
             air::Op::GetStack { dst } => {
-                let rsp = self.reg(Register::Rsp, 8);
+                let rsp = self.reg(Rsp, 8);
                 let v0 = self.operand(*dst);
                 self.mov(rsp, v0);
             }
             air::Op::SetStack { src } => {
-                let rsp = self.reg(Register::Rsp, 8);
+                let rsp = self.reg(Rsp, 8);
                 let v0 = self.operand(*src);
                 self.mov(v0, rsp);
                 self.func.moves_stack = true;

@@ -51,6 +51,9 @@ enum Base {
     Pointer(AirId),
 }
 
+// Part of what something with static storage starts with.
+type StaticValue = (TypeRef, AirId);
+
 // Where the value of an expression is, which can be a bit-field of a struct.
 #[derive(Debug, Clone, Copy)]
 struct Place {
@@ -2108,26 +2111,8 @@ impl<'a> AirGenerator<'a> {
         self.air.top_level.push(ir);
     }
 
-    // Emits the data for something with static storage, given the values which
-    // it starts with.
-    fn data(
-        &mut self,
-        name: String,
-        ty: TypeRef,
-        alignment: usize,
-        global: bool,
-        section: Section,
-        init: Vec<AirId>,
-    ) {
-        let init = self.alloc(Air::Object(Object::StaticInitList(init)));
-        let data = self.alloc(Air::Object(Object::Data {
-            alignment: alignment_of(&ty).max(alignment),
-            ty,
-            name,
-            global,
-            section,
-            init,
-        }));
+    fn emit_data(&mut self, data: Data) {
+        let data = self.alloc(Air::Object(Object::Data(data)));
         self.emit(data);
     }
 
@@ -2146,7 +2131,7 @@ impl<'a> AirGenerator<'a> {
         };
 
         let symbol = &symtab[sym];
-        let (ty, init) = if symbol.definition == Some(Definition::Concrete) {
+        let (ty, inits) = if symbol.definition == Some(Definition::Concrete) {
             let init = self.static_init(&node.ty, init.unwrap());
             (node.ty.clone(), init)
         } else {
@@ -2169,9 +2154,14 @@ impl<'a> AirGenerator<'a> {
         } else {
             Section::Data
         };
-        let global = symbol.storage_class != Some(StorageClass::Static);
-        let alignment = symtab.alignment(sym);
-        self.data(symbol.name.clone(), ty, alignment, global, section, init);
+        self.emit_data(Data {
+            name: symbol.name.clone(),
+            is_global: symbol.storage_class != Some(StorageClass::Static),
+            section,
+            alignment: alignment_of(&ty).max(symtab.alignment(sym)),
+            ty,
+            inits,
+        });
     }
 
     // Emits everything with static storage which has been used.
@@ -2195,9 +2185,15 @@ impl<'a> AirGenerator<'a> {
                 unreachable!()
             };
             let ty = self.type_of(id);
-            let init = self.static_init(&ty, init);
-            let name = Self::literal_name(id);
-            self.data(name, ty, alignment, false, Section::Data, init);
+            let inits = self.static_init(&ty, init);
+            self.emit_data(Data {
+                name: Self::literal_name(id),
+                is_global: false,
+                section: Section::Data,
+                alignment: alignment_of(&ty).max(alignment),
+                ty,
+                inits,
+            });
         }
 
         let mut str_consts: Vec<_> =
@@ -2205,50 +2201,40 @@ impl<'a> AirGenerator<'a> {
         str_consts.sort_by_key(|(_, idx)| *idx);
         for ((encoding, bytes, _), idx) in str_consts {
             let ty = string_type(encoding, &bytes);
-            let init = vec![self.static_value(&ty, Operand::Str(bytes))];
-            let name = format!(".LS{idx}");
-            self.data(name, ty, 1, false, Section::ReadOnly, init);
+            let inits = vec![self.static_value(&ty, Operand::Str(bytes))];
+            self.emit_data(Data {
+                name: format!(".LS{idx}"),
+                is_global: false,
+                section: Section::ReadOnly,
+                alignment: alignment_of(&ty),
+                ty,
+                inits,
+            });
         }
     }
 
-    fn static_value(&mut self, ty: &TypeRef, value: Operand) -> AirId {
-        let value = self.operand(value);
-        self.alloc(Air::Object(Object::StaticInit(ty.clone(), value)))
+    fn static_value(&mut self, ty: &TypeRef, value: Operand) -> StaticValue {
+        (ty.clone(), self.operand(value))
     }
 
-    fn static_integer(&mut self, ty: &TypeRef, value: u64) -> AirId {
-        let value = Operand::Integer {
-            ty: ty.clone(),
-            value,
-        };
-        self.static_value(ty, value)
+    fn static_integer(&mut self, ty: &TypeRef, value: u64) -> StaticValue {
+        (ty.clone(), self.integer(ty, value))
     }
 
-    fn static_zeros(&mut self, ty: &TypeRef) -> AirId {
+    fn static_zeros(&mut self, ty: &TypeRef) -> StaticValue {
         self.static_integer(ty, 0)
     }
 
-    fn static_padding(&mut self, size: usize) -> Option<AirId> {
+    fn static_padding(&mut self, size: usize) -> Option<StaticValue> {
         (size > 0).then(|| self.static_zeros(&array_type(&char_type(), size)))
     }
 
-    fn static_bytes(&mut self, bytes: &[u8]) -> Vec<AirId> {
+    fn static_bytes(&mut self, bytes: &[u8]) -> Vec<StaticValue> {
         let ty = unsigned_char_type();
         bytes
             .iter()
             .map(|byte| self.static_integer(&ty, *byte as u64))
             .collect()
-    }
-
-    fn static_integer_value(&self, init: AirId) -> u64 {
-        if let Air::Object(Object::StaticInit(_, value)) = &self.air[init]
-            && let Air::Operand(Operand::Integer { value, .. }) =
-                &self.air[*value]
-        {
-            *value
-        } else {
-            unreachable!()
-        }
     }
 
     fn address_base(&mut self, base: AddressBase) -> Option<AirId> {
@@ -2264,7 +2250,7 @@ impl<'a> AirGenerator<'a> {
 
     // The values which an object with static storage starts with, in order and
     // without any gaps.
-    fn static_init(&mut self, ty: &TypeRef, init: AstId) -> Vec<AirId> {
+    fn static_init(&mut self, ty: &TypeRef, init: AstId) -> Vec<StaticValue> {
         let value = match &self.ast[init].kind {
             AstKind::CompoundInitialiser(ci) => {
                 return self.static_compound_init(ty, ci);
@@ -2320,7 +2306,7 @@ impl<'a> AirGenerator<'a> {
         &mut self,
         ty: &TypeRef,
         init: &CompoundInitialiser,
-    ) -> Vec<AirId> {
+    ) -> Vec<StaticValue> {
         let mut values = Vec::new();
         let mut pos = 0;
         // The bytes of the bit-fields since the last other member.
@@ -2332,7 +2318,11 @@ impl<'a> AirGenerator<'a> {
             let elem_values = self.static_init(&elem_ty, elem.value);
 
             if let Some(bits) = bits {
-                let value = self.static_integer_value(elem_values[0]);
+                let Air::Operand(Operand::Integer { value, .. }) =
+                    self.air[elem_values[0].1]
+                else {
+                    unreachable!()
+                };
                 set_bits(&mut bytes, pos * 8, bits, value);
             } else {
                 pos += bytes.len();

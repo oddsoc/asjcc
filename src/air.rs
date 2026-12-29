@@ -309,6 +309,17 @@ impl Op {
         matches!(self, Self::Atomic { .. } | Self::Fence(_))
     }
 
+    // Whether this could write to memory without saying which variable is there.
+    pub fn writes_memory(&self) -> bool {
+        matches!(
+            self,
+            Self::Call { .. }
+                | Self::Store { .. }
+                | Self::VaStart { .. }
+                | Self::VaArg { .. }
+        ) || self.synchronises()
+    }
+
     pub fn is_comparison(&self) -> bool {
         match self {
             Self::Unary { op, .. } => *op == UnaryOp::Not,
@@ -426,19 +437,21 @@ pub struct Function {
     pub body: Vec<AirId>,
 }
 
+// Something with static storage, and the values which it starts with.
+#[derive(Debug, Clone)]
+pub struct Data {
+    pub ty: TypeRef,
+    pub name: String,
+    pub is_global: bool,
+    pub section: Section,
+    pub alignment: usize,
+    pub inits: Vec<(TypeRef, AirId)>,
+}
+
 #[derive(Debug, Clone)]
 pub enum Object {
-    StaticInit(TypeRef, AirId),
-    StaticInitList(Vec<AirId>),
     Function(Function),
-    Data {
-        ty: TypeRef,
-        name: String,
-        global: bool,
-        section: Section,
-        alignment: usize,
-        init: AirId,
-    },
+    Data(Data),
 }
 
 impl Air {
@@ -526,6 +539,22 @@ impl AirArena {
     pub fn new_var(&mut self, ty: &TypeRef, purpose: &str) -> AirId {
         let name = format!(".{purpose}.{}", self.arena.len());
         self.new_operand(Operand::pseudo(unqualified_type(ty), name))
+    }
+
+    // Another variable with the same type as something.
+    pub fn new_var_like(&mut self, id: AirId, purpose: &str) -> AirId {
+        self.new_var(&self.operand_type(id), purpose)
+    }
+
+    // An instruction which moves a pointer by a number of bytes.
+    pub fn new_offset(&mut self, ptr: AirId, off: i64, dst: AirId) -> AirId {
+        let rhs = self.new_integer(long_type(true), off as u64);
+        self.new_op(Op::AddPtr {
+            lhs: ptr,
+            rhs,
+            scale: 1,
+            dst,
+        })
     }
 
     pub fn operand_type(&self, id: AirId) -> TypeRef {

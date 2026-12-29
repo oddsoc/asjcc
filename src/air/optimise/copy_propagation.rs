@@ -157,14 +157,7 @@ impl Copies {
             return;
         }
 
-        if matches!(
-            op,
-            Op::Call { .. }
-                | Op::Store { .. }
-                | Op::VaStart { .. }
-                | Op::VaArg { .. }
-        ) || op.synchronises()
-        {
+        if op.writes_memory() {
             reaching.subtract(&self.aliased);
         }
 

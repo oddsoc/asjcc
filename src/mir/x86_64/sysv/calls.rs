@@ -24,6 +24,7 @@
 // Passes arguments and returns values, as the System V ABI has it.
 
 use super::lower::MirGenerator;
+use super::mir::Register::*;
 use super::mir::*;
 use crate::abi::{STACK_ALIGNMENT, abi};
 use crate::air::{self, Air, AirId};
@@ -50,25 +51,9 @@ pub struct VarArgs {
     stack_offset: usize,
 }
 
-const GP_ARG_REGS: [Register; 6] = [
-    Register::Rdi,
-    Register::Rsi,
-    Register::Rdx,
-    Register::Rcx,
-    Register::R8,
-    Register::R9,
-];
-
-const FP_ARG_REGS: [Register; 8] = [
-    Register::Xmm0,
-    Register::Xmm1,
-    Register::Xmm2,
-    Register::Xmm3,
-    Register::Xmm4,
-    Register::Xmm5,
-    Register::Xmm6,
-    Register::Xmm7,
-];
+const GP_ARG_REGS: [Register; 6] = [Rdi, Rsi, Rdx, Rcx, R8, R9];
+const FP_ARG_REGS: [Register; 8] =
+    [Xmm0, Xmm1, Xmm2, Xmm3, Xmm4, Xmm5, Xmm6, Xmm7];
 
 #[derive(Debug, PartialEq, Clone, Copy)]
 enum Class {
@@ -100,7 +85,7 @@ impl MirGenerator<'_> {
         if returns_in_memory {
             let v0 = self.pseudo(8, false);
             self.state.return_ptr = Some(v0);
-            let rdi = self.reg(Register::Rdi, 8);
+            let rdi = self.reg(Rdi, 8);
             self.mov(rdi, v0);
         }
 
@@ -189,8 +174,8 @@ impl MirGenerator<'_> {
 
     // The registers for a returned value, with the eightbytes which they hold.
     fn return_regs(classes: &[Class]) -> Vec<(usize, Register)> {
-        let mut gp_regs = [Register::Rax, Register::Rdx].into_iter();
-        let mut fp_regs = [Register::Xmm0, Register::Xmm1].into_iter();
+        let mut gp_regs = [Rax, Rdx].into_iter();
+        let mut fp_regs = [Xmm0, Xmm1].into_iter();
 
         classes
             .iter()
@@ -285,7 +270,7 @@ impl MirGenerator<'_> {
         }
 
         self.emit(Op::PushBytes(stack_arg_size(&ty)));
-        let rsp = self.reg(Register::Rsp, 8);
+        let rsp = self.reg(Rsp, 8);
         let v1 = self.mem(rsp, 0, size_of(&ty));
         self.copy(&ty, v0, v1);
     }
@@ -324,9 +309,9 @@ impl MirGenerator<'_> {
 
         if returns_in_memory && let Some(dst) = dst {
             let v0 = self.operand(dst);
-            let rdi = self.reg(Register::Rdi, 8);
+            let rdi = self.reg(Rdi, 8);
             self.emit_binary(Binary::Lea, v0, rdi);
-            used.push(Register::Rdi);
+            used.push(Rdi);
         }
 
         let mut top = stack_end;
@@ -343,9 +328,9 @@ impl MirGenerator<'_> {
         if is_variadic {
             let nr_fp = used.iter().filter(|reg| reg.is_xmm()).count();
             let nr_fp = self.imm(nr_fp as u64, 4);
-            let eax = self.reg(Register::Rax, 4);
+            let eax = self.reg(Rax, 4);
             self.mov(nr_fp, eax);
-            used.push(Register::Rax);
+            used.push(Rax);
         }
 
         self.emit(Op::Call(callee, used));
@@ -403,9 +388,9 @@ impl MirGenerator<'_> {
             let ptr = self.state.return_ptr.unwrap();
             let v1 = self.mem(ptr, 0, size_of(ty));
             self.copy_bytes(v0, v1, size_of(ty));
-            let rax = self.reg(Register::Rax, 8);
+            let rax = self.reg(Rax, 8);
             self.mov(ptr, rax);
-            regs.push(Register::Rax);
+            regs.push(Rax);
         } else {
             for (idx, reg) in locs {
                 self.load_eightbyte(ty, v0, idx, reg);
@@ -456,7 +441,7 @@ impl MirGenerator<'_> {
     // Finds the arguments which this function was passed on the stack, giving
     // a register and what they start at from it.
     fn incoming_args(&mut self) -> (OperandId, usize) {
-        let rbp = self.reg(Register::Rbp, 8);
+        let rbp = self.reg(Rbp, 8);
         if !self.is_frame_aligned() {
             // They're above the return address and the saved rbp.
             return (rbp, 16);

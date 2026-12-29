@@ -201,10 +201,7 @@ impl LoopEditor<'_> {
         for src in op.sources_mut() {
             *src = self.copy_start(*src, counter, each, copies, ops);
         }
-        let dst = self
-            .code
-            .air
-            .new_var(&self.code.air.operand_type(id), "stepped");
+        let dst = self.code.air.new_var_like(id, "stepped");
         *op.target_mut().unwrap() = dst;
         ops.push(self.code.air.new_op(op));
         copies.insert(var, dst);
@@ -227,10 +224,7 @@ impl LoopEditor<'_> {
         let mut steps = Vec::new();
         for counter in self.find_counters(each) {
             for (id, dst, step) in self.find_addresses(&counter, each) {
-                let ptr = self
-                    .code
-                    .air
-                    .new_var(&self.code.air.operand_type(dst), "stepped");
+                let ptr = self.code.air.new_var_like(dst, "stepped");
                 let start = self.copy_start(
                     dst,
                     &counter,
@@ -238,20 +232,14 @@ impl LoopEditor<'_> {
                     &mut HashMap::new(),
                     &mut starts,
                 );
-                starts.push(self.code.air.new_op(Op::Copy {
+
+                let air = &mut *self.code.air;
+                starts.push(air.new_op(Op::Copy {
                     src: start,
                     dst: ptr,
                 }));
-
-                let rhs =
-                    self.code.air.new_integer(long_type(true), step as u64);
-                steps.push(self.code.air.new_op(Op::AddPtr {
-                    lhs: ptr,
-                    rhs,
-                    scale: 1,
-                    dst: ptr,
-                }));
-                self.code.air[id] = Air::Op(Op::Copy { src: ptr, dst });
+                steps.push(air.new_offset(ptr, step, ptr));
+                air[id] = Air::Op(Op::Copy { src: ptr, dst });
             }
         }
         if steps.is_empty() {

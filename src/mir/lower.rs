@@ -114,7 +114,9 @@ pub trait Lower<'a> {
                 Air::Object(air::Object::Function(function)) => {
                     Object::Function(self.function(function))
                 }
-                Air::Object(data) => Object::Data(Data::new(air, data)),
+                Air::Object(air::Object::Data(data)) => {
+                    Object::Data(Data::new(air, data))
+                }
                 _ => unreachable!(),
             });
         }

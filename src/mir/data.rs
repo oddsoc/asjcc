@@ -26,7 +26,7 @@
 use crate::abi::abi;
 use crate::air::{self, Air, AirArena, AirId, Section};
 use crate::long_double::Format;
-use crate::types::{has_pointer, is_array_type, size_of};
+use crate::types::{TypeRef, has_pointer, is_array_type, size_of};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Init {
@@ -64,11 +64,8 @@ impl Init {
         Some(Self::Number { size, bits })
     }
 
-    fn new(air: &AirArena, id: AirId) -> Self {
-        let Air::Object(air::Object::StaticInit(ty, value)) = &air[id] else {
-            unreachable!()
-        };
-        let Air::Operand(value) = &air[*value] else {
+    fn new(air: &AirArena, ty: &TypeRef, value: AirId) -> Self {
+        let Air::Operand(value) = &air[value] else {
             unreachable!()
         };
 
@@ -126,23 +123,8 @@ pub struct Data {
 }
 
 impl Data {
-    pub fn new(air: &AirArena, data: &air::Object) -> Self {
-        let air::Object::Data {
-            ty,
-            name,
-            global,
-            section,
-            alignment,
-            init,
-        } = data
-        else {
-            unreachable!()
-        };
-        let Air::Object(air::Object::StaticInitList(inits)) = &air[*init]
-        else {
-            unreachable!()
-        };
-
+    pub fn new(air: &AirArena, data: &air::Data) -> Self {
+        let ty = &data.ty;
         let size = size_of(ty);
         let bounds = bounds_alignment(size);
         let preferred = if is_array_type(ty) && size >= 16 {
@@ -151,11 +133,15 @@ impl Data {
             1
         };
         Self {
-            name: symbol_name(name),
-            is_global: *global,
-            section: *section,
-            inits: inits.iter().map(|init| Init::new(air, *init)).collect(),
-            alignment: (*alignment).max(bounds).max(preferred),
+            name: symbol_name(&data.name),
+            is_global: data.is_global,
+            section: data.section,
+            inits: data
+                .inits
+                .iter()
+                .map(|(ty, value)| Init::new(air, ty, *value))
+                .collect(),
+            alignment: data.alignment.max(bounds).max(preferred),
             size: size.next_multiple_of(bounds),
         }
     }

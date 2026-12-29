@@ -219,70 +219,29 @@ impl LoopEditor<'_> {
         is_store: bool,
     ) -> Vec<AirId> {
         let ty = access.ty.clone();
+        let is_whole = self.is_whole(access);
+        let air = &mut *self.code.air;
         let mut ops = Vec::new();
+        let mut place = access.operand;
 
-        let op = match access.root {
-            Root::Object(_) => {
-                let is_whole = self.is_whole(access);
-                let (object, off) = (access.operand, access.off as usize);
-                match (is_whole, is_store) {
-                    (true, true) => Op::Copy {
-                        src: kept,
-                        dst: object,
-                    },
-                    (true, false) => Op::Copy {
-                        src: object,
-                        dst: kept,
-                    },
-                    (false, true) => Op::CopyToOffset {
-                        ty,
-                        src: kept,
-                        dst: object,
-                        off,
-                    },
-                    (false, false) => Op::CopyFromOffset {
-                        ty,
-                        src: object,
-                        off,
-                        dst: kept,
-                    },
-                }
-            }
-            Root::Pointer(_) => {
-                let mut ptr = access.operand;
-                if access.off != 0 {
-                    let rhs = self
-                        .code
-                        .air
-                        .new_integer(long_type(true), access.off as u64);
-                    let dst = self
-                        .code
-                        .air
-                        .new_var(&self.code.air.operand_type(ptr), "kept");
-                    ops.push(self.code.air.new_op(Op::AddPtr {
-                        lhs: ptr,
-                        rhs,
-                        scale: 1,
-                        dst,
-                    }));
-                    ptr = dst;
-                }
-                if is_store {
-                    Op::Store {
-                        ty,
-                        src: kept,
-                        dst: ptr,
-                    }
-                } else {
-                    Op::Load {
-                        ty,
-                        src: ptr,
-                        dst: kept,
-                    }
-                }
-            }
+        let is_pointer = matches!(access.root, Root::Pointer(_));
+        if is_pointer && access.off != 0 {
+            place = air.new_var_like(place, "kept");
+            ops.push(air.new_offset(access.operand, access.off, place));
+        }
+        let (src, dst) = if is_store {
+            (kept, place)
+        } else {
+            (place, kept)
         };
-        ops.push(self.code.air.new_op(op));
+        let off = access.off as usize;
+        ops.push(air.new_op(match (is_pointer, is_store) {
+            (true, true) => Op::Store { ty, src, dst },
+            (true, false) => Op::Load { ty, src, dst },
+            (false, _) if is_whole => Op::Copy { src, dst },
+            (false, true) => Op::CopyToOffset { ty, src, dst, off },
+            (false, false) => Op::CopyFromOffset { ty, src, off, dst },
+        }));
         ops
     }
 
@@ -297,10 +256,12 @@ impl LoopEditor<'_> {
         }
 
         let new_op = match op.clone() {
-            Op::Load { dst, .. } => Op::Copy { src: kept, dst },
-            Op::Store { src, .. } => Op::Copy { src, dst: kept },
-            Op::CopyFromOffset { dst, .. } => Op::Copy { src: kept, dst },
-            Op::CopyToOffset { src, .. } => Op::Copy { src, dst: kept },
+            Op::Load { dst, .. } | Op::CopyFromOffset { dst, .. } => {
+                Op::Copy { src: kept, dst }
+            }
+            Op::Store { src, .. } | Op::CopyToOffset { src, .. } => {
+                Op::Copy { src, dst: kept }
+            }
             mut op => {
                 op.update_operands(|id| {
                     if self.vars.get(*id) == access.object {

@@ -199,8 +199,7 @@ impl PhiRemover<'_> {
             }
 
             // They go round in a circle, so keep one of the old values.
-            let ty = self.air.operand_type(first_dst);
-            let tmp = self.air.new_var(&ty, "phi");
+            let tmp = self.air.new_var_like(first_dst, "phi");
             ops.push(self.copy(first_dst, tmp));
 
             let old = self.name(first_dst);

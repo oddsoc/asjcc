@@ -37,9 +37,9 @@ pub fn references(air: &AirArena, object: AirId) -> Vec<&str> {
                     air.ops(&function.body).flat_map(|op| op.operands()),
                 );
             }
-            Air::Object(Object::Data { init, .. }) => pending.push(*init),
-            Air::Object(Object::StaticInitList(inits)) => pending.extend(inits),
-            Air::Object(Object::StaticInit(_, value)) => pending.push(*value),
+            Air::Object(Object::Data(data)) => {
+                pending.extend(data.inits.iter().map(|(_, value)| *value));
+            }
             Air::Operand(Operand::SubObject { base, .. }) => {
                 pending.push(*base)
             }
@@ -71,11 +71,11 @@ pub fn remove(air: &mut AirArena) {
                     is_global: false,
                     ..
                 })
-                | Object::Data {
+                | Object::Data(Data {
                     name,
-                    global: false,
+                    is_global: false,
                     ..
-                },
+                }),
             ) => {
                 local.insert(name, *id);
             }

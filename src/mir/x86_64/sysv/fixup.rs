@@ -21,6 +21,7 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
+use super::mir::Register::*;
 use super::mir::*;
 use crate::abi::STACK_ALIGNMENT;
 
@@ -168,17 +169,13 @@ impl Fixup<'_> {
             return;
         }
 
-        let src = self.address(src, Register::R11);
-        let scratch = if op == Binary::MovFp {
-            Register::Xmm14
-        } else {
-            Register::R11
-        };
+        let src = self.address(src, R11);
+        let scratch = if op == Binary::MovFp { Xmm14 } else { R11 };
         let is_needed = self.operands.is_memory(dst)
             && (self.operands.is_memory(src)
                 || self.operands.is_large_immediate(src));
         let src = self.load_if(is_needed, src, scratch);
-        let dst = self.address(dst, Register::R10);
+        let dst = self.address(dst, R10);
         self.binary(op, src, dst);
     }
 
@@ -191,9 +188,9 @@ impl Fixup<'_> {
 
         let (scratch, mov) =
             if matches!(op, Binary::CvtFpToFp | Binary::CvtIntToFp) {
-                (Register::Xmm15, Binary::MovFp)
+                (Xmm15, Binary::MovFp)
             } else {
-                (Register::R11, Binary::Mov)
+                (R11, Binary::Mov)
             };
         let dst_size = self.operands.size(dst);
         let reg = self.operands.reg(scratch, dst_size);
@@ -204,16 +201,15 @@ impl Fixup<'_> {
     fn arithmetic(&mut self, op: Binary, src: OperandId, dst: OperandId) {
         let is_needed = self.operands.is_large_immediate(src)
             || (self.operands.is_memory(src) && self.operands.is_memory(dst));
-        let src = self.load_if(is_needed, src, Register::R11);
+        let src = self.load_if(is_needed, src, R11);
         self.binary(op, src, dst);
     }
 
     fn fp_arithmetic(&mut self, op: Binary, src: OperandId, dst: OperandId) {
         // This would need a memory operand to be 16 byte aligned.
         let is_needed = op == Binary::XorFp && self.operands.is_memory(src);
-        let src = self.load_if(is_needed, src, Register::Xmm14);
-        let reg =
-            self.load_if(self.operands.is_memory(dst), dst, Register::Xmm15);
+        let src = self.load_if(is_needed, src, Xmm14);
+        let reg = self.load_if(self.operands.is_memory(dst), dst, Xmm15);
         self.binary(op, src, reg);
         if op != Binary::CmpFp && reg != dst {
             self.binary(Binary::MovFp, reg, dst);
@@ -229,7 +225,7 @@ impl Fixup<'_> {
 
         let reg = match self.operands[dst] {
             Operand::Reg(reg) => reg,
-            _ => Register::R11,
+            _ => R11,
         };
         let low = self.operands.reg(reg, 4);
         self.binary(Binary::Mov, src, low);
@@ -238,16 +234,16 @@ impl Fixup<'_> {
     }
 
     fn prologue(&mut self) {
-        let rbp = self.operands.reg(Register::Rbp, 8);
-        let rsp = self.operands.reg(Register::Rsp, 8);
+        let rbp = self.operands.reg(Rbp, 8);
+        let rsp = self.operands.reg(Rsp, 8);
 
         // The frame starts at a multiple of the alignment, with what rsp was
         // above the saved rbp.
         if let Some(alignment) = self.alignment {
-            let old_rsp = self.operands.reg(Register::R10, 8);
+            let old_rsp = self.operands.reg(R10, 8);
             let mask = self.operands.imm(-(alignment as i64) as u64, 8);
             self.binary(Binary::Mov, rsp, old_rsp);
-            self.cfi(Cfi::Frame(Register::R10, 8));
+            self.cfi(Cfi::Frame(R10, 8));
             self.binary(Binary::And, mask, rsp);
             self.emit(Op::PushBytes(alignment - 16));
             self.unary(Unary::Push, old_rsp);
@@ -255,15 +251,15 @@ impl Fixup<'_> {
 
         self.unary(Unary::Push, rbp);
         if self.alignment.is_none() {
-            self.cfi(Cfi::Frame(Register::Rsp, 16));
-            self.saved_cfi(Register::Rbp, 0);
+            self.cfi(Cfi::Frame(Rsp, 16));
+            self.saved_cfi(Rbp, 0);
         }
         self.binary(Binary::Mov, rsp, rbp);
         if self.alignment.is_none() {
-            self.cfi(Cfi::Frame(Register::Rbp, 16));
+            self.cfi(Cfi::Frame(Rbp, 16));
         } else {
-            self.cfi(Cfi::FrameSaved(Register::Rbp, 8));
-            self.saved_cfi(Register::Rbp, 0);
+            self.cfi(Cfi::FrameSaved(Rbp, 8));
+            self.saved_cfi(Rbp, 0);
         }
         if self.stack > 0 {
             self.emit(Op::PushBytes(self.stack));
@@ -279,8 +275,8 @@ impl Fixup<'_> {
     }
 
     fn epilogue(&mut self) {
-        let rbp = self.operands.reg(Register::Rbp, 8);
-        let rsp = self.operands.reg(Register::Rsp, 8);
+        let rbp = self.operands.reg(Rbp, 8);
+        let rsp = self.operands.reg(Rsp, 8);
 
         self.cfi(Cfi::Remember);
         if self.moves_stack && !self.saved.is_empty() {
@@ -300,13 +296,13 @@ impl Fixup<'_> {
         }
         self.unary(Unary::Pop, rbp);
         if self.alignment.is_some() {
-            self.cfi(Cfi::FrameSaved(Register::Rsp, 0));
+            self.cfi(Cfi::FrameSaved(Rsp, 0));
         }
-        self.cfi(Cfi::Restored(Register::Rbp));
+        self.cfi(Cfi::Restored(Rbp));
         if self.alignment.is_some() {
             self.unary(Unary::Pop, rsp);
         }
-        self.cfi(Cfi::Frame(Register::Rsp, 8));
+        self.cfi(Cfi::Frame(Rsp, 8));
     }
 
     fn op(&mut self, op: Op) {
@@ -315,18 +311,16 @@ impl Fixup<'_> {
                 let is_imm = self.operands.is_immediate(operand);
                 let operand = match op {
                     Unary::Fld | Unary::Fild | Unary::Fstp | Unary::Fistp => {
-                        self.address(operand, Register::R10)
+                        self.address(operand, R10)
                     }
                     Unary::Idiv
                     | Unary::Div
                     | Unary::ImulHigh
-                    | Unary::MulHigh => {
-                        self.load_if(is_imm, operand, Register::R11)
-                    }
+                    | Unary::MulHigh => self.load_if(is_imm, operand, R11),
                     Unary::Push => {
                         let is_large =
                             self.operands.is_large_immediate(operand);
-                        self.load_if(is_large, operand, Register::R11)
+                        self.load_if(is_large, operand, R11)
                     }
                     _ => operand,
                 };
@@ -339,12 +333,12 @@ impl Fixup<'_> {
                     self.write_reg(op, src, dst)
                 }
                 Binary::Lea => {
-                    let src = self.address(src, Register::R10);
+                    let src = self.address(src, R10);
                     self.write_reg(op, src, dst);
                 }
                 Binary::CvtIntToFp => {
                     let is_imm = self.operands.is_immediate(src);
-                    let src = self.load_if(is_imm, src, Register::R10);
+                    let src = self.load_if(is_imm, src, R10);
                     self.write_reg(op, src, dst);
                 }
                 Binary::Add
@@ -354,12 +348,12 @@ impl Fixup<'_> {
                 | Binary::Xor => self.arithmetic(op, src, dst),
                 Binary::Cmp | Binary::Test => {
                     let is_imm = self.operands.is_immediate(dst);
-                    let dst = self.load_if(is_imm, dst, Register::R10);
+                    let dst = self.load_if(is_imm, dst, R10);
                     self.arithmetic(op, src, dst);
                 }
                 Binary::Imul => {
                     let is_memory = self.operands.is_memory(dst);
-                    let reg = self.load_if(is_memory, dst, Register::R10);
+                    let reg = self.load_if(is_memory, dst, R10);
                     self.arithmetic(op, src, reg);
                     if is_memory {
                         self.binary(Binary::Mov, reg, dst);
@@ -376,11 +370,11 @@ impl Fixup<'_> {
                 | Binary::CmpFp => self.fp_arithmetic(op, src, dst),
             },
             Op::Locked(op, src, dst) => {
-                let dst = self.address(dst, Register::R10);
+                let dst = self.address(dst, R10);
                 self.emit(Op::Locked(op, src, dst));
             }
             Op::JmpIndirect(target, labels) => {
-                let target = self.address(target, Register::R10);
+                let target = self.address(target, R10);
                 self.emit(Op::JmpIndirect(target, labels));
             }
             Op::Ret(_) => {
