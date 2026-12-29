@@ -87,6 +87,7 @@ pub struct MirGenerator<'a> {
     pub next_label: usize,
     tables: Tables,
     debug: Option<DebugInfo>,
+    may_omit_rbp: bool,
 }
 
 impl MirGenerator<'_> {
@@ -1178,12 +1179,12 @@ impl<'a> Lower<'a> for MirGenerator<'a> {
 
         let mut func = std::mem::take(&mut self.func);
         allocate(&mut func);
-        fixup(&mut func, self.debug.is_some());
+        fixup(&mut func, self.debug.is_some(), self.may_omit_rbp);
         func
     }
 }
 
-pub fn lower(mut stage: AirStage) -> Program {
+pub fn lower(mut stage: AirStage, may_omit_rbp: bool) -> Program {
     ssa::remove_phis(&mut stage);
     let mut generator = MirGenerator {
         air: &stage.air,
@@ -1192,6 +1193,7 @@ pub fn lower(mut stage: AirStage) -> Program {
         next_label: stage.air.next_label,
         tables: Tables::default(),
         debug: stage.debug,
+        may_omit_rbp,
     };
     Program {
         objects: generator.objects(),

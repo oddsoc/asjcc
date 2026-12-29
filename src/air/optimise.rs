@@ -86,6 +86,7 @@ optimisations! {
     reorder_blocks,
     eliminate_dead_stores,
     shorten_instructions,
+    omit_frame_pointer,
 }
 
 impl Optimisations {

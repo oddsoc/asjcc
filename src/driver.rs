@@ -121,6 +121,9 @@ Options:
                      is used
   --shorten-instructions
                      Use smaller instructions which do the same thing
+  --omit-frame-pointer
+                     Don't keep a pointer to the frame in functions which have
+                     nothing on the stack, unless -g is used
   -o <output>        Write output to <output>
   -l <library>       Link against <library>
   -D <name>[=value]  Define a macro
@@ -241,6 +244,8 @@ pub fn parse_args(args: &[String]) -> (Vec<PathBuf>, Config) {
         config.optimise.inline_longer_functions = false;
         // Moving blocks would leave its scopes in the wrong places.
         config.optimise.reorder_blocks = false;
+        // It finds the frame from rbp.
+        config.optimise.omit_frame_pointer = false;
     }
     if !config.target.has_conditional_moves() {
         config.optimise.use_conditional_moves = false;

@@ -37,17 +37,59 @@ struct Fixup<'a> {
     alignment: Option<usize>,
     moves_stack: bool,
     has_cfi: bool,
+    // Whether rbp points at the frame. Without it, nothing is on the stack but the
+    // saved registers.
+    has_rbp: bool,
 }
 
-pub fn fixup(func: &mut Function, has_cfi: bool) {
+// Whether anything is found from rbp, such as a variable in memory or an argument
+// which was passed on the stack.
+fn refers_to_rbp(operands: &Operands) -> bool {
+    let is_rbp = |id: &OperandId| operands[*id] == Operand::Reg(Rbp);
+    operands.iter().any(|operand| match operand {
+        Operand::Mem(base, _) => is_rbp(base),
+        Operand::Idx { base, index, .. } => is_rbp(base) || is_rbp(index),
+        _ => false,
+    })
+}
+
+// A function can be without rbp, if it's allowed to, when it has nothing on the stack
+// other than the registers it saves. That needs debug information to say where
+// the frame is at each point, so it's only done without any.
+fn needs_rbp(func: &Function, has_cfi: bool, may_omit_rbp: bool) -> bool {
+    !may_omit_rbp
+        || has_cfi
+        || func.alignment > STACK_ALIGNMENT
+        || func.moves_stack
+        || refers_to_rbp(&func.operands)
+}
+
+pub fn fixup(func: &mut Function, has_cfi: bool, may_omit_rbp: bool) {
+    let has_rbp = needs_rbp(func, has_cfi, may_omit_rbp);
+    let stack = if has_rbp {
+        func.stack
+    } else {
+        // The return address and the saved registers have to come to a multiple
+        // of 16 bytes when another function is called.
+        let makes_calls = func
+            .code
+            .iter()
+            .any(|inst| matches!(inst, Inst::Op(Op::Call(..))));
+        if makes_calls && func.saved.len() % 2 == 0 {
+            8
+        } else {
+            0
+        }
+    };
     let mut fixup = Fixup {
         operands: &mut func.operands,
         code: Vec::with_capacity(func.code.len()),
         saved: &func.saved,
-        stack: func.stack,
+        stack,
         alignment: Some(func.alignment).filter(|a| *a > STACK_ALIGNMENT),
         moves_stack: func.moves_stack,
         has_cfi,
+        has_rbp,
     };
 
     fixup.prologue();
@@ -234,6 +276,17 @@ impl Fixup<'_> {
     }
 
     fn prologue(&mut self) {
+        if !self.has_rbp {
+            for saved in self.saved {
+                let reg = self.operands.reg(*saved, 8);
+                self.unary(Unary::Push, reg);
+            }
+            if self.stack > 0 {
+                self.emit(Op::PushBytes(self.stack));
+            }
+            return;
+        }
+
         let rbp = self.operands.reg(Rbp, 8);
         let rsp = self.operands.reg(Rsp, 8);
 
@@ -275,6 +328,17 @@ impl Fixup<'_> {
     }
 
     fn epilogue(&mut self) {
+        if !self.has_rbp {
+            if self.stack > 0 {
+                self.emit(Op::PopBytes(self.stack));
+            }
+            for saved in self.saved.iter().rev() {
+                let reg = self.operands.reg(*saved, 8);
+                self.unary(Unary::Pop, reg);
+            }
+            return;
+        }
+
         let rbp = self.operands.reg(Rbp, 8);
         let rsp = self.operands.reg(Rsp, 8);
 

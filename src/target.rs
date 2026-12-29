@@ -234,7 +234,8 @@ impl Target {
     ) -> Box<dyn Code> {
         match self {
             Self::X86_64Linux => {
-                let mut program = sysv::lower::lower(stage);
+                let mut program =
+                    sysv::lower::lower(stage, options.omit_frame_pointer);
                 if options.shorten_instructions {
                     shorten(&mut program.objects);
                 }

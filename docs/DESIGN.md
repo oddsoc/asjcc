@@ -1225,7 +1225,7 @@ Leaving this until the end keeps every rule about encoding in one file. Code can
 
 ### Frames
 
-This is also where the start and end of a function are added. The frame always uses `rbp`, even in a function that doesn't need any stack:
+This is also where the start and end of a function are added. The frame uses `rbp` unless the function has nothing on the stack:
 
 ```
     arguments on the stack
@@ -1237,6 +1237,10 @@ This is also where the start and end of a function are added. The frame always u
 ```
 
 Using `rbp` costs three instructions in each function and one register. Finding everything from `rsp` would save those, but its distance changes with each push. A fixed `rbp` also keeps variable-length arrays and debug information simple, and lets profilers follow the stack.
+
+With `--omit-frame-pointer`, a function which finds nothing from `rbp` doesn't set it up: there are no variables or values on the stack, no arguments were passed on the stack, and `rsp` isn't moved for a variable-length array or extra alignment. Its frame is only the registers it saves, and if it calls anything, eight more bytes so that `rsp` is a multiple of 16 at the call. A function like that needs nothing from `rbp`, so only those three instructions are saved, not the register. That's 1,194 of the 1,836 functions in SQLite. It made no difference to how fast that runs.
+
+Profilers which follow `rbp` miss the functions without it, as with gcc's `-fomit-frame-pointer`, and nothing describes their frames other than with `-g`, which turns this off.
 
 If a variable needs more than 16-byte alignment, the prologue rounds `rsp` down. The arguments are then no longer at a fixed distance from `rbp`, so the old `rsp` is saved just above it and they're found from that.
 
@@ -1458,7 +1462,7 @@ Named variables all stay in memory for their whole life. DWARF can describe a va
 
 Prologues and epilogues also have `.cfi` directives, so that a debugger can find the caller from any instruction. A frame that's been aligned can't be described by the simple ones, so those use DWARF expressions.
 
-Without `-g` there are no `.cfi` directives, so tools which need them can't unwind through asjcc's code. Following `rbp` still works.
+Without `-g` there are no `.cfi` directives, so tools which need them can't unwind through asjcc's code. Following `rbp` still works, other than through [functions without it](#frames).
 
 The length of a variable-length array is also given a place on the stack, which the array's type refers to, so a debugger can print all of it.
 

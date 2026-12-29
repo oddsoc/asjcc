@@ -228,6 +228,7 @@ gdb ./prog
 | `--use-conditional-moves` | Choose between two values without a branch, on x86-64. |
 | `--reorder-blocks` | Put what's likely to run next after each branch, and what's unlikely to run at all at the end of the function. This does nothing with `-g`. |
 | `--shorten-instructions` | Use smaller x86-64 instructions which do the same thing. |
+| `--omit-frame-pointer` | Don't set up `rbp` in x86-64 functions which have nothing on the stack. This does nothing with `-g`. |
 | `--help` | Print usage information and exit. |
 
 ### Exit behaviour

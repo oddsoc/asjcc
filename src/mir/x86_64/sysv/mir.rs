@@ -170,6 +170,10 @@ impl Operands {
         self.add(Operand::Imm(value), size)
     }
 
+    pub fn iter(&self) -> impl Iterator<Item = &Operand> {
+        self.0.iter().map(|(operand, _)| operand)
+    }
+
     pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut Operand> {
         self.0.iter_mut().map(|(operand, _)| operand)
     }
