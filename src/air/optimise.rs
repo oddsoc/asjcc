@@ -30,6 +30,7 @@ mod loop_invariants;
 mod loops;
 mod running_totals;
 mod simpler_arithmetic;
+mod split_structs;
 mod stepped_addresses;
 mod unreachable_code;
 
@@ -71,6 +72,7 @@ optimisations! {
     fold_constants,
     simplify_arithmetic,
     eliminate_unreachable_code,
+    split_structs,
     eliminate_common_subexpressions,
     propagate_copies,
     follow_known_branches,
@@ -283,6 +285,11 @@ fn optimise_function(
             vars = split_vars(air, body);
         } else if has_new_vars {
             vars = Vars::new(air, params, body);
+        }
+        if options.split_structs && split_structs::run(air, params, body, &vars)
+        {
+            vars = split_vars(air, body);
+            changed = true;
         }
         if options.eliminate_common_subexpressions {
             changed |= common_subexpressions::run(air, body, &vars);

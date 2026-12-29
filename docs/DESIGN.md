@@ -632,7 +632,7 @@ Nothing checks whether there's enough stack for the array, which is the same as 
 
 ### Complex numbers
 
-`src/air/generate/complex.rs` splits operations on complex numbers into ones on their parts, so nothing after this has to know how to do them. A complex value is kept in memory, like a struct. The parts of one which has just been worked out are remembered, which saves loading them again.
+`src/air/generate/complex.rs` splits operations on complex numbers into ones on their parts, so nothing after this has to know how to do them. A complex value is kept in memory, like a struct, unless the optimiser [splits it](#splitting-structs). The parts of one which has just been worked out are remembered, which saves loading them again.
 
 Multiplying only calls a function from libgcc if both parts come out as NaNs, which could be because of an infinity. Division always calls one, as doing it without overflowing on the way takes a lot of code.
 
@@ -658,7 +658,7 @@ Not every variable can be split. One that has its address taken could be changed
 
 This divides variables into two kinds, and most of the optimiser has to think about both. A value never changes, so anything known about it is true wherever it can be used. A variable in memory can change at any store or call.
 
-A small struct could be split into its members, which would let them be in registers. asjcc doesn't do this, so a struct is always in memory.
+A struct is in memory too. The optimiser can [split a small one](#splitting-structs) into variables for each of its members, which are then treated like any others.
 
 Variables which are only set once, and are certain to be set before they're used, already satisfy the rules and keep their names. Most temporaries are like this.
 
@@ -697,12 +697,13 @@ The optimiser works on AIR in SSA form and leaves it in SSA form. It's off by de
 1. [constant folding](#constant-folding) (`--fold-constants`)
 2. [simpler arithmetic](#simpler-arithmetic) (`--simplify-arithmetic`)
 3. [unreachable code](#unreachable-code) (`--eliminate-unreachable-code`)
-4. [common subexpressions](#common-subexpressions) (`--eliminate-common-subexpressions`)
-5. [copy propagation](#copy-propagation) (`--propagate-copies`)
-6. [known branches](#known-branches) (`--follow-known-branches`)
-7. [loop invariants](#loop-invariants) (`--move-loop-invariants`)
-8. [running totals](#running-totals) (`--keep-running-totals`)
-9. [dead stores](#dead-stores) (`--eliminate-dead-stores`)
+4. [splitting structs](#splitting-structs) (`--split-structs`)
+5. [common subexpressions](#common-subexpressions) (`--eliminate-common-subexpressions`)
+6. [copy propagation](#copy-propagation) (`--propagate-copies`)
+7. [known branches](#known-branches) (`--follow-known-branches`)
+8. [loop invariants](#loop-invariants) (`--move-loop-invariants`)
+9. [running totals](#running-totals) (`--keep-running-totals`)
+10. [dead stores](#dead-stores) (`--eliminate-dead-stores`)
 
 When there's nothing left for those to do, [addresses are stepped](#stepped-addresses) (`--step-addresses`), and if that changes anything they all go again. The x86-64 backend also has [shorter instructions](#shorter-instructions) (`--shorten-instructions`).
 
@@ -716,7 +717,7 @@ After the third step there's a check on which variables still have their address
 
 The optimiser looks at one function at a time, and has a simple idea of memory. A call or a store through a pointer could change any variable whose address has been taken. [Running totals](#running-totals) is the only pass which works out whether two addresses could overlap. The rest of the passes treat memory as one thing which either has or hasn't changed.
 
-Better knowledge of what pointers point at would help several passes at once, and is probably the most useful thing which is missing.
+Better knowledge of what pointers point at would help several passes at once.
 
 ### Choosing what to include
 
@@ -823,6 +824,28 @@ Dividing by zero, by a negative number, or by more than half of the largest unsi
 
 This removes blocks that nothing leads to, jumps to the instruction straight after, and labels nothing jumps to. A jump can't always be removed just because it does nothing: if it goes past an empty block to one with a phi, going through that block would change what the phi gets.
 
+### Splitting structs
+
+`src/air/optimise/split_structs.rs` replaces a struct with a variable for each of its members. They can be values, so they get registers of their own and every other pass can work on them. Copying the whole struct becomes a copy of each part, and those which turn out not to be needed are removed later. Given short functions which add and scale a vector of three `double`s by value, a loop which calls them ends up as three additions, with nothing in memory.
+
+Complex numbers are split into their two parts in the same way, and so are arrays which are only used with constant indexes. Structs inside structs are split all the way down.
+
+These are left alone:
+
+- anything whose address is still used once pointers have been [looked through](#copy-propagation)
+- unions, and structs which have a union, a bit-field, or something volatile or atomic in them, as their members don't match separate variables
+- packed structs with members which aren't aligned
+- anything with more than eight parts, which is better copied as a whole
+- variables which are used as a type that doesn't match their parts
+
+The limit of eight also protects capabilities on [CHERI](#the-cheri-targets). An array of bytes could have one in it, which copying a byte at a time would lose, but only if it has at least 16.
+
+Padding isn't copied. C allows for that, although a program which uses `memcmp` on a struct might notice.
+
+A call or a `return` needs the struct to be in one piece, so a new variable is filled in just before, and a parameter is taken apart where the function starts. That can be more work than leaving it alone. So the pass counts the loads and stores which each variable would need both ways, and only splits those with fewer. An argument counts twice for each part, since the part probably has to be loaded from the stack as well: few registers are kept across a call, and on x86-64 no floating point ones are. Without this, loops with calls to `creal` in them were slower than before.
+
+The count treats every instruction as being run equally often. A struct which is used a lot in a loop, and passed to several functions outside it, might not be split when it should be.
+
 ### Common subexpressions
 
 If an instruction does the same thing to the same values as an earlier one in its block, it becomes a copy of that one's result, and copy propagation then removes the copy. Programs rarely repeat themselves on purpose, but `a[i] += a[j]` hides several additions and multiplications, and so does a short function which is inlined twice.
@@ -841,7 +864,7 @@ Phis make it more interesting. A phi whose sources are all the same value is onl
 
 Copies that feed a phi are kept, because removing them can force the phi's values into different registers and need a new copy later.
 
-A pointer which is only ever set to `&x` is another way of writing `x`, so loading or storing through it becomes a copy. The type has to match, and cover all of `x`. This matters most after inlining a function which was given `&x`. Once nothing else uses the address, `x` doesn't have to be in memory.
+A pointer which is only ever set to `&x` is another way of writing `x`, so loading or storing through it becomes a copy. The type has to match, and cover all of `x`. If `x` is something which could be [split](#splitting-structs), part of it can be used as well, at a constant distance from the start. This matters most after inlining a function which was given `&x`. Once nothing else uses the address, `x` doesn't have to be in memory.
 
 A variable which has to be in memory can still change, so it needs a separate analysis which follows copies forwards through the blocks. A call or a store through a pointer ends any copy that involves a variable whose address was taken.
 
@@ -1428,7 +1451,7 @@ These are from `scripts/bench_sqlite.sh` in December 2026, on one machine. The t
 | `asjcc` | 2.0 | 782 KB | 0.43 |
 | `asjcc --optimize` | 4.6 | 740 KB | 0.34 |
 
-The times are for the processor, and compiling includes running the assembler. `gcc -O0` keeps every variable in memory, while asjcc always allocates registers, which probably explains most of the difference between them. The [limits](#known-limits) below are the likely reasons for being behind `gcc -O2`, but nobody has measured how much each one costs.
+The times are for the processor, and compiling includes running the assembler. `gcc -O0` keeps every variable in memory, while asjcc always allocates registers, which probably explains most of the difference between them. The [limits](#known-limits) below are the likely reasons for being behind `gcc -O2`.
 
 Without the assembler, `asjcc -S` takes 1.7 seconds, or 4.4 with `--optimize`. Running the stages one at a time with `-E`, `--lex`, `--parse` and `--validate` shows where it goes:
 
@@ -1458,13 +1481,18 @@ What the generated code can't do:
 
 What the optimiser and backends could do better, roughly in order of how much it would be likely to help:
 
-- Know more about which pointers can be equal. This holds back loads, loop invariants and running totals.
-- Split structs into their members, so that small ones can be in registers.
-- Look for common subexpressions in more than one block, along with a way to tell when there are registers to spare.
-- Choose instructions for more than one operation at a time, such as `lea` for arithmetic.
+- Put code which is unlikely to run out of the way, and guess which way branches go. Nothing does this. gcc's SQLite is 8% slower without it.
+- Use conditional moves for a short `if` or `?:` whose condition is hard to predict. A loop which adds up one of two values took gcc five times as long without them.
+- Use what was last stored in one round of a loop in the next, instead of loading it again. That's safe even if another pointer could overlap it, unlike a [running total](#running-totals).
+- Fold constants into an index, so that `a[i - 1]` is a single load. Now it takes three instructions to make the address.
+- Use the instruction for `sqrt`. Tidy up arithmetic on values which are on the stack, which can store and load the same value several times.
+- Inline more, including a few rounds of a recursive function. asjcc's limits are lower than gcc's.
+- Unroll loops and use vector instructions. This halves the time for multiplying matrices, and is a lot of work.
+- Know more about which pointers can be equal, and look for common subexpressions in more than one block. Turning either of these off in gcc made SQLite about 1% slower at most, so they matter less than they might seem to.
 - Move values in and out of registers part of the way through a function.
-- Unroll loops and use vector instructions. Nothing does either of these.
 - Use what one function does while optimising another, other than by inlining.
+
+The figures are from turning off parts of `gcc -O2`, on SQLite and on some short programs. What an optimisation is worth depends a lot on the program. Splitting structs made no difference to SQLite, but a program which used vectors ran more than three times as fast.
 
 In the driver, `-S` always writes the assembly next to the source file. If `-o` is given too, the program is also assembled and linked, and `-o` says where that goes. Other compilers would write the assembly there. There's no way to pass options through to the linker other than `-l`.
 

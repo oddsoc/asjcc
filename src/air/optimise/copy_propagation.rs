@@ -23,6 +23,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use super::split_structs::can_split;
 use super::{VarId, Vars, is_interchangeable, is_volatile_access};
 use crate::air::cfg;
 use crate::air::*;
@@ -404,40 +405,91 @@ fn replace_values(
     changed || body.len() != len
 }
 
-// Loading what's at the address of a variable is only a copy from it, and storing
-// there is a copy to it.
-fn replace_pointers(air: &mut AirArena, body: &[AirId], vars: &Vars) -> bool {
-    let mut addresses: HashMap<VarId, AirId> = HashMap::new();
+// Finds the values which are always an address in the same variable, along with how
+// far into it they are.
+fn find_addresses(
+    air: &AirArena,
+    body: &[AirId],
+    vars: &Vars,
+) -> HashMap<VarId, (AirId, usize)> {
+    let mut addresses: HashMap<VarId, (AirId, usize)> = HashMap::new();
     for op in air.ops(body) {
-        if let Op::GetAddr { src, dst } = op
-            && let Some(ptr) = vars.value(*dst)
-        {
-            addresses.insert(ptr, *src);
+        let Some(dst) = op.target().and_then(|dst| vars.value(dst)) else {
+            continue;
+        };
+        match op {
+            Op::GetAddr { src, .. } => {
+                addresses.insert(dst, (*src, 0));
+            }
+            Op::AddPtr {
+                lhs, rhs, scale, ..
+            } => {
+                if let Some(&(var, start)) =
+                    vars.value(*lhs).and_then(|ptr| addresses.get(&ptr))
+                    && let Air::Operand(Operand::Integer { ty, value }) =
+                        &air[*rhs]
+                    && size_of(ty) == size_of(&long_type(true))
+                    && let Some(off) = (*value as i64)
+                        .checked_mul(*scale as i64)
+                        .and_then(|off| start.checked_add_signed(off as isize))
+                {
+                    addresses.insert(dst, (var, off));
+                }
+            }
+            _ => {}
         }
     }
+    addresses
+}
 
-    // The variable which a pointer points at, if this type uses all of it.
+// Loading what's at the address of a variable is only a copy from it, and storing
+// there is a copy to it. The same goes for part of a variable, if that means it can
+// be split.
+fn replace_pointers(air: &mut AirArena, body: &[AirId], vars: &Vars) -> bool {
+    let addresses = find_addresses(air, body, vars);
+
+    // The variable which a pointer points at, with an offset if this type doesn't
+    // use all of it.
     let pointed_at = |air: &AirArena, ptr: AirId, ty: &TypeRef| {
-        let var = *addresses.get(&vars.value(ptr)?)?;
+        let (var, off) = *addresses.get(&vars.value(ptr)?)?;
         let var_ty = air.operand_type(var);
-        (!is_array_type(&var_ty) && is_interchangeable(ty, &var_ty))
-            .then_some(var)
+        if off == 0
+            && !is_array_type(&var_ty)
+            && is_interchangeable(ty, &var_ty)
+        {
+            return Some((var, None));
+        }
+
+        let is_local = matches!(air[var], Air::Operand(Operand::Pseudo { .. }));
+        let is_inside = off
+            .checked_add(size_of(ty))
+            .is_some_and(|end| end <= size_of(&var_ty));
+        (is_local && is_inside && can_split(&var_ty))
+            .then_some((var, Some(off)))
     };
 
     let mut changed = false;
     for id in body {
-        let (src, dst) = match air.op(*id) {
-            Some(op) if is_volatile_access(air, op) => continue,
+        let new_op = match air.op(*id) {
+            Some(op) if is_volatile_access(air, op) => None,
             Some(Op::Load { ty, src, dst }) => {
-                (pointed_at(air, *src, ty), Some(*dst))
+                let (ty, dst) = (ty.clone(), *dst);
+                pointed_at(air, *src, &ty).map(|(src, off)| match off {
+                    Some(off) => Op::CopyFromOffset { ty, src, off, dst },
+                    None => Op::Copy { src, dst },
+                })
             }
             Some(Op::Store { ty, src, dst }) => {
-                (Some(*src), pointed_at(air, *dst, ty))
+                let (ty, src) = (ty.clone(), *src);
+                pointed_at(air, *dst, &ty).map(|(dst, off)| match off {
+                    Some(off) => Op::CopyToOffset { ty, src, dst, off },
+                    None => Op::Copy { src, dst },
+                })
             }
-            _ => continue,
+            _ => None,
         };
-        if let (Some(src), Some(dst)) = (src, dst) {
-            air[*id] = Air::Op(Op::Copy { src, dst });
+        if let Some(op) = new_op {
+            air[*id] = Air::Op(op);
             changed = true;
         }
     }

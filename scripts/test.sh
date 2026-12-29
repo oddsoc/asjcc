@@ -56,7 +56,8 @@ check_each_optimisation() {
     local option
     for option in --inline-functions --rotate-loops --fold-constants \
         --simplify-arithmetic \
-        --eliminate-unreachable-code --eliminate-common-subexpressions \
+        --eliminate-unreachable-code --split-structs \
+        --eliminate-common-subexpressions \
         --propagate-copies --follow-known-branches --move-loop-invariants \
         --keep-running-totals --eliminate-dead-stores --step-addresses \
         --shorten-instructions; do

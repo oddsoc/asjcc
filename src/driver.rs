@@ -95,6 +95,7 @@ Options:
                      possible
   --eliminate-unreachable-code
                      Remove code which can never run
+  --split-structs    Keep the members of a struct in registers, where possible
   --eliminate-common-subexpressions
                      Don't work out the same value more than once
   --propagate-copies Use the source of a copy in its place
