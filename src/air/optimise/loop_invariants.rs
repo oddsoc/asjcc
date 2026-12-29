@@ -32,7 +32,7 @@ use crate::flow::{self, Loop};
 use crate::types::*;
 
 struct Mover<'a> {
-    tac: &'a TacArena,
+    tac: &'a mut TacArena,
     vars: &'a Vars,
     blocks: &'a [Block],
     // What's in each block now.
@@ -50,8 +50,8 @@ struct Moving {
 }
 
 impl Mover<'_> {
-    // The block which is always run just before a loop, if there's only one and it
-    // doesn't lead anywhere else.
+    // The block which is always run just before a loop, if there's only one. If it
+    // also leads somewhere else, the loop has to come straight after it.
     fn block_before(&self, each: &Loop) -> Option<usize> {
         let mut outside = self.blocks[each.first]
             .preds
@@ -59,8 +59,48 @@ impl Mover<'_> {
             .filter(|pred| !each.blocks.contains(**pred));
         let before = *outside.next()?;
 
-        (outside.next().is_none() && self.blocks[before].succs.len() == 1)
+        let label = self.tac.label(self.contents[each.first][0]);
+        let is_next = before + 1 == each.first
+            && self.contents[before].last().is_some_and(|id| {
+                !cfg::jump_targets(self.tac, *id)
+                    .iter()
+                    .any(|target| Some(*target) == label)
+            });
+        (outside.next().is_none()
+            && (self.blocks[before].succs.len() == 1 || is_next))
             .then_some(before)
+    }
+
+    // Puts instructions at the end of a block which only leads to a loop, or
+    // between them if it could also go somewhere else.
+    fn put_before(&mut self, before: usize, first: usize, moved: Vec<TacId>) {
+        if self.blocks[before].succs.len() == 1 {
+            // It could end by jumping to the loop.
+            let block = &mut self.contents[before];
+            let has_jump = block
+                .last()
+                .and_then(|id| self.tac.op(*id))
+                .is_some_and(|op| !op.jump_labels().is_empty());
+            let end = block.len() - has_jump as usize;
+            block.splice(end..end, moved);
+            return;
+        }
+
+        let old_label = self.tac.label(self.contents[before][0]);
+        let new_label = self.tac.new_label();
+        for id in &self.contents[first] {
+            if let Some(Op::Phi { srcs, dst }) = self.tac.op(*id) {
+                let (mut srcs, dst) = (srcs.clone(), *dst);
+                for (label, _) in &mut srcs {
+                    if self.tac.label(*label) == old_label {
+                        *label = new_label;
+                    }
+                }
+                self.tac.arena[id.0] = Tac::Op(Op::Phi { srcs, dst });
+            }
+        }
+        self.contents[before].push(new_label);
+        self.contents[before].extend(moved);
     }
 
     fn is_memory_fixed(&self, each: &Loop) -> bool {
@@ -138,6 +178,7 @@ impl Mover<'_> {
     // Moves an instruction, after any free addresses which it uses.
     fn move_with_addresses(&mut self, id: TacId, moving: &mut Moving) {
         let op = self.tac.op(id).unwrap();
+        let dst = op.target().and_then(|dst| self.vars.get(dst));
         for var in op.sources().into_iter().filter_map(|id| self.vars.get(id)) {
             if let Some(address) = moving.free.remove(&var) {
                 if let Some(idx) = self.set_in[var] {
@@ -147,7 +188,7 @@ impl Mover<'_> {
             }
         }
 
-        if let Some(var) = op.target().and_then(|dst| self.vars.get(dst)) {
+        if let Some(var) = dst {
             self.set_in[var] = Some(moving.before);
         }
         moving.moved.push(id);
@@ -168,9 +209,15 @@ impl Mover<'_> {
             // The first block is always run, so a bad pointer would be used anyway.
             let can_load = is_memory_fixed && idx == each.first;
 
+            // What comes after a jump is from a loop inside this one, and might not
+            // always be run.
+            let mut is_after_jump = false;
+
             for id in std::mem::take(&mut self.contents[idx]) {
                 let op = self.tac.op(id).filter(|op| {
-                    self.can_move(op, each, &moving.free, can_load)
+                    is_after_jump |= !op.jump_labels().is_empty();
+                    !is_after_jump
+                        && self.can_move(op, each, &moving.free, can_load)
                 });
                 match op {
                     Some(op) if !self.is_free(op) => {
@@ -186,21 +233,16 @@ impl Mover<'_> {
             }
         }
 
-        // It could end by jumping to the loop.
-        let block = &mut self.contents[before];
-        let has_jump = block
-            .last()
-            .and_then(|id| self.tac.op(*id))
-            .is_some_and(|op| !op.jump_labels().is_empty());
-        let end = block.len() - has_jump as usize;
         let changed = !moving.moved.is_empty();
-        block.splice(end..end, moving.moved);
+        if changed {
+            self.put_before(before, each.first, moving.moved);
+        }
         changed
     }
 }
 
 // Moves instructions which do the same thing each time round a loop to before it.
-pub fn run(tac: &TacArena, body: &mut Vec<TacId>, vars: &Vars) -> bool {
+pub fn run(tac: &mut TacArena, body: &mut Vec<TacId>, vars: &Vars) -> bool {
     let blocks = cfg::build(tac, body);
     let mut loops = flow::find_loops(&blocks);
     // Those inside others come first, so that things can move out of both.

@@ -41,6 +41,7 @@ use crate::types::*;
 pub struct Optimisations {
     // This is done before the others, by air::inline.
     pub inline_functions: bool,
+    pub rotate_loops: bool,
     pub fold_constants: bool,
     pub simplify_arithmetic: bool,
     pub eliminate_unreachable_code: bool,
@@ -56,6 +57,7 @@ impl Optimisations {
     pub fn all() -> Self {
         Self {
             inline_functions: true,
+            rotate_loops: true,
             fold_constants: true,
             simplify_arithmetic: true,
             eliminate_unreachable_code: true,

@@ -2,7 +2,7 @@
 
 The optimiser works on [AIR](air.md) in SSA form and leaves it in SSA form. It's off by default. `--optimize` turns on everything here, and each pass has an option of its own, which the book's tests use.
 
-[Inlining](#inlining) is done once, before SSA is built. The rest are done afterwards.
+[Inlining](#inlining) and then [rotating loops](#rotating-loops) are done once, before SSA is built. The rest are done afterwards.
 
 `optimise_function` in `src/air/optimise.rs` runs them in this order until none of them change anything:
 
@@ -42,6 +42,14 @@ A function which is only declared `inline` isn't usually generated, because anot
 At the end, `src/air/unused.rs` removes any `static` functions and data which nothing refers to.
 
 With `-g` there's no inlining, as there's no way yet to tell the debugger where the variables went.
+
+## Rotating loops
+
+A `while` or `for` loop is written with its test at the start, so each round has a jump out if it's over and another back to the start. `src/air/rotate.rs` (`--rotate-loops`) copies the test to the end, where one jump does both. The test at the start stays, but is only used once, and often goes away because the first answer is already known.
+
+It matters to the other passes too. Whatever is in the loop is now only reached if it's going to be run at least once, so more can be moved out of it safely.
+
+It's done before SSA is built, because an instruction can simply be copied then. A test of more than 12 instructions stays where it is, and so does one which isn't the only way into the loop.
 
 ## Constant folding
 

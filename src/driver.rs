@@ -30,7 +30,7 @@ use std::process::Command;
 
 use crate::abi::set_abi;
 use crate::air::optimise::{Optimisations, optimise};
-use crate::air::{inline, ssa, tac};
+use crate::air::{inline, rotate, ssa, tac};
 use crate::errors::Error;
 use crate::expr::Folder;
 use crate::jumps::check_jumps;
@@ -88,6 +88,7 @@ Options:
   --optimize         Enable all of the optimisations below
   --inline-functions Put short functions where they're called, unless -g is
                      used
+  --rotate-loops     Test whether a loop carries on at the end of it
   --fold-constants   Evaluate constant expressions
   --simplify-arithmetic
                      Avoid multiplying and dividing by constants, where
@@ -159,6 +160,7 @@ pub fn parse_args(args: &[String]) -> (Vec<PathBuf>, Config) {
             "-g" => config.debug = true,
             "--optimize" => config.optimise = Optimisations::all(),
             "--inline-functions" => config.optimise.inline_functions = true,
+            "--rotate-loops" => config.optimise.rotate_loops = true,
             "--fold-constants" => config.optimise.fold_constants = true,
             "--simplify-arithmetic" => {
                 config.optimise.simplify_arithmetic = true
@@ -419,6 +421,9 @@ fn codegen(files: &[PathBuf], config: &Config) {
         let mut ir = tac::generate(&stage, preprocessor, inlines);
         if inlines {
             inline::run(&mut ir);
+        }
+        if config.optimise.rotate_loops {
+            rotate::run(&mut ir);
         }
         ssa::build(&mut ir);
         optimise(&mut ir, &config.optimise);

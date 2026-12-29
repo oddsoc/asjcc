@@ -209,6 +209,7 @@ gdb ./prog
 | `--sysroot=<dir>` | Use the headers and libraries in `<dir>`. |
 | `--optimize` | Enable all of the optimisations below. None are enabled by default. |
 | `--inline-functions` | Put short functions where they're called, and remove any `static` ones which aren't needed. This does nothing with `-g`. |
+| `--rotate-loops` | Test whether a loop carries on at the end of it, so there's one jump each time round and not two. |
 | `--fold-constants` | Evaluate constant expressions at compile time. |
 | `--simplify-arithmetic` | Use shifts and masks for powers of two, multiply instead of dividing by other constants, and remove arithmetic which does nothing. |
 | `--eliminate-unreachable-code` | Remove code which can never run, along with useless jumps and labels. |

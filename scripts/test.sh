@@ -54,10 +54,12 @@ check_programs() {
 # Each optimisation has to work without the others.
 check_each_optimisation() {
     local option
-    for option in --inline-functions --fold-constants --simplify-arithmetic \
+    for option in --inline-functions --rotate-loops --fold-constants \
+        --simplify-arithmetic \
         --eliminate-unreachable-code --eliminate-common-subexpressions \
         --propagate-copies --follow-known-branches --move-loop-invariants \
-        --eliminate-dead-stores --shorten-instructions; do
+        --eliminate-dead-stores \
+        --shorten-instructions; do
         check tests/portable/values.c $option
     done
 }

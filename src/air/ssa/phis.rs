@@ -113,6 +113,12 @@ impl Names {
                     for src in srcs.iter().skip(nr_read_first(op)).flatten() {
                         needed.insert(*src);
                     }
+                    // Neither is ever set again, so they stay the same.
+                    if let Op::Copy { .. } = op
+                        && let Some(src) = srcs[0]
+                    {
+                        needed.remove(src);
+                    }
                     self.add_conflicts(dst, &needed);
                 }
                 srcs.iter().flatten().for_each(|src| live.insert(*src));
