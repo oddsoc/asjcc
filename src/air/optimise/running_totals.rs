@@ -24,9 +24,8 @@
 use super::constant_folding::int_constant;
 use super::{VarId, Vars, is_interchangeable, is_volatile_access};
 use crate::air::cfg::{self, Block};
-use crate::air::tac::*;
+use crate::air::*;
 use crate::flow::{self, Loop};
-use crate::types::*;
 
 // What the distance to something in memory is from.
 #[derive(Clone, Copy, PartialEq)]
@@ -46,7 +45,7 @@ struct Access {
     object: Option<VarId>,
     is_store: bool,
     // The object or pointer, as an operand.
-    operand: TacId,
+    operand: AirId,
 }
 
 impl Access {
@@ -71,22 +70,22 @@ impl Access {
 }
 
 struct Finder<'a> {
-    tac: &'a mut TacArena,
+    air: &'a mut AirArena,
     vars: &'a Vars,
     blocks: &'a [Block],
     // What's in each block now.
-    contents: Vec<Vec<TacId>>,
+    contents: Vec<Vec<AirId>>,
     // The block and instruction which set each value.
-    set_by: Vec<Option<(usize, TacId)>>,
+    set_by: Vec<Option<(usize, AirId)>>,
 }
 
 impl Finder<'_> {
     fn setter(&self, var: VarId) -> Option<&Op> {
-        self.set_by[var].and_then(|(_, id)| self.tac.op(id))
+        self.set_by[var].and_then(|(_, id)| self.air.op(id))
     }
 
     // The variable which a pointer points into, if it's known.
-    fn object(&self, mut ptr: TacId) -> Option<VarId> {
+    fn object(&self, mut ptr: AirId) -> Option<VarId> {
         loop {
             match self.setter(self.vars.value(ptr)?)? {
                 Op::AddPtr { lhs, .. } => ptr = *lhs,
@@ -98,7 +97,7 @@ impl Finder<'_> {
 
     fn through_pointer(
         &self,
-        mut ptr: TacId,
+        mut ptr: AirId,
         ty: &TypeRef,
         is_store: bool,
     ) -> Option<Access> {
@@ -110,7 +109,7 @@ impl Finder<'_> {
             match self.setter(var) {
                 Some(Op::AddPtr {
                     lhs, rhs, scale, ..
-                }) if let Some(index) = int_constant(self.tac, *rhs) => {
+                }) if let Some(index) = int_constant(self.air, *rhs) => {
                     off = (index as i64)
                         .checked_mul(*scale as i64)
                         .and_then(|distance| off.checked_add(distance))?;
@@ -135,7 +134,7 @@ impl Finder<'_> {
     // Uses part of a variable by name.
     fn by_name(
         &self,
-        operand: TacId,
+        operand: AirId,
         off: usize,
         ty: &TypeRef,
         is_store: bool,
@@ -161,7 +160,7 @@ impl Finder<'_> {
             | Op::SetStack { .. }
             | Op::VaStart { .. }
             | Op::VaArg { .. } => return None,
-            _ if op.synchronises() || is_volatile_access(self.tac, op) => {
+            _ if op.synchronises() || is_volatile_access(self.air, op) => {
                 return None;
             }
             Op::Load { ty, src, .. } => {
@@ -190,7 +189,7 @@ impl Finder<'_> {
         let target = op.target().into_iter().map(|id| (id, true));
         for (id, is_store) in named.chain(target) {
             if part.is_none_or(|(operand, ..)| operand != id) {
-                let ty = self.tac.operand_type(id);
+                let ty = self.air.operand_type(id);
                 accesses.extend(self.by_name(id, 0, &ty, is_store));
             }
         }
@@ -202,14 +201,14 @@ impl Finder<'_> {
     }
 
     fn is_whole(&self, access: &Access) -> bool {
-        let ty = self.tac.operand_type(access.operand);
+        let ty = self.air.operand_type(access.operand);
         is_interchangeable(&ty, &access.ty) && !is_array_type(&ty)
     }
 
     // A variable without any parts might not be in memory itself, so it can't be
     // used as if it had another type.
     fn can_copy(&self, access: &Access) -> bool {
-        let ty = self.tac.operand_type(access.operand);
+        let ty = self.air.operand_type(access.operand);
         matches!(access.root, Root::Pointer(_))
             || self.is_whole(access)
             || is_in_parts(&ty)
@@ -234,9 +233,9 @@ impl Finder<'_> {
     fn copy(
         &mut self,
         access: &Access,
-        kept: TacId,
+        kept: AirId,
         is_store: bool,
-    ) -> Vec<TacId> {
+    ) -> Vec<AirId> {
         let ty = access.ty.clone();
         let mut ops = Vec::new();
 
@@ -270,12 +269,12 @@ impl Finder<'_> {
             Root::Pointer(_) => {
                 let mut ptr = access.operand;
                 if access.off != 0 {
-                    let rhs = self.tac.alloc(Tac::Operand(Operand::Integer {
+                    let rhs = self.air.alloc(Air::Operand(Operand::Integer {
                         ty: long_type(true),
                         value: access.off as u64,
                     }));
-                    let dst = self.new_var(&self.tac.operand_type(ptr));
-                    ops.push(self.tac.alloc(Tac::Op(Op::AddPtr {
+                    let dst = self.new_var(&self.air.operand_type(ptr));
+                    ops.push(self.air.alloc(Air::Op(Op::AddPtr {
                         lhs: ptr,
                         rhs,
                         scale: 1,
@@ -298,19 +297,19 @@ impl Finder<'_> {
                 }
             }
         };
-        ops.push(self.tac.alloc(Tac::Op(op)));
+        ops.push(self.air.alloc(Air::Op(op)));
         ops
     }
 
-    fn new_var(&mut self, ty: &TypeRef) -> TacId {
-        let name = format!(".kept.{}", self.tac.arena.len());
+    fn new_var(&mut self, ty: &TypeRef) -> AirId {
+        let name = format!(".kept.{}", self.air.arena.len());
         let var = Operand::pseudo(unqualified_type(ty), name);
-        self.tac.alloc(Tac::Operand(var))
+        self.air.alloc(Air::Operand(var))
     }
 
     // Uses a register instead of memory in an instruction.
-    fn use_register(&mut self, id: TacId, access: &Access, kept: TacId) {
-        let Some(op) = self.tac.op(id) else {
+    fn use_register(&mut self, id: AirId, access: &Access, kept: AirId) {
+        let Some(op) = self.air.op(id) else {
             return;
         };
         let found = self.accesses(op).unwrap_or_default();
@@ -332,7 +331,7 @@ impl Finder<'_> {
                 op
             }
         };
-        self.tac.arena[id.0] = Tac::Op(new_op);
+        self.air.arena[id.0] = Air::Op(new_op);
     }
 
     // The only way out of a loop, if that's all there is.
@@ -361,7 +360,7 @@ impl Finder<'_> {
         for idx in each.blocks.iter() {
             let is_certain = idx == each.first
                 || (is_at_end && each.always_run.contains(idx));
-            for op in self.tac.ops(&self.contents[idx]) {
+            for op in self.air.ops(&self.contents[idx]) {
                 let accesses = self.accesses(op)?;
                 if is_certain {
                     certain.extend(
@@ -386,7 +385,7 @@ impl Finder<'_> {
         let edges = [(before, each.first), (from, to)];
         if !edges.iter().all(|(from, to)| {
             cfg::can_insert_between(
-                self.tac,
+                self.air,
                 self.blocks,
                 &self.contents,
                 *from,
@@ -408,7 +407,7 @@ impl Finder<'_> {
         for ((from, to), is_store) in edges.into_iter().zip([false, true]) {
             let ops = self.copy(&access, kept, is_store);
             cfg::insert_between(
-                self.tac,
+                self.air,
                 self.blocks,
                 &mut self.contents,
                 from,
@@ -422,20 +421,20 @@ impl Finder<'_> {
 
 // Keeps something which a loop changes in memory in a register, until the loop ends.
 // SSA form has to be built again if this changes anything.
-pub fn run(tac: &mut TacArena, body: &mut Vec<TacId>, vars: &Vars) -> bool {
-    let blocks = cfg::build(tac, body);
+pub fn run(air: &mut AirArena, body: &mut Vec<AirId>, vars: &Vars) -> bool {
+    let blocks = cfg::build(air, body);
     let mut loops = flow::find_loops(&blocks);
     // Those inside others come first, so that things can move out of both.
     loops.sort_by_key(|each| each.blocks.iter().count());
 
-    let contents: Vec<Vec<TacId>> = blocks
+    let contents: Vec<Vec<AirId>> = blocks
         .iter()
         .map(|block| body[block.ops.clone()].to_vec())
         .collect();
     let mut set_by = vec![None; vars.len()];
     for (idx, ops) in contents.iter().enumerate() {
         for id in ops {
-            let dst = tac.op(*id).and_then(|op| op.target());
+            let dst = air.op(*id).and_then(|op| op.target());
             if let Some(var) = dst.and_then(|dst| vars.value(dst)) {
                 set_by[var] = Some((idx, *id));
             }
@@ -443,7 +442,7 @@ pub fn run(tac: &mut TacArena, body: &mut Vec<TacId>, vars: &Vars) -> bool {
     }
 
     let mut finder = Finder {
-        tac,
+        air,
         vars,
         blocks: &blocks,
         contents,

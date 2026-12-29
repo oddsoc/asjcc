@@ -22,9 +22,8 @@
  */
 
 use crate::air::cfg;
-use crate::air::tac::*;
+use crate::air::*;
 use crate::ast::BinaryOp;
-use crate::types::*;
 
 #[derive(Clone, Copy)]
 pub(super) enum Const {
@@ -37,7 +36,7 @@ pub(super) enum Folded {
     No,
     Value(Const),
     // Where it always jumps to, or nothing if it never does.
-    Jump(Option<TacId>),
+    Jump(Option<AirId>),
 }
 
 impl Const {
@@ -76,23 +75,23 @@ pub(super) fn extend(bits: u64, size: usize, signed: bool) -> u64 {
     }
 }
 
-fn constant(tac: &TacArena, id: TacId) -> Option<Const> {
-    match &tac[id] {
-        Tac::Operand(Operand::Integer { ty, value }) => Some(Const::Int {
+fn constant(air: &AirArena, id: AirId) -> Option<Const> {
+    match &air[id] {
+        Air::Operand(Operand::Integer { ty, value }) => Some(Const::Int {
             bits: *value,
             size: size_of(ty),
         }),
-        Tac::Operand(Operand::Float(value)) => Some(Const::Float(*value)),
-        Tac::Operand(Operand::Double(value)) => Some(Const::Double(*value)),
+        Air::Operand(Operand::Float(value)) => Some(Const::Float(*value)),
+        Air::Operand(Operand::Double(value)) => Some(Const::Double(*value)),
         _ => None,
     }
 }
 
 // The value of an integer constant, extended to 64 bits.
-pub(super) fn int_constant(tac: &TacArena, id: TacId) -> Option<u64> {
-    match constant(tac, id)? {
+pub(super) fn int_constant(air: &AirArena, id: AirId) -> Option<u64> {
+    match constant(air, id)? {
         Const::Int { bits, size } => {
-            Some(extend(bits, size, is_signed(&tac.operand_type(id))))
+            Some(extend(bits, size, is_signed(&air.operand_type(id))))
         }
         _ => None,
     }
@@ -168,15 +167,15 @@ fn fp_to_int(value: f64, size: usize) -> Option<Const> {
 }
 
 fn fold_unary(
-    tac: &TacArena,
+    air: &AirArena,
     op: UnaryOp,
-    src: TacId,
-    dst: TacId,
+    src: AirId,
+    dst: AirId,
 ) -> Option<Const> {
-    let value = constant(tac, src)?;
+    let value = constant(air, src)?;
 
     // Conversions to a long double are left until run time.
-    let dst_ty = tac.operand_type(dst);
+    let dst_ty = air.operand_type(dst);
     if is_long_double_type(&dst_ty) {
         return None;
     }
@@ -195,7 +194,7 @@ fn fold_unary(
         Const::Float(value) => fold_fp(value as f64),
         Const::Double(value) => fold_fp(value),
         Const::Int { bits, size } => {
-            let signed = is_signed(&tac.operand_type(src));
+            let signed = is_signed(&air.operand_type(src));
             let value = extend(bits, size, signed);
 
             let bits = match op {
@@ -225,11 +224,11 @@ fn fold_unary(
 }
 
 // Gives a constant the type of what it's copied to.
-fn fold_copy(tac: &TacArena, src: TacId, dst: TacId) -> Option<Const> {
-    let Const::Int { bits, size } = constant(tac, src)? else {
+fn fold_copy(air: &AirArena, src: AirId, dst: AirId) -> Option<Const> {
+    let Const::Int { bits, size } = constant(air, src)? else {
         return None;
     };
-    let (src_ty, dst_ty) = (tac.operand_type(src), tac.operand_type(dst));
+    let (src_ty, dst_ty) = (air.operand_type(src), air.operand_type(dst));
     let bits = extend(bits, size, is_signed(&src_ty));
 
     (!is_long_double_type(&dst_ty)
@@ -237,10 +236,10 @@ fn fold_copy(tac: &TacArena, src: TacId, dst: TacId) -> Option<Const> {
     .then_some(Const::Int { bits, size })
 }
 
-pub(super) fn fold(tac: &TacArena, op: &Op) -> Folded {
+pub(super) fn fold(air: &AirArena, op: &Op) -> Folded {
     let value = match op {
         Op::JumpIf { expr, when, label } => {
-            return constant(tac, *expr).map_or(Folded::No, |c| {
+            return constant(air, *expr).map_or(Folded::No, |c| {
                 Folded::Jump((c.is_zero() != *when).then_some(*label))
             });
         }
@@ -250,23 +249,23 @@ pub(super) fn fold(tac: &TacArena, op: &Op) -> Folded {
             cases,
             default,
         } => {
-            let Some(Const::Int { bits, size }) = constant(tac, *expr) else {
+            let Some(Const::Int { bits, size }) = constant(air, *expr) else {
                 return Folded::No;
             };
             let value = extend(bits, size, is_signed(ty));
             let case = cases.iter().find(|(case, _)| *case == value);
             return Folded::Jump(Some(case.map_or(*default, |c| c.1)));
         }
-        Op::Unary { op, src, dst } => fold_unary(tac, *op, *src, *dst),
-        Op::Copy { src, dst } => fold_copy(tac, *src, *dst),
+        Op::Unary { op, src, dst } => fold_unary(air, *op, *src, *dst),
+        Op::Copy { src, dst } => fold_copy(air, *src, *dst),
         Op::Binary {
             op, ty, lhs, rhs, ..
-        } => constant(tac, *lhs)
-            .zip(constant(tac, *rhs))
+        } => constant(air, *lhs)
+            .zip(constant(air, *rhs))
             .and_then(|(lhs, rhs)| fold_binary(*op, ty, lhs, rhs)),
         Op::AddPtr {
             lhs, rhs, scale, ..
-        } => match (constant(tac, *lhs), constant(tac, *rhs)) {
+        } => match (constant(air, *lhs), constant(air, *rhs)) {
             (
                 Some(Const::Int { bits: lhs, size }),
                 Some(Const::Int { bits: rhs, .. }),
@@ -285,10 +284,10 @@ pub(super) fn fold(tac: &TacArena, op: &Op) -> Folded {
 
 // Makes an operand of some type for a constant.
 pub(super) fn new_operand(
-    tac: &mut TacArena,
+    air: &mut AirArena,
     value: Const,
     ty: TypeRef,
-) -> TacId {
+) -> AirId {
     let operand = match value {
         Const::Float(value) => Operand::Float(value),
         Const::Double(value) => Operand::Double(value),
@@ -297,19 +296,19 @@ pub(super) fn new_operand(
             ty,
         },
     };
-    tac.alloc(Tac::Operand(operand))
+    air.alloc(Air::Operand(operand))
 }
 
-pub fn run(tac: &mut TacArena, body: &mut Vec<TacId>) -> bool {
+pub fn run(air: &mut AirArena, body: &mut Vec<AirId>) -> bool {
     let mut changed = false;
     let mut has_new_jumps = false;
 
     body.retain(|id| {
-        let Some(op) = tac.op(*id) else {
+        let Some(op) = air.op(*id) else {
             return true;
         };
 
-        let new_op = match fold(tac, op) {
+        let new_op = match fold(air, op) {
             Folded::No => return true,
             Folded::Jump(None) => {
                 has_new_jumps = true;
@@ -321,19 +320,19 @@ pub fn run(tac: &mut TacArena, body: &mut Vec<TacId>) -> bool {
             }
             Folded::Value(value) => {
                 let dst = op.target().unwrap();
-                let ty = tac.operand_type(dst);
-                let src = new_operand(tac, value, ty);
+                let ty = air.operand_type(dst);
+                let src = new_operand(air, value, ty);
                 Op::Copy { src, dst }
             }
         };
 
-        tac.arena[id.0] = Tac::Op(new_op);
+        air.arena[id.0] = Air::Op(new_op);
         changed = true;
         true
     });
 
     if has_new_jumps {
-        cfg::prune_phis(tac, body);
+        cfg::prune_phis(air, body);
     }
 
     changed || has_new_jumps

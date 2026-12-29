@@ -24,7 +24,7 @@
 use std::borrow::Cow;
 use std::fmt::Write;
 
-use crate::air::tac::Section;
+use crate::air::Section;
 use crate::mir::data::{Data, Init};
 
 const OPERAND_COL: usize = 8;

@@ -23,7 +23,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::air::tac::{Op, Operand, Tac, TacArena, TacId};
+use crate::air::{Air, AirArena, AirId, Op, Operand};
 
 // An address which has been worked out, but is still to be used.
 struct Address<'a> {
@@ -45,10 +45,10 @@ pub struct Variables {
 }
 
 impl Variables {
-    pub fn new(tac: &TacArena, params: &[TacId], body: &[TacId]) -> Self {
-        let aliased = aliased_variables(tac, params, body);
-        let nr_uses = count_uses(tac, body);
-        let foldable = find_foldable(tac, body, &nr_uses, &aliased);
+    pub fn new(air: &AirArena, params: &[AirId], body: &[AirId]) -> Self {
+        let aliased = aliased_variables(air, params, body);
+        let nr_uses = count_uses(air, body);
+        let foldable = find_foldable(air, body, &nr_uses, &aliased);
         Self {
             aliased,
             nr_uses,
@@ -57,13 +57,13 @@ impl Variables {
     }
 }
 
-pub fn uses_va_start(tac: &TacArena, body: &[TacId]) -> bool {
-    tac.ops(body).any(|op| matches!(op, Op::VaStart { .. }))
+pub fn uses_va_start(air: &AirArena, body: &[AirId]) -> bool {
+    air.ops(body).any(|op| matches!(op, Op::VaStart { .. }))
 }
 
-pub fn pseudo_name(tac: &TacArena, id: TacId) -> Option<&str> {
-    match &tac[id] {
-        Tac::Operand(Operand::Pseudo { name, .. }) => Some(name),
+pub fn pseudo_name(air: &AirArena, id: AirId) -> Option<&str> {
+    match &air[id] {
+        Air::Operand(Operand::Pseudo { name, .. }) => Some(name),
         _ => None,
     }
 }
@@ -71,25 +71,25 @@ pub fn pseudo_name(tac: &TacArena, id: TacId) -> Option<&str> {
 // A comparison followed by a jump, if nothing else uses its result. It only has
 // to be stored otherwise. Also gives whether to jump if it's true, and where to.
 pub fn as_compare_and_jump<'a>(
-    tac: &'a TacArena,
-    id: TacId,
-    next: Option<TacId>,
+    air: &'a AirArena,
+    id: AirId,
+    next: Option<AirId>,
     variables: &Variables,
-) -> Option<(&'a Op, bool, TacId)> {
-    let op = tac.op(id)?;
-    let Op::JumpIf { expr, when, label } = tac.op(next?)? else {
+) -> Option<(&'a Op, bool, AirId)> {
+    let op = air.op(id)?;
+    let Op::JumpIf { expr, when, label } = air.op(next?)? else {
         return None;
     };
-    let result = pseudo_name(tac, op.target()?)?;
+    let result = pseudo_name(air, op.target()?)?;
 
     (op.is_comparison()
-        && pseudo_name(tac, *expr) == Some(result)
+        && pseudo_name(air, *expr) == Some(result)
         && variables.nr_uses.get(result) == Some(&1))
     .then_some((op, *when, *label))
 }
 
 // The pointer which an instruction reads or writes through, or adds to.
-fn address_used(op: &Op) -> Option<TacId> {
+fn address_used(op: &Op) -> Option<AirId> {
     match op {
         Op::Load { src, .. } => Some(*src),
         Op::Store { dst, .. } => Some(*dst),
@@ -102,8 +102,8 @@ fn address_used(op: &Op) -> Option<TacId> {
 // rather than being put in a register first. All of those have to come before
 // the end of the block, and before what the address is made from is changed.
 fn find_foldable(
-    tac: &TacArena,
-    body: &[TacId],
+    air: &AirArena,
+    body: &[AirId],
     nr_uses: &HashMap<String, usize>,
     aliased: &HashSet<String>,
 ) -> HashSet<String> {
@@ -111,14 +111,14 @@ fn find_foldable(
     let mut addresses: HashMap<&str, Address> = HashMap::new();
     let mut nr_address_uses: HashMap<&str, usize> = HashMap::new();
 
-    for op in tac.ops(body) {
-        if let Some(name) = address_used(op).and_then(|p| pseudo_name(tac, p)) {
+    for op in air.ops(body) {
+        if let Some(name) = address_used(op).and_then(|p| pseudo_name(air, p)) {
             *nr_address_uses.entry(name).or_insert(0) += 1;
         }
     }
 
     for id in body {
-        let Some(op) = tac.op(*id) else {
+        let Some(op) = air.op(*id) else {
             // This is a label, so could be reached from somewhere else.
             addresses.clear();
             continue;
@@ -126,11 +126,11 @@ fn find_foldable(
 
         let mut vars = Vec::new();
         if let Op::AddPtr { lhs, rhs, .. } = op {
-            vars.extend(pseudo_name(tac, *lhs));
-            vars.extend(pseudo_name(tac, *rhs));
+            vars.extend(pseudo_name(air, *lhs));
+            vars.extend(pseudo_name(air, *rhs));
         }
 
-        if let Some(name) = address_used(op).and_then(|p| pseudo_name(tac, p))
+        if let Some(name) = address_used(op).and_then(|p| pseudo_name(air, p))
             && let Some(address) = addresses.get_mut(name)
         {
             vars.extend(&address.vars);
@@ -141,7 +141,7 @@ fn find_foldable(
             }
         }
 
-        let Some(dst) = op.target().and_then(|dst| pseudo_name(tac, dst))
+        let Some(dst) = op.target().and_then(|dst| pseudo_name(air, dst))
         else {
             if !op.jump_labels().is_empty() {
                 addresses.clear();
@@ -168,11 +168,11 @@ fn find_foldable(
 }
 
 // How many times each variable is read.
-fn count_uses(tac: &TacArena, body: &[TacId]) -> HashMap<String, usize> {
+fn count_uses(air: &AirArena, body: &[AirId]) -> HashMap<String, usize> {
     let mut nr_uses = HashMap::new();
-    for op in tac.ops(body) {
+    for op in air.ops(body) {
         for src in op.sources() {
-            if let Some(name) = pseudo_name(tac, src) {
+            if let Some(name) = pseudo_name(air, src) {
                 *nr_uses.entry(name.to_string()).or_insert(0) += 1;
             }
         }
@@ -182,11 +182,11 @@ fn count_uses(tac: &TacArena, body: &[TacId]) -> HashMap<String, usize> {
 
 // The variables which have to stay in memory, as they're used by address.
 fn aliased_variables(
-    tac: &TacArena,
-    params: &[TacId],
-    body: &[TacId],
+    air: &AirArena,
+    params: &[AirId],
+    body: &[AirId],
 ) -> HashSet<String> {
-    let mut aliased: Vec<TacId> = tac
+    let mut aliased: Vec<AirId> = air
         .ops(body)
         .filter_map(|op| match op {
             Op::GetAddr { src, .. } => Some(*src),
@@ -194,11 +194,11 @@ fn aliased_variables(
         })
         .collect();
 
-    if tac.keep_variables {
+    if air.keep_variables {
         let is_kept =
-            |id: &TacId| pseudo_name(tac, *id).is_some_and(|n| tac.is_kept(n));
+            |id: &AirId| pseudo_name(air, *id).is_some_and(|n| air.is_kept(n));
         aliased.extend(
-            tac.ops(body)
+            air.ops(body)
                 .flat_map(|op| op.sources().into_iter().chain(op.target()))
                 .chain(params.iter().copied())
                 .filter(is_kept),
@@ -207,7 +207,7 @@ fn aliased_variables(
 
     aliased
         .into_iter()
-        .filter_map(|id| pseudo_name(tac, id))
+        .filter_map(|id| pseudo_name(air, id))
         .map(str::to_string)
         .collect()
 }

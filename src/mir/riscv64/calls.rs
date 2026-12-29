@@ -26,7 +26,7 @@
 use super::lower::{MirGenerator, Place, is_in_memory};
 use super::mir::*;
 use crate::abi::abi;
-use crate::air::tac::{self, Tac, TacId};
+use crate::air::{self, Air, AirId};
 use crate::types::{
     BitField, TypeKind, TypeRef, alignment_of, as_base_type, has_pointer,
     is_fp_type, is_function_type, is_in_parts, is_scalar_type, is_signed,
@@ -264,10 +264,10 @@ impl MirGenerator<'_> {
 
     // Where something is in memory, making sure that all of its last word can
     // be read. That's already so for variables on the stack.
-    fn whole_words(&mut self, id: TacId, ty: &TypeRef) -> Address {
+    fn whole_words(&mut self, id: AirId, ty: &TypeRef) -> Address {
         let address = self.address_of(id);
         let is_local =
-            matches!(&self.tac[id], Tac::Operand(tac::Operand::Pseudo { .. }));
+            matches!(&self.air[id], Air::Operand(air::Operand::Pseudo { .. }));
         if is_local || (size_of(ty).is_multiple_of(8) && alignment_of(ty) >= 8)
         {
             return address;
@@ -321,7 +321,7 @@ impl MirGenerator<'_> {
     pub fn receive_params(
         &mut self,
         return_ty: &TypeRef,
-        params: &[TacId],
+        params: &[AirId],
         is_variadic: bool,
     ) {
         let mut assigner = self.assigner();
@@ -334,7 +334,7 @@ impl MirGenerator<'_> {
             self.function.return_ptr = Some(ptr);
         }
 
-        let passing: Vec<(TacId, TypeRef, Passing)> = params
+        let passing: Vec<(AirId, TypeRef, Passing)> = params
             .iter()
             .map(|param| {
                 let ty = self.operand_type(*param);
@@ -433,7 +433,7 @@ impl MirGenerator<'_> {
 
     // Puts part of a value which was passed in a register where it belongs.
     // There's always room for whole words.
-    fn receive(&mut self, dst: TacId, ty: &TypeRef, piece: &Piece, reg: Reg) {
+    fn receive(&mut self, dst: AirId, ty: &TypeRef, piece: &Piece, reg: Reg) {
         if is_in_memory(ty) {
             let address = self.address_of(dst).plus(piece.off);
             self.store(reg, address, piece.size);
@@ -452,10 +452,10 @@ impl MirGenerator<'_> {
     pub fn call(
         &mut self,
         ty: &TypeRef,
-        func: TacId,
-        args: &[TacId],
+        func: AirId,
+        args: &[AirId],
         nr_named: Option<usize>,
-        dst: Option<TacId>,
+        dst: Option<AirId>,
     ) {
         let mut assigner = self.assigner();
         // The caller always has to give somewhere to put the result.
@@ -500,8 +500,8 @@ impl MirGenerator<'_> {
         }
 
         // Either the name of a function, or a register which points to one.
-        let callee = match &self.tac[func] {
-            Tac::Operand(tac::Operand::Sym(ty, name))
+        let callee = match &self.air[func] {
+            Air::Operand(air::Operand::Sym(ty, name))
                 if is_function_type(ty) =>
             {
                 Callee::Sym(name.clone())
@@ -584,7 +584,7 @@ impl MirGenerator<'_> {
         }
     }
 
-    pub fn return_stmt(&mut self, ty: &TypeRef, value: Option<TacId>) {
+    pub fn return_stmt(&mut self, ty: &TypeRef, value: Option<AirId>) {
         let Some(value) = value else {
             self.emit(Op::Return(Vec::new()));
             return;
@@ -619,7 +619,7 @@ impl MirGenerator<'_> {
         self.emit(Op::Return(used));
     }
 
-    pub fn va_start(&mut self, list: TacId) {
+    pub fn va_start(&mut self, list: AirId) {
         let list = self.value(list);
         let mut address = self.incoming(0);
         address.off += self.function.extra_args;
@@ -629,7 +629,7 @@ impl MirGenerator<'_> {
     }
 
     // The arguments are all in order, whether they were in registers or not.
-    pub fn va_arg(&mut self, ty: &TypeRef, list: TacId, dst: TacId) {
+    pub fn va_arg(&mut self, ty: &TypeRef, list: AirId, dst: AirId) {
         let list = Address::new(self.value(list), 0);
         let mut next = self.int_pseudo();
         self.load_ptr(next, list.clone());

@@ -28,7 +28,7 @@ use super::*;
 use crate::tokenising::AtomicFn;
 
 // What a new value is made from the old one with.
-type Change<'c, 'a> = &'c mut dyn FnMut(&mut TacGenerator<'a>, TacId) -> TacId;
+type Change<'c, 'a> = &'c mut dyn FnMut(&mut AirGenerator<'a>, AirId) -> AirId;
 
 // The type which an instruction uses an object as, if there is one. It's the type
 // it already has, other than for floating point and structs.
@@ -44,16 +44,16 @@ fn is_plain_int(ty: &TypeRef) -> bool {
     is_int_type(ty) && !is_bool_type(ty) && !is_intcap_type(ty)
 }
 
-impl<'a> TacGenerator<'a> {
+impl<'a> AirGenerator<'a> {
     fn atomic(
         &mut self,
         op: AtomicOp,
         ty: &TypeRef,
-        ptr: TacId,
-        value: Option<TacId>,
-        expected: Option<TacId>,
+        ptr: AirId,
+        value: Option<AirId>,
+        expected: Option<AirId>,
         order: MemoryOrder,
-    ) -> TacId {
+    ) -> AirId {
         let dst = self.tmp_var(ty.clone());
         self.emit_op(Op::Atomic {
             op,
@@ -69,7 +69,7 @@ impl<'a> TacGenerator<'a> {
 
     // Something in memory which can be used as either of two types of the same
     // size, and its address.
-    fn shared_object(&mut self, ty: &TypeRef) -> (TacId, TacId) {
+    fn shared_object(&mut self, ty: &TypeRef) -> (AirId, AirId) {
         let object = Operand::Pseudo {
             ty: ty.clone(),
             name: self.tmp_name(),
@@ -82,10 +82,10 @@ impl<'a> TacGenerator<'a> {
 
     fn unit_value(
         &mut self,
-        value: TacId,
+        value: AirId,
         ty: &TypeRef,
         unit: &TypeRef,
-    ) -> TacId {
+    ) -> AirId {
         if ty == unit {
             return value;
         }
@@ -99,10 +99,10 @@ impl<'a> TacGenerator<'a> {
 
     fn object_value(
         &mut self,
-        src: TacId,
+        src: AirId,
         ty: &TypeRef,
         unit: &TypeRef,
-    ) -> TacId {
+    ) -> AirId {
         if ty == unit {
             return src;
         }
@@ -117,10 +117,10 @@ impl<'a> TacGenerator<'a> {
         &mut self,
         name: &str,
         ty: &TypeRef,
-        pointers: &[TacId],
+        pointers: &[AirId],
         orders: &[MemoryOrder],
         return_ty: TypeRef,
-    ) -> TacId {
+    ) -> AirId {
         let mut args =
             vec![self.integer(&long_type(false), size_of(ty) as u64)];
         args.extend(pointers);
@@ -134,10 +134,10 @@ impl<'a> TacGenerator<'a> {
 
     pub(super) fn atomic_load(
         &mut self,
-        ptr: TacId,
+        ptr: AirId,
         ty: &TypeRef,
         order: MemoryOrder,
-    ) -> TacId {
+    ) -> AirId {
         let ty = &unqualified_type(ty);
         if let Some(unit) = &unit_type(ty) {
             let op = AtomicOp::Load;
@@ -153,9 +153,9 @@ impl<'a> TacGenerator<'a> {
 
     pub(super) fn atomic_store(
         &mut self,
-        ptr: TacId,
+        ptr: AirId,
         ty: &TypeRef,
-        value: TacId,
+        value: AirId,
         order: MemoryOrder,
     ) {
         let ty = &unqualified_type(ty);
@@ -174,11 +174,11 @@ impl<'a> TacGenerator<'a> {
 
     fn atomic_exchange(
         &mut self,
-        ptr: TacId,
+        ptr: AirId,
         ty: &TypeRef,
-        value: TacId,
+        value: AirId,
         order: MemoryOrder,
-    ) -> TacId {
+    ) -> AirId {
         if let Some(unit) = &unit_type(ty) {
             let bits = self.unit_value(value, ty, unit);
             let op = AtomicOp::Exchange;
@@ -199,11 +199,11 @@ impl<'a> TacGenerator<'a> {
     // and whether that was the same.
     fn replace_if_same(
         &mut self,
-        ptr: TacId,
+        ptr: AirId,
         unit: &TypeRef,
-        expected: TacId,
-        value: TacId,
-    ) -> (TacId, TacId) {
+        expected: AirId,
+        value: AirId,
+    ) -> (AirId, AirId) {
         let seen = self.atomic(
             AtomicOp::CompareExchange,
             unit,
@@ -226,11 +226,11 @@ impl<'a> TacGenerator<'a> {
     // Replaces what's expected with what was there if they aren't the same.
     fn compare_exchange(
         &mut self,
-        ptr: TacId,
+        ptr: AirId,
         ty: &TypeRef,
-        expected_ptr: TacId,
-        value: TacId,
-    ) -> TacId {
+        expected_ptr: AirId,
+        value: AirId,
+    ) -> AirId {
         let Some(unit) = &unit_type(ty) else {
             let (new, new_address) = self.shared_object(ty);
             self.emit_copy(value, new);
@@ -250,7 +250,7 @@ impl<'a> TacGenerator<'a> {
         let new = self.unit_value(value, ty, unit);
         let (seen, is_same) = self.replace_if_same(ptr, unit, expected, new);
 
-        let end = self.tac.new_label();
+        let end = self.air.new_label();
         self.jump_when(is_same, true, end);
         let src = self.object_value(seen, ty, unit);
         self.emit_op(Op::Store {
@@ -266,12 +266,12 @@ impl<'a> TacGenerator<'a> {
     // the old value and the new one.
     fn atomic_change(
         &mut self,
-        ptr: TacId,
+        ptr: AirId,
         ty: &TypeRef,
         change: Change<'_, 'a>,
-    ) -> (TacId, TacId) {
+    ) -> (AirId, AirId) {
         let order = MemoryOrder::Relaxed;
-        let retry = self.tac.new_label();
+        let retry = self.air.new_label();
 
         let Some(unit) = &unit_type(ty) else {
             // What's expected is only written to by libatomic, as copying a long
@@ -307,12 +307,12 @@ impl<'a> TacGenerator<'a> {
     // added can have a larger type.
     fn atomic_add(
         &mut self,
-        ptr: TacId,
+        ptr: AirId,
         ty: &TypeRef,
         op: BinaryOp,
         by_ty: &TypeRef,
-        mut by: TacId,
-    ) -> TacId {
+        mut by: AirId,
+    ) -> AirId {
         let wide_ty = unsigned_type(size_of(by_ty).max(4));
         by = self.cast(by_ty, &wide_ty, by);
         if op == BinaryOp::Subtract {
@@ -328,8 +328,8 @@ impl<'a> TacGenerator<'a> {
         &mut self,
         op: BinaryOp,
         ty: &TypeRef,
-        ptr: TacId,
-    ) -> (TacId, TacId) {
+        ptr: AirId,
+    ) -> (AirId, AirId) {
         if is_plain_int(ty) {
             let one = self.integer(ty, 1);
             let old = self.atomic_add(ptr, ty, op, ty, one);
@@ -343,11 +343,11 @@ impl<'a> TacGenerator<'a> {
     pub(super) fn atomic_assign(
         &mut self,
         op: BinaryOp,
-        ptr: TacId,
+        ptr: AirId,
         ty: &TypeRef,
         [lhs_ty, rhs_ty, op_ty]: [&TypeRef; 3],
-        rhs: TacId,
-    ) -> TacId {
+        rhs: AirId,
+    ) -> AirId {
         let mut change = |this: &mut Self, old| {
             let lhs = this.cast(ty, lhs_ty, old);
             let result = this.binary(op, op_ty, lhs, rhs);
@@ -365,10 +365,10 @@ impl<'a> TacGenerator<'a> {
     fn atomic_fetch(
         &mut self,
         op: BinaryOp,
-        ptr: TacId,
+        ptr: AirId,
         ty: &TypeRef,
-        rhs: TacId,
-    ) -> TacId {
+        rhs: AirId,
+    ) -> AirId {
         let is_sum = matches!(op, BinaryOp::Add | BinaryOp::Subtract);
         if is_sum && is_plain_int(ty) {
             return self.atomic_add(ptr, ty, op, ty, rhs);
@@ -412,10 +412,10 @@ impl<'a> TacGenerator<'a> {
         result_ty: &TypeRef,
         function: AtomicFn,
         args: &[AstId],
-    ) -> TacId {
+    ) -> AirId {
         let (operands, orders) =
             args.split_at(args.len() - function.nr_orders());
-        let vals: Vec<TacId> = operands
+        let vals: Vec<AirId> = operands
             .iter()
             .map(|&arg| self.expr_and_convert(arg))
             .collect();

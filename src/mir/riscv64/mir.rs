@@ -21,7 +21,7 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
-use crate::air::tac::{AtomicOp, CapabilityOp};
+use crate::air::{AtomicOp, CapabilityOp};
 use crate::mir::data;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

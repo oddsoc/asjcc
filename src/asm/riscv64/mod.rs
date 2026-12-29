@@ -25,7 +25,7 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fmt::{Display, Formatter, Result, Write};
 
-use crate::air::tac::{AtomicOp, CapabilityOp};
+use crate::air::{AtomicOp, CapabilityOp};
 use crate::asm::syntax::{fmt_symbol, symbol_name, write_data, write_insts};
 use crate::mir::data::{Object, is_purecap};
 use crate::mir::riscv64::mir::*;

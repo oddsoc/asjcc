@@ -25,27 +25,26 @@ mod division;
 
 use super::constant_folding::int_constant;
 use super::is_volatile_access;
-use crate::air::tac::*;
+use crate::air::*;
 use crate::ast::BinaryOp;
-use crate::types::*;
 
 struct Simplifier<'a> {
-    tac: &'a mut TacArena,
-    body: Vec<TacId>,
+    air: &'a mut AirArena,
+    body: Vec<AirId>,
 }
 
 impl Simplifier<'_> {
     fn emit(&mut self, op: Op) {
-        let id = self.tac.alloc(Tac::Op(op));
+        let id = self.air.alloc(Air::Op(op));
         self.body.push(id);
     }
 
-    fn integer(&mut self, ty: &TypeRef, value: u64) -> TacId {
+    fn integer(&mut self, ty: &TypeRef, value: u64) -> AirId {
         let ty = unqualified_type(ty);
-        self.tac.alloc(Tac::Operand(Operand::Integer { ty, value }))
+        self.air.alloc(Air::Operand(Operand::Integer { ty, value }))
     }
 
-    fn copy_constant(&mut self, ty: &TypeRef, value: u64, dst: TacId) {
+    fn copy_constant(&mut self, ty: &TypeRef, value: u64, dst: AirId) {
         let src = self.integer(ty, value);
         self.emit(Op::Copy { src, dst });
     }
@@ -54,9 +53,9 @@ impl Simplifier<'_> {
         &mut self,
         op: BinaryOp,
         ty: &TypeRef,
-        lhs: TacId,
+        lhs: AirId,
         value: u64,
-        dst: TacId,
+        dst: AirId,
     ) {
         let (ty, rhs) = (ty.clone(), self.integer(ty, value));
         self.emit(Op::Binary {
@@ -68,10 +67,10 @@ impl Simplifier<'_> {
         });
     }
 
-    fn tmp(&mut self, ty: &TypeRef) -> TacId {
-        let name = format!(".simpler.{}", self.tac.arena.len());
+    fn tmp(&mut self, ty: &TypeRef) -> AirId {
+        let name = format!(".simpler.{}", self.air.arena.len());
         let tmp = Operand::pseudo(unqualified_type(ty), name);
-        self.tac.alloc(Tac::Operand(tmp))
+        self.air.alloc(Air::Operand(tmp))
     }
 
     // Shifting rounds down, but division rounds towards zero. Adding one less than
@@ -80,9 +79,9 @@ impl Simplifier<'_> {
         &mut self,
         op: BinaryOp,
         ty: &TypeRef,
-        lhs: TacId,
+        lhs: AirId,
         divisor: u64,
-        dst: TacId,
+        dst: AirId,
     ) {
         let last_bit = size_of(ty) as u64 * 8 - 1;
         let (sign, bias, sum) = (self.tmp(ty), self.tmp(ty), self.tmp(ty));
@@ -118,9 +117,9 @@ impl Simplifier<'_> {
         &mut self,
         op: BinaryOp,
         ty: &TypeRef,
-        lhs: TacId,
+        lhs: AirId,
         value: u64,
-        dst: TacId,
+        dst: AirId,
     ) -> bool {
         use BinaryOp::*;
 
@@ -164,7 +163,7 @@ impl Simplifier<'_> {
     }
 
     // Does the same as an instruction in a simpler way, if there is one.
-    fn replace(&mut self, id: TacId) -> bool {
+    fn replace(&mut self, id: AirId) -> bool {
         let Some(Op::Binary {
             op,
             ty,
@@ -172,9 +171,9 @@ impl Simplifier<'_> {
             rhs,
             dst,
         }) = self
-            .tac
+            .air
             .op(id)
-            .filter(|op| !is_volatile_access(self.tac, op))
+            .filter(|op| !is_volatile_access(self.air, op))
             .cloned()
         else {
             return false;
@@ -183,7 +182,7 @@ impl Simplifier<'_> {
             return false;
         }
 
-        if let Some(value) = int_constant(self.tac, rhs) {
+        if let Some(value) = int_constant(self.air, rhs) {
             return self.simplify(op, &ty, lhs, value, dst);
         }
 
@@ -196,7 +195,7 @@ impl Simplifier<'_> {
                 | BinaryOp::Or
                 | BinaryOp::Xor
         );
-        match int_constant(self.tac, lhs) {
+        match int_constant(self.air, lhs) {
             Some(value) if is_commutative => {
                 if !self.simplify(op, &ty, rhs, value, dst) {
                     self.with_constant(op, &ty, rhs, value, dst);
@@ -209,9 +208,9 @@ impl Simplifier<'_> {
 }
 
 // This makes new variables if it changes anything.
-pub fn run(tac: &mut TacArena, body: &mut Vec<TacId>) -> bool {
+pub fn run(air: &mut AirArena, body: &mut Vec<AirId>) -> bool {
     let mut simplifier = Simplifier {
-        tac,
+        air,
         body: Vec::with_capacity(body.len()),
     };
     let mut changed = false;

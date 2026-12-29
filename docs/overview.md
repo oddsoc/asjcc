@@ -10,7 +10,7 @@ A file goes through these stages in order:
 | Tokenising | `src/tokenising.rs`, `src/token.rs` | [tokenising.md](tokenising.md) |
 | Parsing | `src/parsing.rs`, `src/ast.rs`, `src/symtab.rs` | [parsing.md](parsing.md) |
 | Type checking and analysis | `src/types.rs`, `src/semantics.rs`, `src/expr.rs` | [semantics.md](semantics.md) |
-| AIR, the three-address code | `src/air/tac.rs`, `src/air/ssa.rs` | [air.md](air.md) |
+| AIR, the three-address code | `src/air.rs`, `src/air/ssa.rs` | [air.md](air.md) |
 | Optimisation | `src/air/optimise.rs`, `src/air/optimise/`, `src/air/inline.rs` | [optimisation.md](optimisation.md) |
 | MIR, close to machine code | `src/mir/` | [mir.md](mir.md) |
 | Assembly | `src/asm/` | with each backend |

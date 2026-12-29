@@ -28,9 +28,8 @@ use super::{
     VarId, Vars, changes_memory, is_interchangeable, is_volatile_access,
 };
 use crate::air::cfg;
-use crate::air::tac::*;
+use crate::air::*;
 use crate::ast::BinaryOp;
-use crate::types::*;
 
 #[derive(PartialEq, Eq, Hash)]
 enum Kind {
@@ -62,12 +61,12 @@ struct Expression {
 
 impl Expression {
     fn new(
-        tac: &TacArena,
+        air: &AirArena,
         vars: &Vars,
         op: &Op,
         nr_changes: usize,
     ) -> Option<Self> {
-        if is_volatile_access(tac, op) {
+        if is_volatile_access(air, op) {
             return None;
         }
 
@@ -76,7 +75,7 @@ impl Expression {
             // it's usually part of a jump.
             _ if op.is_comparison() => return None,
             Op::Unary { op, src, .. } => {
-                (Kind::Unary(*op), Some(tac.operand_type(*src)))
+                (Kind::Unary(*op), Some(air.operand_type(*src)))
             }
             Op::Binary { op, ty, .. } => (Kind::Binary(*op), Some(ty.clone())),
             Op::AddPtr { scale, .. } => (Kind::AddPtr(*scale), None),
@@ -94,7 +93,7 @@ impl Expression {
             _ => op
                 .sources()
                 .into_iter()
-                .map(|src| fixed_value(tac, vars, src))
+                .map(|src| fixed_value(air, vars, src))
                 .collect::<Option<_>>()?,
         };
 
@@ -102,20 +101,20 @@ impl Expression {
             kind,
             operands,
             from: from.as_ref().map(shape_of),
-            to: shape_of(&tac.operand_type(op.target()?)),
+            to: shape_of(&air.operand_type(op.target()?)),
         })
     }
 
     // What would read back something which was just stored, and what it would get.
     fn stored(
-        tac: &TacArena,
+        air: &AirArena,
         vars: &Vars,
         op: &Op,
         nr_changes: usize,
-    ) -> Option<(Self, TacId)> {
+    ) -> Option<(Self, AirId)> {
         let (kind, operands, ty, src) = match op {
             Op::Store { ty, src, dst } => {
-                let ptr = fixed_value(tac, vars, *dst)?;
+                let ptr = fixed_value(air, vars, *dst)?;
                 (Kind::Load(nr_changes), vec![ptr], ty, *src)
             }
             Op::CopyToOffset { ty, src, dst, off } => {
@@ -124,10 +123,10 @@ impl Expression {
             }
             _ => return None,
         };
-        fixed_value(tac, vars, src)?;
+        fixed_value(air, vars, src)?;
 
-        if is_volatile_access(tac, op)
-            || !is_interchangeable(&tac.operand_type(src), ty)
+        if is_volatile_access(air, op)
+            || !is_interchangeable(&air.operand_type(src), ty)
         {
             return None;
         }
@@ -145,8 +144,8 @@ impl Expression {
 
 // The value of an operand, unless it's in memory, which could be different the
 // next time.
-fn fixed_value(tac: &TacArena, vars: &Vars, id: TacId) -> Option<Value> {
-    value_of(tac, vars, id).filter(|value| match value {
+fn fixed_value(air: &AirArena, vars: &Vars, id: AirId) -> Option<Value> {
+    value_of(air, vars, id).filter(|value| match value {
         Value::Var(var) => vars.values.contains(*var),
         Value::Const(_) => true,
     })
@@ -155,22 +154,22 @@ fn fixed_value(tac: &TacArena, vars: &Vars, id: TacId) -> Option<Value> {
 // Uses the result of an instruction again if a later one in the same block does the
 // same thing. Keeping results for longer than that takes registers from other
 // things.
-pub fn run(tac: &mut TacArena, body: &[TacId], vars: &Vars) -> bool {
+pub fn run(air: &mut AirArena, body: &[AirId], vars: &Vars) -> bool {
     let mut changed = false;
     let mut nr_changes = 0;
 
-    for block in cfg::build(tac, body) {
-        let mut results: HashMap<Expression, TacId> = HashMap::new();
+    for block in cfg::build(air, body) {
+        let mut results: HashMap<Expression, AirId> = HashMap::new();
 
         for id in &body[block.ops] {
-            let Some(op) = tac.op(*id) else {
+            let Some(op) = air.op(*id) else {
                 continue;
             };
             if changes_memory(vars, op) {
                 nr_changes += 1;
             }
             if let Some((expression, src)) =
-                Expression::stored(tac, vars, op, nr_changes)
+                Expression::stored(air, vars, op, nr_changes)
             {
                 results.insert(expression, src);
             }
@@ -179,13 +178,13 @@ pub fn run(tac: &mut TacArena, body: &[TacId], vars: &Vars) -> bool {
             else {
                 continue;
             };
-            let Some(expression) = Expression::new(tac, vars, op, nr_changes)
+            let Some(expression) = Expression::new(air, vars, op, nr_changes)
             else {
                 continue;
             };
 
             if let Some(src) = results.get(&expression) {
-                tac.arena[id.0] = Tac::Op(Op::Copy { src: *src, dst });
+                air.arena[id.0] = Air::Op(Op::Copy { src: *src, dst });
                 changed = true;
             } else {
                 results.insert(expression, dst);

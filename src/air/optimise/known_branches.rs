@@ -30,10 +30,9 @@ use super::constant_folding::{
 use super::copy_propagation::Value;
 use super::{VarId, Vars};
 use crate::air::cfg::{self, Block};
-use crate::air::tac::*;
+use crate::air::*;
 use crate::ast::BinaryOp;
 use crate::flow;
-use crate::types::*;
 
 // The ways round that two values could be, with a bit for each.
 type Orders = u8;
@@ -55,12 +54,12 @@ struct Fact {
 
 impl Fact {
     fn new(
-        tac: &TacArena,
+        air: &AirArena,
         vars: &Vars,
         op: BinaryOp,
         ty: &TypeRef,
-        lhs: TacId,
-        rhs: TacId,
+        lhs: AirId,
+        rhs: AirId,
     ) -> Option<Self> {
         if is_fp_type(ty) || is_in_parts(ty) {
             return None;
@@ -68,7 +67,7 @@ impl Fact {
 
         // The operands can have different signs from the comparison.
         let signed = is_signed(ty);
-        let value = |id: TacId| match int_constant(tac, id) {
+        let value = |id: AirId| match int_constant(air, id) {
             Some(value) => {
                 Some(Value::Const(extend(value, size_of(ty), signed)))
             }
@@ -150,7 +149,7 @@ fn swap(orders: Orders) -> Orders {
 struct Facts<'a> {
     vars: &'a Vars,
     // The instruction which sets each value.
-    set_by: Vec<Option<TacId>>,
+    set_by: Vec<Option<AirId>>,
     idoms: Vec<usize>,
     // What has to be true to go from the block before to this one.
     entering: Vec<Option<Fact>>,
@@ -158,14 +157,14 @@ struct Facts<'a> {
 
 impl<'a> Facts<'a> {
     fn new(
-        tac: &TacArena,
-        body: &[TacId],
+        air: &AirArena,
+        body: &[AirId],
         vars: &'a Vars,
         blocks: &[Block],
     ) -> Self {
         let mut set_by = vec![None; vars.len()];
         for id in body {
-            let dst = tac.op(*id).and_then(|op| op.target());
+            let dst = air.op(*id).and_then(|op| op.target());
             if let Some(var) = dst.and_then(|dst| vars.value(dst)) {
                 set_by[var] = Some(*id);
             }
@@ -178,15 +177,15 @@ impl<'a> Facts<'a> {
             entering: Vec::new(),
         };
         facts.entering = (0..blocks.len())
-            .map(|idx| facts.find_entering(tac, body, blocks, idx))
+            .map(|idx| facts.find_entering(air, body, blocks, idx))
             .collect();
         facts
     }
 
     fn find_entering(
         &self,
-        tac: &TacArena,
-        body: &[TacId],
+        air: &AirArena,
+        body: &[AirId],
         blocks: &[Block],
         idx: usize,
     ) -> Option<Fact> {
@@ -194,7 +193,7 @@ impl<'a> Facts<'a> {
             return None;
         };
         let Op::JumpIf { expr, when, label } =
-            tac.op(body[blocks[pred].ops.end - 1])?
+            air.op(body[blocks[pred].ops.end - 1])?
         else {
             return None;
         };
@@ -203,9 +202,9 @@ impl<'a> Facts<'a> {
             return None;
         }
 
-        let fact = self.test(tac, *expr)?;
+        let fact = self.test(air, *expr)?;
         let is_jump =
-            tac.label(body[blocks[idx].ops.start]) == tac.label(*label);
+            air.label(body[blocks[idx].ops.start]) == air.label(*label);
         Some(if is_jump == *when {
             fact
         } else {
@@ -214,14 +213,14 @@ impl<'a> Facts<'a> {
     }
 
     // What it means for a value not to be zero.
-    fn test(&self, tac: &TacArena, id: TacId) -> Option<Fact> {
+    fn test(&self, air: &AirArena, id: AirId) -> Option<Fact> {
         let var = self.vars.value(id)?;
-        let op = self.set_by[var].and_then(|id| tac.op(id));
+        let op = self.set_by[var].and_then(|id| air.op(id));
 
         match op {
-            Some(op) if op.is_comparison() => self.comparison(tac, op),
+            Some(op) if op.is_comparison() => self.comparison(air, op),
             _ => {
-                let ty = tac.operand_type(id);
+                let ty = air.operand_type(id);
                 (!is_fp_type(&ty) && !is_in_parts(&ty)).then_some(Fact {
                     lhs: var,
                     rhs: Value::Const(0),
@@ -233,17 +232,17 @@ impl<'a> Facts<'a> {
     }
 
     // What it means for a comparison to be true.
-    fn comparison(&self, tac: &TacArena, op: &Op) -> Option<Fact> {
+    fn comparison(&self, air: &AirArena, op: &Op) -> Option<Fact> {
         match op {
             Op::Unary {
                 op: UnaryOp::Not,
                 src,
                 ..
-            } => self.test(tac, *src).map(Fact::opposite),
+            } => self.test(air, *src).map(Fact::opposite),
             Op::Binary {
                 op, ty, lhs, rhs, ..
             } if op.is_comparison() => {
-                Fact::new(tac, self.vars, *op, ty, *lhs, *rhs)
+                Fact::new(air, self.vars, *op, ty, *lhs, *rhs)
             }
             _ => None,
         }
@@ -276,33 +275,33 @@ impl<'a> Facts<'a> {
 
 // Answers tests using those which always come before them.
 fn answer_tests(
-    tac: &mut TacArena,
-    body: &[TacId],
+    air: &mut AirArena,
+    body: &[AirId],
     vars: &Vars,
     blocks: &[Block],
 ) -> bool {
-    let facts = Facts::new(tac, body, vars, blocks);
+    let facts = Facts::new(air, body, vars, blocks);
     let mut changed = false;
 
     for (idx, block) in blocks.iter().enumerate() {
         for id in &body[block.ops.clone()] {
-            let Some(op) = tac.op(*id) else {
+            let Some(op) = air.op(*id) else {
                 continue;
             };
             let test = match op {
-                Op::JumpIf { expr, .. } => facts.test(tac, *expr),
-                _ => facts.comparison(tac, op),
+                Op::JumpIf { expr, .. } => facts.test(air, *expr),
+                _ => facts.comparison(air, op),
             };
             let Some(answer) = test.and_then(|test| facts.answer(idx, test))
             else {
                 continue;
             };
 
-            let src = tac.alloc(Tac::Operand(Operand::Integer {
+            let src = air.alloc(Air::Operand(Operand::Integer {
                 ty: int_type(true),
                 value: answer as u64,
             }));
-            match tac.op_mut(*id).unwrap() {
+            match air.op_mut(*id).unwrap() {
                 Op::JumpIf { expr, .. } => *expr = src,
                 op => {
                     let dst = op.target().unwrap();
@@ -316,13 +315,13 @@ fn answer_tests(
 }
 
 struct Skipper<'a> {
-    tac: &'a mut TacArena,
+    air: &'a mut AirArena,
     vars: &'a Vars,
     // The constants which values are set to, as those for a phi are kept in
     // variables.
-    constants: HashMap<VarId, TacId>,
+    constants: HashMap<VarId, AirId>,
     // What's in each block now.
-    contents: Vec<Vec<TacId>>,
+    contents: Vec<Vec<AirId>>,
 }
 
 impl Skipper<'_> {
@@ -330,14 +329,14 @@ impl Skipper<'_> {
     // would carry on. It has to do nothing else.
     fn find_target(
         &mut self,
-        ops: &[TacId],
-        dst: TacId,
-        value: TacId,
-    ) -> Option<Option<TacId>> {
+        ops: &[AirId],
+        dst: AirId,
+        value: AirId,
+    ) -> Option<Option<AirId>> {
         let mut known = vec![(self.vars.value(dst)?, value)];
 
         for id in ops {
-            let mut op = self.tac.op(*id)?.clone();
+            let mut op = self.air.op(*id)?.clone();
             for src in op.sources_mut() {
                 let var = self.vars.get(*src);
                 if let Some((_, value)) =
@@ -347,11 +346,11 @@ impl Skipper<'_> {
                 }
             }
 
-            let value = match (fold(self.tac, &op), &op) {
+            let value = match (fold(self.air, &op), &op) {
                 (Folded::Jump(target), _) => return Some(target),
                 (Folded::Value(value), _) => {
-                    let ty = self.tac.operand_type(op.target()?);
-                    new_operand(self.tac, value, ty)
+                    let ty = self.air.operand_type(op.target()?);
+                    new_operand(self.air, value, ty)
                 }
                 (Folded::No, Op::Copy { src, .. })
                     if self.vars.get(*src).is_none() =>
@@ -366,12 +365,12 @@ impl Skipper<'_> {
     }
 
     fn label_of(&self, idx: usize) -> Option<usize> {
-        self.tac.label(*self.contents[idx].first()?)
+        self.air.label(*self.contents[idx].first()?)
     }
 
-    fn label_block(&mut self, idx: usize) -> TacId {
+    fn label_block(&mut self, idx: usize) -> AirId {
         if self.label_of(idx).is_none() {
-            let label = self.tac.new_label();
+            let label = self.air.new_label();
             self.contents[idx].insert(0, label);
         }
         self.contents[idx][0]
@@ -387,11 +386,11 @@ impl Skipper<'_> {
     ) -> Option<()> {
         let last = *self.contents[from].last()?;
         let old = self.label_of(skipped);
-        let old_targets = cfg::jump_targets(self.tac, last);
+        let old_targets = cfg::jump_targets(self.air, last);
         let is_jump = old_targets.iter().any(|label| Some(*label) == old);
         let is_next = from + 1 == skipped
             && !matches!(
-                self.tac.op(last),
+                self.air.op(last),
                 Some(Op::Jump(_) | Op::Switch { .. } | Op::Return(..))
             );
         if !is_jump && !is_next {
@@ -402,14 +401,14 @@ impl Skipper<'_> {
         let from_label = self.label_of(from).map(|_| self.contents[from][0]);
         let mut phis = Vec::new();
         for id in &self.contents[to] {
-            if let Some(Op::Phi { srcs, dst }) = self.tac.op(*id) {
+            if let Some(Op::Phi { srcs, dst }) = self.air.op(*id) {
                 // Falling through after a jump would be from another block.
                 if is_next && !old_targets.is_empty() {
                     return None;
                 }
                 let is_from = |label: Option<usize>| {
                     srcs.iter()
-                        .find(|(id, _)| self.tac.label(*id) == label)
+                        .find(|(id, _)| self.air.label(*id) == label)
                         .map(|(_, src)| *src)
                 };
                 if is_from(self.label_of(from)).is_some() {
@@ -421,21 +420,21 @@ impl Skipper<'_> {
             }
         }
         for (id, phi) in phis {
-            self.tac.arena[id.0] = Tac::Op(phi);
+            self.air.arena[id.0] = Air::Op(phi);
         }
 
         let target = self.label_block(to);
         if is_jump {
-            let mut op = self.tac.op(last)?.clone();
+            let mut op = self.air.op(last)?.clone();
             for label in op.jump_labels_mut() {
-                if self.tac.label(*label) == old {
+                if self.air.label(*label) == old {
                     *label = target;
                 }
             }
-            self.tac.arena[last.0] = Tac::Op(op);
+            self.air.arena[last.0] = Air::Op(op);
         }
         if is_next {
-            let jump = self.tac.alloc(Tac::Op(Op::Jump(target)));
+            let jump = self.air.alloc(Air::Op(Op::Jump(target)));
             self.contents[from].push(jump);
         }
         Some(())
@@ -446,10 +445,10 @@ impl Skipper<'_> {
         let [_, jump] = self.contents[idx][..] else {
             return false;
         };
-        let Some(Op::Jump(label)) = self.tac.op(jump) else {
+        let Some(Op::Jump(label)) = self.air.op(jump) else {
             return false;
         };
-        let label = self.tac.label(*label);
+        let label = self.air.label(*label);
         let to =
             (0..self.contents.len()).find(|to| self.label_of(*to) == label);
 
@@ -458,7 +457,7 @@ impl Skipper<'_> {
             // One which would need another jump may as well keep this one.
             let is_after_test = from + 1 == idx
                 && self.contents[*from].last().is_some_and(|id| {
-                    !cfg::jump_targets(self.tac, *id).is_empty()
+                    !cfg::jump_targets(self.air, *id).is_empty()
                 });
             if let Some(to) = to
                 && to != idx
@@ -477,7 +476,7 @@ impl Skipper<'_> {
         let [_, phi, rest @ ..] = &ops[..] else {
             return false;
         };
-        let Some(Op::Phi { srcs, dst }) = self.tac.op(*phi).cloned() else {
+        let Some(Op::Phi { srcs, dst }) = self.air.op(*phi).cloned() else {
             return false;
         };
         let blocks: Vec<Option<usize>> = (0..self.contents.len())
@@ -499,10 +498,10 @@ impl Skipper<'_> {
                 continue;
             };
             let to = match target {
-                Some(label) => find(self.tac.label(label)),
+                Some(label) => find(self.air.label(label)),
                 None => Some(idx + 1),
             };
-            if let (Some(from), Some(to)) = (find(self.tac.label(from)), to)
+            if let (Some(from), Some(to)) = (find(self.air.label(from)), to)
                 && to != idx
                 && to < self.contents.len()
             {
@@ -515,8 +514,8 @@ impl Skipper<'_> {
 
 // Skips tests of what the block before has just decided.
 fn skip_tests(
-    tac: &mut TacArena,
-    body: &mut Vec<TacId>,
+    air: &mut AirArena,
+    body: &mut Vec<AirId>,
     vars: &Vars,
     blocks: &[Block],
 ) -> bool {
@@ -530,7 +529,7 @@ fn skip_tests(
     // Whether what a block sets is used by any other.
     let mut set_in = vec![None; vars.len()];
     for (idx, block) in blocks.iter().enumerate() {
-        for op in tac.ops(&body[block.ops.clone()]) {
+        for op in air.ops(&body[block.ops.clone()]) {
             if let Some(var) = op.target().and_then(|dst| vars.get(dst)) {
                 set_in[var] = Some(idx);
             }
@@ -538,7 +537,7 @@ fn skip_tests(
     }
     let mut is_used_after = vec![false; blocks.len()];
     for (idx, block) in blocks.iter().enumerate() {
-        for op in tac.ops(&body[block.ops.clone()]) {
+        for op in air.ops(&body[block.ops.clone()]) {
             for var in op.sources().into_iter().filter_map(|id| vars.get(id)) {
                 if let Some(setter) = set_in[var]
                     && setter != idx
@@ -549,7 +548,7 @@ fn skip_tests(
         }
     }
 
-    let constants = tac
+    let constants = air
         .ops(body)
         .filter_map(|op| match op {
             Op::Copy { src, dst } if vars.get(*src).is_none() => {
@@ -563,7 +562,7 @@ fn skip_tests(
         .map(|block| body[block.ops.clone()].to_vec())
         .collect();
     let mut skipper = Skipper {
-        tac,
+        air,
         vars,
         constants,
         contents,
@@ -578,13 +577,13 @@ fn skip_tests(
 
     if changed {
         *body = skipper.contents.concat();
-        cfg::remove_unreachable_blocks(tac, body);
+        cfg::remove_unreachable_blocks(air, body);
     }
     changed
 }
 
-pub fn run(tac: &mut TacArena, body: &mut Vec<TacId>, vars: &Vars) -> bool {
-    let blocks = cfg::build(tac, body);
-    let changed = answer_tests(tac, body, vars, &blocks);
-    skip_tests(tac, body, vars, &blocks) || changed
+pub fn run(air: &mut AirArena, body: &mut Vec<AirId>, vars: &Vars) -> bool {
+    let blocks = cfg::build(air, body);
+    let changed = answer_tests(air, body, vars, &blocks);
+    skip_tests(air, body, vars, &blocks) || changed
 }

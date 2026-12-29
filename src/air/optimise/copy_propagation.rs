@@ -25,9 +25,8 @@ use std::collections::{HashMap, HashSet};
 
 use super::{VarId, Vars, is_interchangeable, is_volatile_access};
 use crate::air::cfg;
-use crate::air::tac::*;
+use crate::air::*;
 use crate::bitset::BitSet;
-use crate::types::*;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Value {
@@ -39,7 +38,7 @@ pub(super) enum Value {
 // than one place.
 struct Copies {
     ids: HashMap<(VarId, Value), usize>,
-    srcs: Vec<TacId>,
+    srcs: Vec<AirId>,
     by_dst: Vec<Vec<usize>>,
     // Those which stop being true when a variable is changed.
     by_var: Vec<Vec<usize>>,
@@ -48,18 +47,18 @@ struct Copies {
 }
 
 pub(super) fn value_of(
-    tac: &TacArena,
+    air: &AirArena,
     vars: &Vars,
-    id: TacId,
+    id: AirId,
 ) -> Option<Value> {
-    match &tac[id] {
-        Tac::Operand(Operand::Integer { value, .. }) => {
+    match &air[id] {
+        Air::Operand(Operand::Integer { value, .. }) => {
             Some(Value::Const(*value))
         }
-        Tac::Operand(Operand::Float(value)) => {
+        Air::Operand(Operand::Float(value)) => {
             Some(Value::Const(value.to_bits() as u64))
         }
-        Tac::Operand(Operand::Double(value)) => {
+        Air::Operand(Operand::Double(value)) => {
             Some(Value::Const(value.to_bits()))
         }
         _ => vars.get(id).map(Value::Var),
@@ -67,35 +66,35 @@ pub(super) fn value_of(
 }
 
 fn copy_of(
-    tac: &TacArena,
+    air: &AirArena,
     vars: &Vars,
     op: &Op,
-) -> Option<(VarId, Value, TacId)> {
+) -> Option<(VarId, Value, AirId)> {
     let Op::Copy { src, dst, .. } = op else {
         return None;
     };
 
-    if is_volatile_access(tac, op) {
+    if is_volatile_access(air, op) {
         return None;
     }
 
-    if !is_interchangeable(&tac.operand_type(*src), &tac.operand_type(*dst)) {
+    if !is_interchangeable(&air.operand_type(*src), &air.operand_type(*dst)) {
         return None;
     }
 
-    Some((vars.get(*dst)?, value_of(tac, vars, *src)?, *src))
+    Some((vars.get(*dst)?, value_of(air, vars, *src)?, *src))
 }
 
 impl Copies {
-    fn new(tac: &TacArena, body: &[TacId], vars: &Vars) -> Self {
+    fn new(air: &AirArena, body: &[AirId], vars: &Vars) -> Self {
         let mut ids: HashMap<(VarId, Value), usize> = HashMap::new();
         let mut srcs = Vec::new();
         let mut by_dst = vec![Vec::new(); vars.len()];
         let mut by_var = vec![Vec::new(); vars.len()];
         let mut aliased = Vec::new();
 
-        for op in tac.ops(body) {
-            let Some((dst, value, src)) = copy_of(tac, vars, op) else {
+        for op in air.ops(body) {
+            let Some((dst, value, src)) = copy_of(air, vars, op) else {
                 continue;
             };
             if ids.contains_key(&(dst, value)) {
@@ -145,12 +144,12 @@ impl Copies {
 
     fn update(
         &self,
-        tac: &TacArena,
+        air: &AirArena,
         vars: &Vars,
         op: &Op,
         reaching: &mut BitSet,
     ) {
-        let copy = copy_of(tac, vars, op);
+        let copy = copy_of(air, vars, op);
 
         if let Some((dst, value, _)) = copy
             && self.is_redundant(reaching, dst, value)
@@ -180,7 +179,7 @@ impl Copies {
         }
     }
 
-    fn replacement(&self, reaching: &BitSet, var: VarId) -> Option<TacId> {
+    fn replacement(&self, reaching: &BitSet, var: VarId) -> Option<AirId> {
         self.by_dst[var]
             .iter()
             .find(|copy| reaching.contains(**copy))
@@ -190,8 +189,8 @@ impl Copies {
 
 // Finds which copies always hold at the start of each block.
 fn find_reaching(
-    tac: &TacArena,
-    body: &[TacId],
+    air: &AirArena,
+    body: &[AirId],
     vars: &Vars,
     copies: &Copies,
     blocks: &[cfg::Block],
@@ -216,8 +215,8 @@ fn find_reaching(
             }
 
             let mut reaching = starts[idx].clone();
-            for op in tac.ops(&body[block.ops.clone()]) {
-                copies.update(tac, vars, op, &mut reaching);
+            for op in air.ops(&body[block.ops.clone()]) {
+                copies.update(air, vars, op, &mut reaching);
             }
 
             if reaching != ends[idx] {
@@ -234,22 +233,22 @@ fn find_reaching(
 #[derive(Clone, Copy, PartialEq)]
 enum Same {
     Unknown,
-    As(TacId),
+    As(AirId),
     Nothing,
 }
 
 // Finds what each value is the same as, for those which are set by copies and
 // phis. Phis can depend on what comes after them in a loop, so to begin with
 // anything which hasn't been seen is taken to be whatever's needed.
-fn find_same(tac: &TacArena, body: &[TacId], vars: &Vars) -> Vec<Same> {
+fn find_same(air: &AirArena, body: &[AirId], vars: &Vars) -> Vec<Same> {
     let mut same = vec![Same::Nothing; vars.len()];
-    let mut to_check: Vec<(VarId, Vec<TacId>, TacId)> = Vec::new();
+    let mut to_check: Vec<(VarId, Vec<AirId>, AirId)> = Vec::new();
 
-    for (idx, block) in cfg::build(tac, body).into_iter().enumerate() {
+    for (idx, block) in cfg::build(air, body).into_iter().enumerate() {
         // The first block can also be reached by calling the function.
         let nr_preds = block.preds.len() + (idx == 0) as usize;
 
-        for op in tac.ops(&body[block.ops.clone()]) {
+        for op in air.ops(&body[block.ops.clone()]) {
             let (srcs, dst) = match op {
                 Op::Copy { src, dst, .. } => (vec![*src], *dst),
                 // One of the blocks before this might not have a value for it.
@@ -281,7 +280,7 @@ fn find_same(tac: &TacArena, body: &[TacId], vars: &Vars) -> Vec<Same> {
                     Some(Same::As(src)) => src,
                     Some(Same::Nothing) | None => *src,
                 };
-                let value = value_of(tac, vars, src);
+                let value = value_of(air, vars, src);
                 let is_value = match value {
                     Some(Value::Var(src)) => vars.values.contains(src),
                     Some(Value::Const(_)) => true,
@@ -293,7 +292,7 @@ fn find_same(tac: &TacArena, body: &[TacId], vars: &Vars) -> Vec<Same> {
 
                 found = match found {
                     Same::Unknown if is_value => Same::As(src),
-                    Same::As(other) if value_of(tac, vars, other) == value => {
+                    Same::As(other) if value_of(air, vars, other) == value => {
                         found
                     }
                     _ => Same::Nothing,
@@ -305,8 +304,8 @@ fn find_same(tac: &TacArena, body: &[TacId], vars: &Vars) -> Vec<Same> {
 
             if let Same::As(src) = found
                 && !is_interchangeable(
-                    &tac.operand_type(src),
-                    &tac.operand_type(*dst),
+                    &air.operand_type(src),
+                    &air.operand_type(*dst),
                 )
             {
                 found = Same::Nothing;
@@ -315,7 +314,7 @@ fn find_same(tac: &TacArena, body: &[TacId], vars: &Vars) -> Vec<Same> {
             // It can only be wrong about a phi once, so that this always ends.
             let is_same = match (same[*var], found) {
                 (Same::As(old), Same::As(new)) => {
-                    value_of(tac, vars, old) == value_of(tac, vars, new)
+                    value_of(air, vars, old) == value_of(air, vars, new)
                 }
                 (old, new) => old == new,
             };
@@ -335,18 +334,18 @@ fn find_same(tac: &TacArena, body: &[TacId], vars: &Vars) -> Vec<Same> {
 // Copies of constants and of other values are true wherever they can be used, so
 // they're replaced everywhere at once.
 fn replace_values(
-    tac: &mut TacArena,
-    body: &mut Vec<TacId>,
+    air: &mut AirArena,
+    body: &mut Vec<AirId>,
     vars: &Vars,
 ) -> bool {
-    let new_srcs: Vec<Option<TacId>> = find_same(tac, body, vars)
+    let new_srcs: Vec<Option<AirId>> = find_same(air, body, vars)
         .into_iter()
         .map(|same| match same {
             Same::As(src) => Some(src),
             _ => None,
         })
         .collect();
-    let latest = |mut id: TacId| {
+    let latest = |mut id: AirId| {
         while let Some(src) = vars.get(id).and_then(|var| new_srcs[var]) {
             id = src;
         }
@@ -354,10 +353,10 @@ fn replace_values(
     };
 
     // What sets each value which can be replaced.
-    let mut replaced: HashMap<TacId, VarId> = HashMap::new();
+    let mut replaced: HashMap<AirId, VarId> = HashMap::new();
     let mut copies = BitSet::empty(vars.len());
     for id in body.iter() {
-        if let Some(op) = tac.op(*id)
+        if let Some(op) = air.op(*id)
             && let Some(var) = op.target().and_then(|dst| vars.get(dst))
             && new_srcs[var].is_some()
         {
@@ -377,7 +376,7 @@ fn replace_values(
     let mut kept = HashSet::new();
     let mut changed = false;
     for id in body.iter().filter(|id| !replaced.contains_key(id)) {
-        let Some(op) = tac.op_mut(*id) else {
+        let Some(op) = air.op_mut(*id) else {
             continue;
         };
         let is_phi = matches!(op, Op::Phi { .. });
@@ -401,7 +400,7 @@ fn replace_values(
     body.retain(|id| replaced.get(id).is_none_or(|var| kept.contains(var)));
     for (id, var) in replaced {
         if kept.contains(&var)
-            && let Some(Op::Copy { src, .. }) = tac.op_mut(id)
+            && let Some(Op::Copy { src, .. }) = air.op_mut(id)
         {
             let new_src = latest(*src);
             changed |= new_src != *src;
@@ -414,9 +413,9 @@ fn replace_values(
 
 // Loading what's at the address of a variable is only a copy from it, and storing
 // there is a copy to it.
-fn replace_pointers(tac: &mut TacArena, body: &[TacId], vars: &Vars) -> bool {
-    let mut addresses: HashMap<VarId, TacId> = HashMap::new();
-    for op in tac.ops(body) {
+fn replace_pointers(air: &mut AirArena, body: &[AirId], vars: &Vars) -> bool {
+    let mut addresses: HashMap<VarId, AirId> = HashMap::new();
+    for op in air.ops(body) {
         if let Op::GetAddr { src, dst } = op
             && let Some(ptr) = vars.value(*dst)
         {
@@ -425,65 +424,65 @@ fn replace_pointers(tac: &mut TacArena, body: &[TacId], vars: &Vars) -> bool {
     }
 
     // The variable which a pointer points at, if this type uses all of it.
-    let pointed_at = |tac: &TacArena, ptr: TacId, ty: &TypeRef| {
+    let pointed_at = |air: &AirArena, ptr: AirId, ty: &TypeRef| {
         let var = *addresses.get(&vars.value(ptr)?)?;
-        let var_ty = tac.operand_type(var);
+        let var_ty = air.operand_type(var);
         (!is_array_type(&var_ty) && is_interchangeable(ty, &var_ty))
             .then_some(var)
     };
 
     let mut changed = false;
     for id in body {
-        let (src, dst) = match tac.op(*id) {
-            Some(op) if is_volatile_access(tac, op) => continue,
+        let (src, dst) = match air.op(*id) {
+            Some(op) if is_volatile_access(air, op) => continue,
             Some(Op::Load { ty, src, dst }) => {
-                (pointed_at(tac, *src, ty), Some(*dst))
+                (pointed_at(air, *src, ty), Some(*dst))
             }
             Some(Op::Store { ty, src, dst }) => {
-                (Some(*src), pointed_at(tac, *dst, ty))
+                (Some(*src), pointed_at(air, *dst, ty))
             }
             _ => continue,
         };
         if let (Some(src), Some(dst)) = (src, dst) {
-            tac.arena[id.0] = Tac::Op(Op::Copy { src, dst });
+            air.arena[id.0] = Air::Op(Op::Copy { src, dst });
             changed = true;
         }
     }
     changed
 }
 
-pub fn run(tac: &mut TacArena, body: &mut Vec<TacId>, vars: &Vars) -> bool {
-    let mut changed = replace_values(tac, body, vars);
-    changed |= replace_pointers(tac, body, vars);
-    replace_in_memory(tac, body, vars) || changed
+pub fn run(air: &mut AirArena, body: &mut Vec<AirId>, vars: &Vars) -> bool {
+    let mut changed = replace_values(air, body, vars);
+    changed |= replace_pointers(air, body, vars);
+    replace_in_memory(air, body, vars) || changed
 }
 
 // What's in memory can change, so copies to and from there are only true until
 // it does.
 fn replace_in_memory(
-    tac: &mut TacArena,
-    body: &mut Vec<TacId>,
+    air: &mut AirArena,
+    body: &mut Vec<AirId>,
     vars: &Vars,
 ) -> bool {
-    let copies = Copies::new(tac, body, vars);
+    let copies = Copies::new(air, body, vars);
     if copies.srcs.is_empty() {
         return false;
     }
 
-    let blocks = cfg::build(tac, body);
-    let starts = find_reaching(tac, body, vars, &copies, &blocks);
+    let blocks = cfg::build(air, body);
+    let starts = find_reaching(air, body, vars, &copies, &blocks);
 
     let mut new_body = Vec::with_capacity(body.len());
     let mut changed = false;
 
     for (block, mut reaching) in blocks.iter().zip(starts) {
         for id in &body[block.ops.clone()] {
-            let Some(op) = tac.op(*id) else {
+            let Some(op) = air.op(*id) else {
                 new_body.push(*id);
                 continue;
             };
 
-            if let Some((dst, value, _)) = copy_of(tac, vars, op)
+            if let Some((dst, value, _)) = copy_of(air, vars, op)
                 && copies.is_redundant(&reaching, dst, value)
             {
                 changed = true;
@@ -496,15 +495,15 @@ fn replace_in_memory(
                 Op::Phi { .. } => Vec::new(),
                 _ => op.sources(),
             };
-            let new_srcs: Vec<Option<TacId>> = srcs
+            let new_srcs: Vec<Option<AirId>> = srcs
                 .into_iter()
                 .map(|src| copies.replacement(&reaching, vars.get(src)?))
                 .collect();
 
-            copies.update(tac, vars, op, &mut reaching);
+            copies.update(air, vars, op, &mut reaching);
 
             if new_srcs.iter().any(|src| src.is_some())
-                && let Some(op) = tac.op_mut(*id)
+                && let Some(op) = air.op_mut(*id)
             {
                 for (src, new_src) in op.sources_mut().into_iter().zip(new_srcs)
                 {

@@ -34,7 +34,7 @@ use std::collections::HashSet;
 
 use crate::air::cfg::{self, Block};
 use crate::air::optimise::{VarId, Vars};
-use crate::air::tac::*;
+use crate::air::*;
 use crate::bitset::BitSet;
 use crate::flow::{self, Live};
 
@@ -43,23 +43,23 @@ pub use phis::remove_phis;
 // Finds which values are live at each end of each block. A phi reads its values
 // at the end of the blocks which they come from.
 fn find_live(
-    tac: &TacArena,
-    body: &[TacId],
+    air: &AirArena,
+    body: &[AirId],
     vars: &Vars,
     blocks: &[Block],
 ) -> Live {
     let none = vec![BitSet::empty(vars.len()); blocks.len()];
-    let labels = cfg::label_blocks(tac, body, blocks);
+    let labels = cfg::label_blocks(air, body, blocks);
 
     let mut reads = none.clone();
     let mut writes = none.clone();
     let mut ends = none;
 
     for (idx, block) in blocks.iter().enumerate() {
-        for op in tac.ops(&body[block.ops.clone()]) {
+        for op in air.ops(&body[block.ops.clone()]) {
             if let Op::Phi { srcs, .. } = op {
                 for (label, src) in srcs {
-                    let pred = labels[&tac.label(*label).unwrap()];
+                    let pred = labels[&air.label(*label).unwrap()];
                     if let Some(var) = vars.value(*src) {
                         ends[pred].insert(var);
                     }
@@ -87,12 +87,12 @@ fn find_live(
 
 struct Phi {
     var: VarId,
-    dst: TacId,
-    srcs: Vec<(TacId, TacId)>,
+    dst: AirId,
+    srcs: Vec<(AirId, AirId)>,
 }
 
 struct Builder<'a> {
-    tac: &'a mut TacArena,
+    air: &'a mut AirArena,
     vars: Vars,
     blocks: Vec<Block>,
     // Those which need to be split, as they're set more than once or might not
@@ -101,10 +101,10 @@ struct Builder<'a> {
     // The phis at the start of each block.
     phis: Vec<Vec<Phi>>,
     // A label for each of the blocks which a phi gets a value from.
-    labels: Vec<Option<TacId>>,
+    labels: Vec<Option<AirId>>,
     // The values of each variable which reach the current block, with the
     // latest last, and how many there have been.
-    values: Vec<Vec<TacId>>,
+    values: Vec<Vec<AirId>>,
     nr_values: Vec<usize>,
 }
 
@@ -118,7 +118,7 @@ impl Builder<'_> {
     fn alloc_phi(&mut self, var: VarId) -> Phi {
         Phi {
             var,
-            dst: self.tac.alloc(Tac::Operand(Operand::pseudo(
+            dst: self.air.alloc(Air::Operand(Operand::pseudo(
                 self.vars.types[var].clone(),
                 self.vars.names[var].clone(),
             ))),
@@ -128,7 +128,7 @@ impl Builder<'_> {
 
     // Phis go wherever different values of a variable could meet, if it's still
     // going to be used.
-    fn place_phis(&mut self, params: &[TacId], body: &[TacId], live: &Live) {
+    fn place_phis(&mut self, params: &[AirId], body: &[AirId], live: &Live) {
         let idoms = cfg::immediate_dominators(&self.blocks);
         let frontiers = cfg::dominance_frontiers(&self.blocks, &idoms);
 
@@ -137,7 +137,7 @@ impl Builder<'_> {
             set_in[var].push(0);
         }
         for (idx, block) in self.blocks.iter().enumerate() {
-            for op in self.tac.ops(&body[block.ops.clone()]) {
+            for op in self.air.ops(&body[block.ops.clone()]) {
                 if let Some(var) = op.target().and_then(|id| self.vars.get(id))
                 {
                     set_in[var].push(idx);
@@ -163,7 +163,7 @@ impl Builder<'_> {
         }
     }
 
-    fn label_sources(&mut self, body: &[TacId]) {
+    fn label_sources(&mut self, body: &[AirId]) {
         for idx in 0..self.blocks.len() {
             if self.phis[idx].is_empty() {
                 continue;
@@ -173,25 +173,25 @@ impl Builder<'_> {
                     continue;
                 }
                 let first = body[self.blocks[pred].ops.start];
-                self.labels[pred] = Some(match self.tac.label(first) {
+                self.labels[pred] = Some(match self.air.label(first) {
                     Some(_) => first,
-                    None => self.tac.new_label(),
+                    None => self.air.new_label(),
                 });
             }
         }
     }
 
-    fn split_var(&self, id: TacId) -> Option<VarId> {
+    fn split_var(&self, id: AirId) -> Option<VarId> {
         self.vars.get(id).filter(|var| self.to_split[*var])
     }
 
     // An operand with the same type as another, but the name of a value.
-    fn rename(&mut self, id: TacId, name: String) -> TacId {
-        let ty = self.tac.operand_type(id);
-        self.tac.alloc(Tac::Operand(Operand::pseudo(ty, name)))
+    fn rename(&mut self, id: AirId, name: String) -> AirId {
+        let ty = self.air.operand_type(id);
+        self.air.alloc(Air::Operand(Operand::pseudo(ty, name)))
     }
 
-    fn new_value(&mut self, var: VarId, dst: TacId) -> TacId {
+    fn new_value(&mut self, var: VarId, dst: AirId) -> AirId {
         self.nr_values[var] += 1;
         let name = format!("{}#{}", self.vars.names[var], self.nr_values[var]);
         let value = self.rename(dst, name);
@@ -200,14 +200,14 @@ impl Builder<'_> {
     }
 
     // Uses the latest value of a variable. It's left alone if there isn't one.
-    fn latest_value(&mut self, id: TacId) -> TacId {
+    fn latest_value(&mut self, id: AirId) -> AirId {
         let Some(value) = self
             .split_var(id)
             .and_then(|var| self.values[var].last().copied())
         else {
             return id;
         };
-        let Tac::Operand(Operand::Pseudo { name, .. }) = &self.tac[value]
+        let Air::Operand(Operand::Pseudo { name, .. }) = &self.air[value]
         else {
             unreachable!()
         };
@@ -215,7 +215,7 @@ impl Builder<'_> {
         self.rename(id, name)
     }
 
-    fn rename_block(&mut self, body: &[TacId], idx: usize) -> Vec<VarId> {
+    fn rename_block(&mut self, body: &[AirId], idx: usize) -> Vec<VarId> {
         let mut set = Vec::new();
 
         for pos in 0..self.phis[idx].len() {
@@ -225,7 +225,7 @@ impl Builder<'_> {
         }
 
         for id in &body[self.blocks[idx].ops.clone()] {
-            let Some(op) = self.tac.op(*id) else {
+            let Some(op) = self.air.op(*id) else {
                 continue;
             };
             let is_split = |id| self.split_var(id).is_some();
@@ -243,7 +243,7 @@ impl Builder<'_> {
                 *dst = self.new_value(var, *dst);
                 set.push(var);
             }
-            self.tac.arena[id.0] = Tac::Op(op);
+            self.air.arena[id.0] = Air::Op(op);
         }
 
         for succ in &self.blocks[idx].succs {
@@ -259,7 +259,7 @@ impl Builder<'_> {
 
     // Goes down the dominator tree, so that a value is always found before
     // anything which uses it.
-    fn rename_values(&mut self, body: &[TacId]) {
+    fn rename_values(&mut self, body: &[AirId]) {
         let idoms = cfg::immediate_dominators(&self.blocks);
         let mut dominated = vec![Vec::new(); self.blocks.len()];
         for (idx, idom) in idoms.iter().enumerate().skip(1) {
@@ -285,21 +285,21 @@ impl Builder<'_> {
         }
     }
 
-    fn finish(self, body: &[TacId]) -> Vec<TacId> {
+    fn finish(self, body: &[AirId]) -> Vec<AirId> {
         let mut new_body = Vec::with_capacity(body.len());
 
         for ((block, label), phis) in
             self.blocks.iter().zip(self.labels).zip(self.phis)
         {
             let mut ops = &body[block.ops.clone()];
-            if self.tac.label(ops[0]).is_some() {
+            if self.air.label(ops[0]).is_some() {
                 new_body.push(ops[0]);
                 ops = &ops[1..];
             } else {
                 new_body.extend(label);
             }
             for Phi { srcs, dst, .. } in phis {
-                new_body.push(self.tac.alloc(Tac::Op(Op::Phi { srcs, dst })));
+                new_body.push(self.air.alloc(Air::Op(Op::Phi { srcs, dst })));
             }
             new_body.extend(ops);
         }
@@ -309,21 +309,21 @@ impl Builder<'_> {
 }
 
 pub(super) fn build_function(
-    tac: &mut TacArena,
-    params: &[TacId],
-    body: &mut Vec<TacId>,
+    air: &mut AirArena,
+    params: &[AirId],
+    body: &mut Vec<AirId>,
 ) {
-    cfg::remove_unreachable_blocks(tac, body);
-    let mut blocks = cfg::build(tac, body);
+    cfg::remove_unreachable_blocks(air, body);
+    let mut blocks = cfg::build(air, body);
 
     // Nothing can jump to where the parameters are set.
     if !blocks[0].preds.is_empty() {
-        body.insert(0, tac.new_label());
-        blocks = cfg::build(tac, body);
+        body.insert(0, air.new_label());
+        blocks = cfg::build(air, body);
     }
 
-    let vars = Vars::new(tac, params, body);
-    let live = find_live(tac, body, &vars, &blocks);
+    let vars = Vars::new(air, params, body);
+    let live = find_live(air, body, &vars, &blocks);
 
     let mut nr_sets = vec![0; vars.len()];
     let mut is_param = vec![false; vars.len()];
@@ -331,7 +331,7 @@ pub(super) fn build_function(
         nr_sets[var] += 1;
         is_param[var] = true;
     }
-    for dst in tac.ops(body).filter_map(|op| op.target()) {
+    for dst in air.ops(body).filter_map(|op| op.target()) {
         if let Some(var) = vars.get(dst) {
             nr_sets[var] += 1;
         }
@@ -360,7 +360,7 @@ pub(super) fn build_function(
         values,
         phis: blocks.iter().map(|_| Vec::new()).collect(),
         labels: vec![None; blocks.len()],
-        tac,
+        air,
         vars,
         blocks,
         to_split,
@@ -373,23 +373,23 @@ pub(super) fn build_function(
 
 // Whether every value is set once at most, and before anything can use it.
 pub(super) fn is_valid(
-    tac: &TacArena,
-    params: &[TacId],
-    body: &[TacId],
+    air: &AirArena,
+    params: &[AirId],
+    body: &[AirId],
 ) -> bool {
-    if !cfg::are_phis_valid(tac, body) {
+    if !cfg::are_phis_valid(air, body) {
         return false;
     }
 
-    let vars = Vars::new(tac, params, body);
-    let blocks = cfg::build(tac, body);
-    let live = find_live(tac, body, &vars, &blocks);
+    let vars = Vars::new(air, params, body);
+    let blocks = cfg::build(air, body);
+    let live = find_live(air, body, &vars, &blocks);
     let mut is_set = vec![false; vars.len()];
 
     for var in params.iter().filter_map(|id| vars.get(*id)) {
         is_set[var] = true;
     }
-    tac.ops(body)
+    air.ops(body)
         .filter_map(|op| vars.value(op.target()?))
         .all(|var| {
             !std::mem::replace(&mut is_set[var], true)
@@ -400,5 +400,5 @@ pub(super) fn is_valid(
 // Splits variables which are set more than once. It can be used again when more
 // of them no longer have to be in memory.
 pub fn build(stage: &mut AirStage) {
-    stage.tac.update_functions(build_function);
+    stage.air.update_functions(build_function);
 }

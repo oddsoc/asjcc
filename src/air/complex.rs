@@ -27,8 +27,8 @@
 use super::*;
 use crate::long_double::Format;
 
-impl TacGenerator<'_> {
-    pub(super) fn complex(&mut self, parts: [TacId; 2]) -> TacId {
+impl AirGenerator<'_> {
+    pub(super) fn complex(&mut self, parts: [AirId; 2]) -> AirId {
         let part_ty = unqualified_type(&self.operand_type(parts[0]));
         let dst = self.tmp_var(complex_type(&part_ty));
         for (idx, src) in parts.into_iter().enumerate() {
@@ -43,7 +43,7 @@ impl TacGenerator<'_> {
         dst
     }
 
-    fn parts(&mut self, val: TacId) -> [TacId; 2] {
+    fn parts(&mut self, val: AirId) -> [AirId; 2] {
         // Reading them back isn't needed if they've just been worked out.
         if let Some(parts) = self.complex_parts.get(&val) {
             return *parts;
@@ -62,7 +62,7 @@ impl TacGenerator<'_> {
     }
 
     // The real part, and the imaginary one if it can have one.
-    fn operand_parts(&mut self, val: TacId) -> (TacId, Option<TacId>) {
+    fn operand_parts(&mut self, val: AirId) -> (AirId, Option<AirId>) {
         if is_complex_type(&self.operand_type(val)) {
             let [real, imaginary] = self.parts(val);
             (real, Some(imaginary))
@@ -75,7 +75,7 @@ impl TacGenerator<'_> {
         &mut self,
         ty: &TypeRef,
         parts: &[LongDouble; 2],
-    ) -> TacId {
+    ) -> AirId {
         let parts =
             parts.map(|part| self.operand(part_constant(&real_type(ty), part)));
         self.complex(parts)
@@ -86,8 +86,8 @@ impl TacGenerator<'_> {
         &mut self,
         from_ty: &TypeRef,
         to_ty: &TypeRef,
-        src: TacId,
-    ) -> TacId {
+        src: AirId,
+    ) -> AirId {
         let part_ty = &real_type(to_ty);
         let (real, imaginary) = self.operand_parts(src);
         let from_part_ty = &real_type(from_ty);
@@ -102,7 +102,7 @@ impl TacGenerator<'_> {
         self.complex([real, imaginary])
     }
 
-    pub(super) fn negate_complex(&mut self, val: TacId) -> TacId {
+    pub(super) fn negate_complex(&mut self, val: AirId) -> AirId {
         let part_ty = real_type(&self.operand_type(val));
         let parts = self.parts(val);
         let parts = parts.map(|part| self.negate_value(&part_ty, part));
@@ -114,9 +114,9 @@ impl TacGenerator<'_> {
     pub(super) fn complex_op(
         &mut self,
         op: BinaryOp,
-        lhs: TacId,
-        rhs: TacId,
-    ) -> TacId {
+        lhs: AirId,
+        rhs: AirId,
+    ) -> AirId {
         let ty = &unqualified_type(&real_type(&self.operand_type(lhs)));
         let (a, b) = self.operand_parts(lhs);
         let (c, d) = self.operand_parts(rhs);
@@ -166,15 +166,15 @@ impl TacGenerator<'_> {
     fn multiply_complex(
         &mut self,
         ty: &TypeRef,
-        [a, b]: [TacId; 2],
-        [c, d]: [TacId; 2],
-    ) -> TacId {
+        [a, b]: [AirId; 2],
+        [c, d]: [AirId; 2],
+    ) -> AirId {
         let [ac, bd, ad, bc] = [(a, c), (b, d), (a, d), (b, c)]
             .map(|(l, r)| self.binary(BinaryOp::Multiply, ty, l, r));
         let real = self.binary(BinaryOp::Subtract, ty, ac, bd);
         let imaginary = self.binary(BinaryOp::Add, ty, ad, bc);
 
-        let end = self.tac.new_label();
+        let end = self.air.new_label();
         let result = [real, imaginary].map(|part| {
             let result = self.tmp_var(ty.clone());
             self.emit_copy(part, result);
@@ -196,8 +196,8 @@ impl TacGenerator<'_> {
         &mut self,
         name: &str,
         ty: &TypeRef,
-        args: [TacId; 4],
-    ) -> TacId {
+        args: [AirId; 4],
+    ) -> AirId {
         let mode = match abi().long_double_format {
             _ if is_float_type(ty) => 's',
             _ if is_double_type(ty) => 'd',

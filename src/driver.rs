@@ -30,7 +30,7 @@ use std::process::Command;
 
 use crate::abi::set_abi;
 use crate::air::optimise::{Optimisations, optimise};
-use crate::air::{inline, rotate, ssa, tac};
+use crate::air::{self, inline, rotate, ssa};
 use crate::errors::Error;
 use crate::expr::Folder;
 use crate::jumps::check_jumps;
@@ -427,7 +427,7 @@ fn codegen(files: &[PathBuf], config: &Config) {
 
         let preprocessor = config.debug.then_some(&source.preprocessor);
         let inlines = config.optimise.inline_functions;
-        let mut ir = tac::generate(&stage, preprocessor, inlines);
+        let mut ir = air::generate(&stage, preprocessor, inlines);
         if inlines {
             inline::run(&mut ir);
         }
@@ -437,7 +437,7 @@ fn codegen(files: &[PathBuf], config: &Config) {
         ssa::build(&mut ir);
         optimise(&mut ir, &config.optimise);
         if debug {
-            println!("Tac: {:#?}", ir);
+            println!("Air: {:#?}", ir);
         }
 
         let mir = config.target.generate(ir, &config.optimise);

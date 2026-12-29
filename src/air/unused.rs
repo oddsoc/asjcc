@@ -23,25 +23,25 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::air::tac::*;
+use crate::air::*;
 
 // What a function or some data refers to by name.
-pub fn references(tac: &TacArena, object: TacId) -> Vec<&str> {
+pub fn references(air: &AirArena, object: AirId) -> Vec<&str> {
     let mut names = Vec::new();
     let mut pending = vec![object];
 
     while let Some(id) = pending.pop() {
-        match &tac[id] {
-            Tac::Object(Object::Function { tac: body, .. }) => {
-                pending.extend(tac.ops(body).flat_map(|op| op.operands()));
+        match &air[id] {
+            Air::Object(Object::Function { air: body, .. }) => {
+                pending.extend(air.ops(body).flat_map(|op| op.operands()));
             }
-            Tac::Object(Object::Data { init, .. }) => pending.push(*init),
-            Tac::Object(Object::StaticInitList(inits)) => pending.extend(inits),
-            Tac::Object(Object::StaticInit(_, value)) => pending.push(*value),
-            Tac::Operand(Operand::SubObject { base, .. }) => {
+            Air::Object(Object::Data { init, .. }) => pending.push(*init),
+            Air::Object(Object::StaticInitList(inits)) => pending.extend(inits),
+            Air::Object(Object::StaticInit(_, value)) => pending.push(*value),
+            Air::Operand(Operand::SubObject { base, .. }) => {
                 pending.push(*base)
             }
-            Tac::Operand(
+            Air::Operand(
                 Operand::Sym(_, name) | Operand::ThreadLocal(_, name),
             ) => names.push(name.as_str()),
             _ => {}
@@ -53,17 +53,17 @@ pub fn references(tac: &TacArena, object: TacId) -> Vec<&str> {
 
 // Removes the functions and data which only this file could use, but doesn't, and
 // those which could only be inlined.
-pub fn remove(tac: &mut TacArena) {
-    let mut local: HashMap<&str, TacId> = HashMap::new();
+pub fn remove(air: &mut AirArena) {
+    let mut local: HashMap<&str, AirId> = HashMap::new();
     let mut pending = Vec::new();
 
-    for id in &tac.top_level {
-        match &tac[*id] {
-            Tac::Object(Object::Function {
+    for id in &air.top_level {
+        match &air[*id] {
+            Air::Object(Object::Function {
                 is_inline_definition: true,
                 ..
             }) => {}
-            Tac::Object(
+            Air::Object(
                 Object::Function {
                     name,
                     global: false,
@@ -81,9 +81,9 @@ pub fn remove(tac: &mut TacArena) {
         }
     }
 
-    let mut used: HashSet<TacId> = pending.iter().copied().collect();
+    let mut used: HashSet<AirId> = pending.iter().copied().collect();
     while let Some(id) = pending.pop() {
-        for name in references(tac, id) {
+        for name in references(air, id) {
             if let Some(id) = local.get(name)
                 && used.insert(*id)
             {
@@ -92,5 +92,5 @@ pub fn remove(tac: &mut TacArena) {
         }
     }
 
-    tac.top_level.retain(|id| used.contains(id));
+    air.top_level.retain(|id| used.contains(id));
 }

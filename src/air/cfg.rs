@@ -23,26 +23,26 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::air::tac::*;
+use crate::air::*;
 use crate::flow::{self, Flow, Loop};
 
 pub use crate::flow::{Block, immediate_dominators};
 
-pub fn jump_targets(tac: &TacArena, id: TacId) -> Vec<usize> {
-    let labels = tac.op(id).map(|op| op.jump_labels()).unwrap_or_default();
-    labels.into_iter().filter_map(|id| tac.label(id)).collect()
+pub fn jump_targets(air: &AirArena, id: AirId) -> Vec<usize> {
+    let labels = air.op(id).map(|op| op.jump_labels()).unwrap_or_default();
+    labels.into_iter().filter_map(|id| air.label(id)).collect()
 }
 
-pub fn build(tac: &TacArena, body: &[TacId]) -> Vec<Block> {
+pub fn build(air: &AirArena, body: &[AirId]) -> Vec<Block> {
     let flow: Vec<Flow> = body
         .iter()
-        .map(|id| match &tac[*id] {
-            Tac::Meta(Meta::Label(idx)) => Flow::Label(*idx),
-            Tac::Op(Op::Jump(_) | Op::Switch { .. } | Op::Return(..)) => {
-                Flow::Jump(jump_targets(tac, *id), false)
+        .map(|id| match &air[*id] {
+            Air::Meta(Meta::Label(idx)) => Flow::Label(*idx),
+            Air::Op(Op::Jump(_) | Op::Switch { .. } | Op::Return(..)) => {
+                Flow::Jump(jump_targets(air, *id), false)
             }
-            Tac::Op(Op::JumpIf { .. }) => {
-                Flow::Jump(jump_targets(tac, *id), true)
+            Air::Op(Op::JumpIf { .. }) => {
+                Flow::Jump(jump_targets(air, *id), true)
             }
             _ => Flow::Next,
         })
@@ -51,8 +51,8 @@ pub fn build(tac: &TacArena, body: &[TacId]) -> Vec<Block> {
     flow::find_blocks(&flow)
 }
 
-pub fn remove_unreachable_blocks(tac: &mut TacArena, body: &mut Vec<TacId>) {
-    let blocks = build(tac, body);
+pub fn remove_unreachable_blocks(air: &mut AirArena, body: &mut Vec<AirId>) {
+    let blocks = build(air, body);
     let mut reachable = vec![false; blocks.len()];
     let mut pending = vec![0];
 
@@ -69,64 +69,64 @@ pub fn remove_unreachable_blocks(tac: &mut TacArena, body: &mut Vec<TacId>) {
         .filter(|(_, reachable)| *reachable)
         .flat_map(|(block, _)| body[block.ops.clone()].iter().copied())
         .collect();
-    prune_phis(tac, body);
+    prune_phis(air, body);
 }
 
 // What comes straight after a position, if there's anything.
-fn next_op(body: &[TacId], pos: usize) -> &[TacId] {
+fn next_op(body: &[AirId], pos: usize) -> &[AirId] {
     &body[pos + 1..body.len().min(pos + 2)]
 }
 
-fn has_phis(tac: &TacArena, body: &[TacId]) -> bool {
-    body.iter().any(|id| tac[*id].is_phi())
+fn has_phis(air: &AirArena, body: &[AirId]) -> bool {
+    body.iter().any(|id| air[*id].is_phi())
 }
 
 // Makes phis forget about the blocks which no longer lead to them.
-pub fn prune_phis(tac: &mut TacArena, body: &[TacId]) {
-    if !has_phis(tac, body) {
+pub fn prune_phis(air: &mut AirArena, body: &[AirId]) {
+    if !has_phis(air, body) {
         return;
     }
 
-    let blocks = build(tac, body);
+    let blocks = build(air, body);
     for block in &blocks {
         let ops = &body[block.ops.clone()];
-        if !has_phis(tac, ops) {
+        if !has_phis(air, ops) {
             continue;
         }
         let preds: Vec<Option<usize>> = block
             .preds
             .iter()
-            .map(|pred| tac.label(body[blocks[*pred].ops.start]))
+            .map(|pred| air.label(body[blocks[*pred].ops.start]))
             .collect();
         for id in ops {
-            let Tac::Op(Op::Phi { srcs, .. }) = &tac[*id] else {
+            let Air::Op(Op::Phi { srcs, .. }) = &air[*id] else {
                 continue;
             };
             let mut srcs = srcs.clone();
-            srcs.retain(|(label, _)| preds.contains(&tac.label(*label)));
-            if let Some(Op::Phi { srcs: old, .. }) = tac.op_mut(*id) {
+            srcs.retain(|(label, _)| preds.contains(&air.label(*label)));
+            if let Some(Op::Phi { srcs: old, .. }) = air.op_mut(*id) {
                 *old = srcs;
             }
         }
     }
 }
 
-pub fn remove_useless_labels(tac: &TacArena, body: &mut Vec<TacId>) {
+pub fn remove_useless_labels(air: &AirArena, body: &mut Vec<AirId>) {
     let targets: HashSet<usize> = body
         .iter()
-        .flat_map(|id| match &tac[*id] {
-            Tac::Op(Op::Phi { srcs, .. }) => srcs
+        .flat_map(|id| match &air[*id] {
+            Air::Op(Op::Phi { srcs, .. }) => srcs
                 .iter()
-                .filter_map(|(label, _)| tac.label(*label))
+                .filter_map(|(label, _)| air.label(*label))
                 .collect(),
-            _ => jump_targets(tac, *id),
+            _ => jump_targets(air, *id),
         })
         .collect();
 
     // A phi needs the label of its own block as well.
     let is_useless = |pos: usize| {
-        tac.label(body[pos]).is_some_and(|label| {
-            !targets.contains(&label) && !has_phis(tac, next_op(body, pos))
+        air.label(body[pos]).is_some_and(|label| {
+            !targets.contains(&label) && !has_phis(air, next_op(body, pos))
         })
     };
     *body = (0..body.len())
@@ -137,15 +137,15 @@ pub fn remove_useless_labels(tac: &TacArena, body: &mut Vec<TacId>) {
 
 // The block which each label is at the start of.
 pub fn label_blocks(
-    tac: &TacArena,
-    body: &[TacId],
+    air: &AirArena,
+    body: &[AirId],
     blocks: &[Block],
 ) -> HashMap<usize, usize> {
     blocks
         .iter()
         .enumerate()
         .filter_map(|(idx, block)| {
-            Some((tac.label(body[block.ops.start])?, idx))
+            Some((air.label(body[block.ops.start])?, idx))
         })
         .collect()
 }
@@ -189,16 +189,16 @@ pub fn block_before(blocks: &[Block], each: &Loop) -> Option<usize> {
 // Whether there's somewhere that's only run when going from one block to another.
 // This is given what's in each block now, which can be more than there was.
 pub fn can_insert_between(
-    tac: &TacArena,
+    air: &AirArena,
     blocks: &[Block],
-    contents: &[Vec<TacId>],
+    contents: &[Vec<AirId>],
     from: usize,
     to: usize,
 ) -> bool {
     let is_jump = || {
-        let label = tac.label(contents[to][0]);
+        let label = air.label(contents[to][0]);
         contents[from].last().is_some_and(|id| {
-            jump_targets(tac, *id).iter().any(|t| Some(*t) == label)
+            jump_targets(air, *id).iter().any(|t| Some(*t) == label)
         })
     };
     blocks[from].succs.len() == 1
@@ -207,18 +207,18 @@ pub fn can_insert_between(
 }
 
 pub fn insert_between(
-    tac: &mut TacArena,
+    air: &mut AirArena,
     blocks: &[Block],
-    contents: &mut [Vec<TacId>],
+    contents: &mut [Vec<AirId>],
     from: usize,
     to: usize,
-    ops: Vec<TacId>,
+    ops: Vec<AirId>,
 ) {
     if blocks[from].succs.len() == 1 {
         // It could end with a jump.
         let has_jump = contents[from]
             .last()
-            .is_some_and(|id| !jump_targets(tac, *id).is_empty());
+            .is_some_and(|id| !jump_targets(air, *id).is_empty());
         let end = contents[from].len() - has_jump as usize;
         contents[from].splice(end..end, ops);
         return;
@@ -226,24 +226,24 @@ pub fn insert_between(
     if blocks[to].preds.len() == 1 {
         let start = contents[to]
             .iter()
-            .take_while(|id| tac.label(**id).is_some() || tac[**id].is_phi())
+            .take_while(|id| air.label(**id).is_some() || air[**id].is_phi())
             .count();
         contents[to].splice(start..start, ops);
         return;
     }
 
     // This makes another block, so the phis after it have to know.
-    let old_label = tac.label(contents[from][0]);
-    let new_label = tac.new_label();
+    let old_label = air.label(contents[from][0]);
+    let new_label = air.new_label();
     for id in &contents[to] {
-        if let Some(Op::Phi { srcs, dst }) = tac.op(*id) {
+        if let Some(Op::Phi { srcs, dst }) = air.op(*id) {
             let (mut srcs, dst) = (srcs.clone(), *dst);
             for (label, _) in &mut srcs {
-                if tac.label(*label) == old_label {
+                if air.label(*label) == old_label {
                     *label = new_label;
                 }
             }
-            tac.arena[id.0] = Tac::Op(Op::Phi { srcs, dst });
+            air.arena[id.0] = Air::Op(Op::Phi { srcs, dst });
         }
     }
     contents[from].push(new_label);
@@ -252,27 +252,27 @@ pub fn insert_between(
 
 // Whether each phi is at the start of a block, and only has values for those
 // which lead to it.
-pub fn are_phis_valid(tac: &TacArena, body: &[TacId]) -> bool {
-    let blocks = build(tac, body);
+pub fn are_phis_valid(air: &AirArena, body: &[AirId]) -> bool {
+    let blocks = build(air, body);
 
     blocks.iter().all(|block| {
         let ops = &body[block.ops.clone()];
-        let is_labelled = tac.label(ops[0]).is_some();
+        let is_labelled = air.label(ops[0]).is_some();
         let nr_phis = ops[1..]
             .iter()
-            .take_while(|id| has_phis(tac, &[**id]))
+            .take_while(|id| has_phis(air, &[**id]))
             .count();
 
         ops.iter().enumerate().all(|(pos, id)| {
-            let Tac::Op(Op::Phi { srcs, .. }) = &tac[*id] else {
+            let Air::Op(Op::Phi { srcs, .. }) = &air[*id] else {
                 return true;
             };
             is_labelled
                 && (1..=nr_phis).contains(&pos)
                 && srcs.iter().all(|(label, _)| {
-                    let label = tac.label(*label);
+                    let label = air.label(*label);
                     block.preds.iter().any(|pred| {
-                        tac.label(body[blocks[*pred].ops.start]) == label
+                        air.label(body[blocks[*pred].ops.start]) == label
                     })
                 })
         })

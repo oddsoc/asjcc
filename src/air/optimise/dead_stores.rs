@@ -23,7 +23,7 @@
 
 use super::{VarId, Vars, is_volatile_access};
 use crate::air::cfg;
-use crate::air::tac::*;
+use crate::air::*;
 use crate::bitset::BitSet;
 use crate::flow;
 
@@ -36,7 +36,7 @@ struct Liveness<'a> {
 }
 
 impl Liveness<'_> {
-    fn get(&self, id: TacId) -> Option<VarId> {
+    fn get(&self, id: AirId) -> Option<VarId> {
         self.vars
             .get(id)
             .filter(|var| !self.vars.values.contains(*var))
@@ -68,8 +68,8 @@ impl Liveness<'_> {
         }
     }
 
-    fn is_dead(&self, tac: &TacArena, op: &Op, live: &BitSet) -> bool {
-        can_remove(tac, op)
+    fn is_dead(&self, air: &AirArena, op: &Op, live: &BitSet) -> bool {
+        can_remove(air, op)
             && op.target().and_then(|id| self.get(id)).is_some_and(|dst| {
                 !live.contains(dst) && !self.vars.is_kept[dst]
             })
@@ -77,21 +77,21 @@ impl Liveness<'_> {
 }
 
 // Whether setting its target is all that an instruction does.
-fn can_remove(tac: &TacArena, op: &Op) -> bool {
+fn can_remove(air: &AirArena, op: &Op) -> bool {
     !matches!(op, Op::Call { .. } | Op::VaArg { .. })
         && !op.synchronises()
-        && !is_volatile_access(tac, op)
+        && !is_volatile_access(air, op)
 }
 
 // Starts from what has to be kept and finds the values it needs, so that phis
 // which are only used by each other are removed.
-fn remove_unused_values(tac: &TacArena, body: &mut Vec<TacId>, vars: &Vars) {
-    let removable = |id: TacId| {
-        let op = tac.op(id).filter(|op| can_remove(tac, op))?;
+fn remove_unused_values(air: &AirArena, body: &mut Vec<AirId>, vars: &Vars) {
+    let removable = |id: AirId| {
+        let op = air.op(id).filter(|op| can_remove(air, op))?;
         vars.value(op.target()?)
     };
 
-    let mut set_by: Vec<Option<TacId>> = vec![None; vars.len()];
+    let mut set_by: Vec<Option<AirId>> = vec![None; vars.len()];
     let mut pending = Vec::new();
     for id in body.iter() {
         match removable(*id) {
@@ -102,7 +102,7 @@ fn remove_unused_values(tac: &TacArena, body: &mut Vec<TacId>, vars: &Vars) {
 
     let mut is_used = vec![false; vars.len()];
     while let Some(id) = pending.pop() {
-        let srcs = tac.op(id).map(|op| op.sources()).unwrap_or_default();
+        let srcs = air.op(id).map(|op| op.sources()).unwrap_or_default();
         for var in srcs.into_iter().filter_map(|src| vars.value(src)) {
             if !is_used[var] {
                 is_used[var] = true;
@@ -114,17 +114,17 @@ fn remove_unused_values(tac: &TacArena, body: &mut Vec<TacId>, vars: &Vars) {
     body.retain(|id| removable(*id).is_none_or(|var| is_used[var]));
 }
 
-pub fn run(tac: &TacArena, body: &mut Vec<TacId>, vars: &Vars) -> bool {
+pub fn run(air: &AirArena, body: &mut Vec<AirId>, vars: &Vars) -> bool {
     let liveness = Liveness {
         vars,
         aliased: BitSet::from_flags(&vars.aliased),
         statics: BitSet::from_flags(&vars.is_static),
     };
-    let blocks = cfg::build(tac, body);
+    let blocks = cfg::build(air, body);
     let none = vec![BitSet::empty(vars.len()); blocks.len()];
     let live = flow::find_live(&blocks, none, |idx, live| {
         for id in body[blocks[idx].ops.clone()].iter().rev() {
-            if let Some(op) = tac.op(*id) {
+            if let Some(op) = air.op(*id) {
                 liveness.update(op, live);
             }
         }
@@ -134,8 +134,8 @@ pub fn run(tac: &TacArena, body: &mut Vec<TacId>, vars: &Vars) -> bool {
 
     for (block, mut live) in blocks.iter().zip(live.ends) {
         for pos in block.ops.clone().rev() {
-            if let Some(op) = tac.op(body[pos]) {
-                keep[pos] = !liveness.is_dead(tac, op, &live);
+            if let Some(op) = air.op(body[pos]) {
+                keep[pos] = !liveness.is_dead(air, op, &live);
                 liveness.update(op, &mut live);
             }
         }
@@ -144,7 +144,7 @@ pub fn run(tac: &TacArena, body: &mut Vec<TacId>, vars: &Vars) -> bool {
     let len = body.len();
     let mut keep = keep.into_iter();
     body.retain(|_| keep.next().unwrap());
-    remove_unused_values(tac, body, vars);
+    remove_unused_values(air, body, vars);
 
     body.len() != len
 }

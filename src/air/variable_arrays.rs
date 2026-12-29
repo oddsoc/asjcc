@@ -42,8 +42,8 @@ pub fn length_name(dimension: AstId) -> String {
     format!("{}.length", dimension.0)
 }
 
-impl TacGenerator<'_> {
-    fn length(&mut self, dimension: AstId) -> TacId {
+impl AirGenerator<'_> {
+    fn length(&mut self, dimension: AstId) -> AirId {
         let name = length_name(dimension);
         self.operand(Operand::pseudo(long_type(false), name))
     }
@@ -104,7 +104,7 @@ impl TacGenerator<'_> {
     }
 
     // The size of a type, as an integer of another one.
-    pub fn size_value(&mut self, int_ty: &TypeRef, ty: &TypeRef) -> TacId {
+    pub fn size_value(&mut self, int_ty: &TypeRef, ty: &TypeRef) -> AirId {
         if !has_variable_size(ty) {
             return self.integer(int_ty, size_of(ty) as u64);
         }
@@ -126,7 +126,7 @@ impl TacGenerator<'_> {
 
     // An index and what it has to be multiplied by to move a pointer, which is
     // done here if that isn't constant.
-    pub fn scaled(&mut self, index: TacId, ptr_ty: &TypeRef) -> (TacId, usize) {
+    pub fn scaled(&mut self, index: AirId, ptr_ty: &TypeRef) -> (AirId, usize) {
         let elem_ty = as_base_type(ptr_ty);
         if !has_variable_size(&elem_ty) {
             return (index, size_of(&elem_ty));
@@ -139,7 +139,7 @@ impl TacGenerator<'_> {
     }
 
     // The variable which points at an array.
-    pub fn array_pointer(&mut self, sym: SymId, ty: &TypeRef) -> TacId {
+    pub fn array_pointer(&mut self, sym: SymId, ty: &TypeRef) -> AirId {
         let ptr_ty = pointer_type(ty);
         let alignment = self.array_alignment(sym, ty);
         self.operand(Operand::Pseudo {
@@ -155,7 +155,7 @@ impl TacGenerator<'_> {
     }
 
     // Where the stack was before an array was declared.
-    fn old_stack(&mut self, array: AstId) -> TacId {
+    fn old_stack(&mut self, array: AstId) -> AirId {
         let name = format!(".stack.{}", array.0);
         self.operand(Operand::pseudo(pointer_type(&void_type()), name))
     }

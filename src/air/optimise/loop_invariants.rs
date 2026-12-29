@@ -26,17 +26,16 @@ use std::collections::HashMap;
 use super::constant_folding::int_constant;
 use super::{VarId, Vars, changes_memory, is_volatile_access};
 use crate::air::cfg::{self, Block};
-use crate::air::tac::*;
+use crate::air::*;
 use crate::ast::BinaryOp;
 use crate::flow::{self, Loop};
-use crate::types::*;
 
 struct Mover<'a> {
-    tac: &'a mut TacArena,
+    air: &'a mut AirArena,
     vars: &'a Vars,
     blocks: &'a [Block],
     // What's in each block now.
-    contents: Vec<Vec<TacId>>,
+    contents: Vec<Vec<AirId>>,
     // The block which sets each value, if one does.
     set_in: Vec<Option<usize>>,
 }
@@ -44,15 +43,15 @@ struct Mover<'a> {
 // What's being moved out of a loop.
 struct Moving {
     before: usize,
-    moved: Vec<TacId>,
+    moved: Vec<AirId>,
     // Addresses which could move, but only will if something which needs them does.
-    free: HashMap<VarId, TacId>,
+    free: HashMap<VarId, AirId>,
 }
 
 impl Mover<'_> {
     fn is_memory_fixed(&self, each: &Loop) -> bool {
         each.blocks.iter().all(|idx| {
-            self.tac
+            self.air
                 .ops(&self.contents[idx])
                 .all(|op| !changes_memory(self.vars, op))
         })
@@ -63,7 +62,7 @@ impl Mover<'_> {
     fn is_free(&self, op: &Op) -> bool {
         match op {
             Op::GetAddr { .. } => true,
-            Op::AddPtr { rhs, .. } => int_constant(self.tac, *rhs).is_some(),
+            Op::AddPtr { rhs, .. } => int_constant(self.air, *rhs).is_some(),
             _ => false,
         }
     }
@@ -74,7 +73,7 @@ impl Mover<'_> {
         &self,
         op: &Op,
         each: &Loop,
-        free: &HashMap<VarId, TacId>,
+        free: &HashMap<VarId, AirId>,
         can_load: bool,
     ) -> bool {
         let is_allowed = match op {
@@ -88,7 +87,7 @@ impl Mover<'_> {
                 ..
             } => {
                 is_fp_type(ty)
-                    || int_constant(self.tac, *rhs)
+                    || int_constant(self.air, *rhs)
                         .is_some_and(|value| value as i64 > 0)
             }
             Op::Unary { .. }
@@ -100,7 +99,7 @@ impl Mover<'_> {
         };
 
         is_allowed
-            && !is_volatile_access(self.tac, op)
+            && !is_volatile_access(self.air, op)
             && op
                 .target()
                 .is_some_and(|dst| self.vars.value(dst).is_some())
@@ -111,7 +110,7 @@ impl Mover<'_> {
     }
 
     // Whether an operand is a constant, or a value from outside the loop.
-    fn is_fixed(&self, id: TacId, each: &Loop) -> bool {
+    fn is_fixed(&self, id: AirId, each: &Loop) -> bool {
         match self.vars.get(id) {
             Some(var) => {
                 self.vars.values.contains(var)
@@ -123,8 +122,8 @@ impl Mover<'_> {
     }
 
     // Moves an instruction, after any free addresses which it uses.
-    fn move_with_addresses(&mut self, id: TacId, moving: &mut Moving) {
-        let op = self.tac.op(id).unwrap();
+    fn move_with_addresses(&mut self, id: AirId, moving: &mut Moving) {
+        let op = self.air.op(id).unwrap();
         let dst = op.target().and_then(|dst| self.vars.get(dst));
         for var in op.sources().into_iter().filter_map(|id| self.vars.get(id)) {
             if let Some(address) = moving.free.remove(&var) {
@@ -146,7 +145,7 @@ impl Mover<'_> {
             return false;
         };
         if !cfg::can_insert_between(
-            self.tac,
+            self.air,
             self.blocks,
             &self.contents,
             before,
@@ -170,7 +169,7 @@ impl Mover<'_> {
             let mut is_after_jump = false;
 
             for id in std::mem::take(&mut self.contents[idx]) {
-                let op = self.tac.op(id).filter(|op| {
+                let op = self.air.op(id).filter(|op| {
                     is_after_jump |= !op.jump_labels().is_empty();
                     !is_after_jump
                         && self.can_move(op, each, &moving.free, can_load)
@@ -192,7 +191,7 @@ impl Mover<'_> {
         let changed = !moving.moved.is_empty();
         if changed {
             cfg::insert_between(
-                self.tac,
+                self.air,
                 self.blocks,
                 &mut self.contents,
                 before,
@@ -205,19 +204,19 @@ impl Mover<'_> {
 }
 
 // Moves instructions which do the same thing each time round a loop to before it.
-pub fn run(tac: &mut TacArena, body: &mut Vec<TacId>, vars: &Vars) -> bool {
-    let blocks = cfg::build(tac, body);
+pub fn run(air: &mut AirArena, body: &mut Vec<AirId>, vars: &Vars) -> bool {
+    let blocks = cfg::build(air, body);
     let mut loops = flow::find_loops(&blocks);
     // Those inside others come first, so that things can move out of both.
     loops.sort_by_key(|each| each.blocks.iter().count());
 
-    let contents: Vec<Vec<TacId>> = blocks
+    let contents: Vec<Vec<AirId>> = blocks
         .iter()
         .map(|block| body[block.ops.clone()].to_vec())
         .collect();
     let mut set_in: Vec<Option<usize>> = vec![None; vars.len()];
     for (idx, ops) in contents.iter().enumerate() {
-        for op in tac.ops(ops) {
+        for op in air.ops(ops) {
             if let Some(var) = op.target().and_then(|dst| vars.get(dst)) {
                 set_in[var] = Some(idx);
             }
@@ -225,7 +224,7 @@ pub fn run(tac: &mut TacArena, body: &mut Vec<TacId>, vars: &Vars) -> bool {
     }
 
     let mut mover = Mover {
-        tac,
+        air,
         vars,
         blocks: &blocks,
         contents,

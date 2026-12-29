@@ -24,7 +24,7 @@
 // What a program keeps in memory, which every target has in common.
 
 use crate::abi::abi;
-use crate::air::tac::{self, Section, Tac, TacArena, TacId};
+use crate::air::{self, Air, AirArena, AirId, Section};
 use crate::long_double::Format;
 use crate::types::{has_pointer, is_array_type, size_of};
 
@@ -42,14 +42,14 @@ pub enum Init {
 }
 
 impl Init {
-    pub fn number(value: &tac::Operand) -> Option<Self> {
+    pub fn number(value: &air::Operand) -> Option<Self> {
         let (size, bits) = match value {
-            tac::Operand::Integer { ty, value } => {
+            air::Operand::Integer { ty, value } => {
                 (size_of(ty), *value as u128)
             }
-            tac::Operand::Float(value) => (4, value.to_bits() as u128),
-            tac::Operand::Double(value) => (8, value.to_bits() as u128),
-            tac::Operand::LongDouble(value) => {
+            air::Operand::Float(value) => (4, value.to_bits() as u128),
+            air::Operand::Double(value) => (8, value.to_bits() as u128),
+            air::Operand::LongDouble(value) => {
                 let bits = match abi().long_double_format {
                     Format::Extended => {
                         let (sign_exponent, mantissa) = value.to_extended();
@@ -64,21 +64,21 @@ impl Init {
         Some(Self::Number { size, bits })
     }
 
-    fn new(tac: &TacArena, id: TacId) -> Self {
-        let Tac::Object(tac::Object::StaticInit(ty, value)) = &tac[id] else {
+    fn new(air: &AirArena, id: AirId) -> Self {
+        let Air::Object(air::Object::StaticInit(ty, value)) = &air[id] else {
             unreachable!()
         };
-        let Tac::Operand(value) = &tac[*value] else {
+        let Air::Operand(value) = &air[*value] else {
             unreachable!()
         };
 
         match value {
-            tac::Operand::Str(value) => Self::String {
+            air::Operand::Str(value) => Self::String {
                 size: size_of(ty),
                 value: value.clone(),
             },
-            tac::Operand::SubObject { base, off } => {
-                let Tac::Operand(tac::Operand::Sym(_, name)) = &tac[*base]
+            air::Operand::SubObject { base, off } => {
+                let Air::Operand(air::Operand::Sym(_, name)) = &air[*base]
                 else {
                     unreachable!()
                 };
@@ -126,8 +126,8 @@ pub struct Data {
 }
 
 impl Data {
-    pub fn new(tac: &TacArena, data: &tac::Object) -> Self {
-        let tac::Object::Data {
+    pub fn new(air: &AirArena, data: &air::Object) -> Self {
+        let air::Object::Data {
             ty,
             name,
             global,
@@ -138,7 +138,7 @@ impl Data {
         else {
             unreachable!()
         };
-        let Tac::Object(tac::Object::StaticInitList(inits)) = &tac[*init]
+        let Air::Object(air::Object::StaticInitList(inits)) = &air[*init]
         else {
             unreachable!()
         };
@@ -154,7 +154,7 @@ impl Data {
             name: symbol_name(name),
             is_global: *global,
             section: *section,
-            inits: inits.iter().map(|init| Init::new(tac, *init)).collect(),
+            inits: inits.iter().map(|init| Init::new(air, *init)).collect(),
             alignment: (*alignment).max(bounds).max(preferred),
             size: size.next_multiple_of(bounds),
         }

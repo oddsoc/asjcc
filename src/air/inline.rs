@@ -28,10 +28,9 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::air::optimise::is_interchangeable;
-use crate::air::tac::*;
 use crate::air::unused;
+use crate::air::*;
 use crate::symtab::Inlining;
-use crate::types::*;
 
 // The most instructions which a function can have, not counting those which are
 // likely to go away. SQLite isn't any faster with more, but it's larger.
@@ -45,8 +44,8 @@ const MAX_STACK_SIZE: usize = 128;
 
 // A function which can be inlined.
 struct Callee {
-    params: Vec<TacId>,
-    body: Vec<TacId>,
+    params: Vec<AirId>,
+    body: Vec<AirId>,
     return_ty: TypeRef,
     alignment: usize,
 }
@@ -55,24 +54,24 @@ impl Callee {
     // Without a prototype, a call might not match the function.
     fn is_match(
         &self,
-        tac: &TacArena,
-        args: &[TacId],
+        air: &AirArena,
+        args: &[AirId],
         return_ty: &TypeRef,
     ) -> bool {
         args.len() == self.params.len()
             && args.iter().zip(&self.params).all(|(arg, param)| {
                 is_interchangeable(
-                    &tac.operand_type(*arg),
-                    &tac.operand_type(*param),
+                    &air.operand_type(*arg),
+                    &air.operand_type(*param),
                 )
             })
             && is_unqualified_match(return_ty, &self.return_ty)
     }
 }
 
-fn called_name(tac: &TacArena, func: TacId) -> Option<&str> {
-    match &tac[func] {
-        Tac::Operand(Operand::Sym(ty, name)) if is_function_type(ty) => {
+fn called_name(air: &AirArena, func: AirId) -> Option<&str> {
+    match &air[func] {
+        Air::Operand(Operand::Sym(ty, name)) if is_function_type(ty) => {
             Some(name)
         }
         _ => None,
@@ -80,18 +79,18 @@ fn called_name(tac: &TacArena, func: TacId) -> Option<&str> {
 }
 
 fn called_names<'a>(
-    tac: &'a TacArena,
-    body: &[TacId],
+    air: &'a AirArena,
+    body: &[AirId],
 ) -> impl Iterator<Item = &'a str> {
-    tac.ops(body).filter_map(|op| match op {
-        Op::Call { func, .. } => called_name(tac, *func),
+    air.ops(body).filter_map(|op| match op {
+        Op::Call { func, .. } => called_name(air, *func),
         _ => None,
     })
 }
 
 // About how many instructions a function takes, including passing arguments.
-fn size(tac: &TacArena, body: &[TacId]) -> usize {
-    tac.ops(body)
+fn size(air: &AirArena, body: &[AirId]) -> usize {
+    air.ops(body)
         .map(|op| match op {
             Op::Copy { .. } | Op::Jump(_) | Op::Return(..) => 0,
             Op::Call { args, .. } => 1 + args.len(),
@@ -101,12 +100,12 @@ fn size(tac: &TacArena, body: &[TacId]) -> usize {
 }
 
 // How much of the stack is needed by the variables which can't be in registers.
-fn stack_size(tac: &TacArena, body: &[TacId]) -> usize {
-    let objects: HashMap<&str, usize> = tac
+fn stack_size(air: &AirArena, body: &[AirId]) -> usize {
+    let objects: HashMap<&str, usize> = air
         .ops(body)
         .flat_map(|op| op.operands())
-        .filter_map(|id| match &tac[id] {
-            Tac::Operand(Operand::Pseudo { ty, name, .. })
+        .filter_map(|id| match &air[id] {
+            Air::Operand(Operand::Pseudo { ty, name, .. })
                 if !fits_in_register(ty) =>
             {
                 Some((name.as_str(), size_of(ty)))
@@ -121,12 +120,12 @@ fn stack_size(tac: &TacArena, body: &[TacId]) -> usize {
 }
 
 // Puts each function after those it calls, other than when they call each other.
-fn callees_first(tac: &TacArena) -> Vec<TacId> {
-    let functions: HashMap<&str, TacId> = tac
+fn callees_first(air: &AirArena) -> Vec<AirId> {
+    let functions: HashMap<&str, AirId> = air
         .top_level
         .iter()
-        .filter_map(|id| match &tac[*id] {
-            Tac::Object(Object::Function { name, .. }) => {
+        .filter_map(|id| match &air[*id] {
+            Air::Object(Object::Function { name, .. }) => {
                 Some((name.as_str(), *id))
             }
             _ => None,
@@ -136,11 +135,11 @@ fn callees_first(tac: &TacArena) -> Vec<TacId> {
     let mut order = Vec::new();
     let mut visited = HashSet::new();
     // Each function, and whether those it calls have been visited.
-    let mut pending: Vec<(TacId, bool)> =
-        tac.top_level.iter().rev().map(|id| (*id, false)).collect();
+    let mut pending: Vec<(AirId, bool)> =
+        air.top_level.iter().rev().map(|id| (*id, false)).collect();
 
     while let Some((id, is_done)) = pending.pop() {
-        let Tac::Object(Object::Function { tac: body, .. }) = &tac[id] else {
+        let Air::Object(Object::Function { air: body, .. }) = &air[id] else {
             continue;
         };
         if is_done {
@@ -148,7 +147,7 @@ fn callees_first(tac: &TacArena) -> Vec<TacId> {
         } else if visited.insert(id) {
             pending.push((id, true));
             pending.extend(
-                called_names(tac, body)
+                called_names(air, body)
                     .filter_map(|name| functions.get(name))
                     .map(|id| (*id, false)),
             );
@@ -160,20 +159,20 @@ fn callees_first(tac: &TacArena) -> Vec<TacId> {
 
 // Makes a copy of a function, with variables and labels of its own.
 struct Copier<'a> {
-    tac: &'a mut TacArena,
+    air: &'a mut AirArena,
     // What this copy's variables have after their names.
     idx: usize,
-    operands: HashMap<TacId, TacId>,
-    labels: HashMap<usize, TacId>,
+    operands: HashMap<AirId, AirId>,
+    labels: HashMap<usize, AirId>,
 }
 
 impl Copier<'_> {
-    fn operand(&mut self, id: TacId) -> TacId {
-        let Tac::Operand(Operand::Pseudo {
+    fn operand(&mut self, id: AirId) -> AirId {
+        let Air::Operand(Operand::Pseudo {
             ty,
             name,
             alignment,
-        }) = &self.tac[id]
+        }) = &self.air[id]
         else {
             return id;
         };
@@ -186,38 +185,38 @@ impl Copier<'_> {
             name: format!("{name}@{}", self.idx),
             alignment: *alignment,
         };
-        let copy = self.tac.alloc(Tac::Operand(copy));
+        let copy = self.air.alloc(Air::Operand(copy));
         self.operands.insert(id, copy);
         copy
     }
 
-    fn label(&mut self, id: TacId) -> TacId {
-        let label = self.tac.label(id).unwrap();
+    fn label(&mut self, id: AirId) -> AirId {
+        let label = self.air.label(id).unwrap();
         *self
             .labels
             .entry(label)
-            .or_insert_with(|| self.tac.new_label())
+            .or_insert_with(|| self.air.new_label())
     }
 
     // Emits what a call does, instead of the call.
     fn call(
         mut self,
         callee: &Callee,
-        args: &[TacId],
-        dst: Option<TacId>,
-        body: &mut Vec<TacId>,
+        args: &[AirId],
+        dst: Option<AirId>,
+        body: &mut Vec<AirId>,
     ) {
         for (arg, param) in args.iter().zip(&callee.params) {
             let dst = self.operand(*param);
             let copy = Op::Copy { src: *arg, dst };
-            body.push(self.tac.alloc(Tac::Op(copy)));
+            body.push(self.air.alloc(Air::Op(copy)));
         }
 
-        let end = self.tac.new_label();
+        let end = self.air.new_label();
         for id in &callee.body {
-            match self.tac[*id].clone() {
-                Tac::Meta(Meta::Label(_)) => body.push(self.label(*id)),
-                Tac::Op(Op::Return(ty, value)) => {
+            match self.air[*id].clone() {
+                Air::Meta(Meta::Label(_)) => body.push(self.label(*id)),
+                Air::Op(Op::Return(ty, value)) => {
                     // The one at the end of a function can have another type, if
                     // it's only there in case nothing was returned.
                     if let (Some(src), Some(dst)) = (value, dst)
@@ -225,16 +224,16 @@ impl Copier<'_> {
                     {
                         let src = self.operand(src);
                         let copy = Op::Copy { src, dst };
-                        body.push(self.tac.alloc(Tac::Op(copy)));
+                        body.push(self.air.alloc(Air::Op(copy)));
                     }
-                    body.push(self.tac.alloc(Tac::Op(Op::Jump(end))));
+                    body.push(self.air.alloc(Air::Op(Op::Jump(end))));
                 }
-                Tac::Op(mut op) => {
+                Air::Op(mut op) => {
                     op.update_operands(|id| *id = self.operand(*id));
                     for label in op.jump_labels_mut() {
                         *label = self.label(*label);
                     }
-                    body.push(self.tac.alloc(Tac::Op(op)));
+                    body.push(self.air.alloc(Air::Op(op)));
                 }
                 _ => body.push(*id),
             }
@@ -244,7 +243,7 @@ impl Copier<'_> {
 }
 
 struct Inliner<'a> {
-    tac: &'a mut TacArena,
+    air: &'a mut AirArena,
     // Only those which have already had what they call inlined.
     callees: HashMap<String, Callee>,
     // How many times each name is used.
@@ -256,7 +255,7 @@ impl Inliner<'_> {
     // Inlines what a function calls, and gives the alignment it needs then.
     fn inline_calls(
         &mut self,
-        body: &mut Vec<TacId>,
+        body: &mut Vec<AirId>,
         mut alignment: usize,
     ) -> usize {
         for id in std::mem::take(body) {
@@ -266,14 +265,14 @@ impl Inliner<'_> {
                 args,
                 dst,
                 ..
-            }) = self.tac.op(id)
-                && let Some(name) = called_name(self.tac, *func)
+            }) = self.air.op(id)
+                && let Some(name) = called_name(self.air, *func)
                 && let Some(callee) = self.callees.get(name)
-                && callee.is_match(self.tac, args, ty)
+                && callee.is_match(self.air, args, ty)
             {
                 let (args, dst) = (args.clone(), *dst);
                 let copier = Copier {
-                    tac: self.tac,
+                    air: self.air,
                     idx: self.nr_copies,
                     operands: HashMap::new(),
                     labels: HashMap::new(),
@@ -289,14 +288,14 @@ impl Inliner<'_> {
         alignment
     }
 
-    fn can_inline(&self, id: TacId) -> bool {
-        let Tac::Object(Object::Function {
+    fn can_inline(&self, id: AirId) -> bool {
+        let Air::Object(Object::Function {
             name,
             global,
             inlining,
-            tac: body,
+            air: body,
             ..
-        }) = &self.tac[id]
+        }) = &self.air[id]
         else {
             unreachable!()
         };
@@ -313,40 +312,40 @@ impl Inliner<'_> {
         let needs_frame =
             |op: &Op| matches!(op, Op::VaStart { .. } | Op::GetStack { .. });
         *inlining != Inlining::Never
-            && size(self.tac, body) <= max_size
-            && stack_size(self.tac, body) <= MAX_STACK_SIZE
-            && !self.tac.ops(body).any(needs_frame)
-            && !called_names(self.tac, body).any(|called| called == name)
+            && size(self.air, body) <= max_size
+            && stack_size(self.air, body) <= MAX_STACK_SIZE
+            && !self.air.ops(body).any(needs_frame)
+            && !called_names(self.air, body).any(|called| called == name)
     }
 
-    fn function(&mut self, id: TacId) {
-        let Tac::Object(Object::Function { tac, alignment, .. }) =
-            &mut self.tac.arena[id.0]
+    fn function(&mut self, id: AirId) {
+        let Air::Object(Object::Function { air, alignment, .. }) =
+            &mut self.air.arena[id.0]
         else {
             unreachable!()
         };
-        let (mut body, alignment) = (std::mem::take(tac), *alignment);
+        let (mut body, alignment) = (std::mem::take(air), *alignment);
         let new_alignment = self.inline_calls(&mut body, alignment);
-        if let Tac::Object(Object::Function { tac, alignment, .. }) =
-            &mut self.tac.arena[id.0]
+        if let Air::Object(Object::Function { air, alignment, .. }) =
+            &mut self.air.arena[id.0]
         {
-            *tac = body;
+            *air = body;
             *alignment = new_alignment;
         }
 
         if self.can_inline(id)
-            && let Tac::Object(Object::Function {
+            && let Air::Object(Object::Function {
                 name,
                 return_ty,
                 alignment,
                 params,
-                tac,
+                air,
                 ..
-            }) = &self.tac[id]
+            }) = &self.air[id]
         {
             let callee = Callee {
                 params: params.clone(),
-                body: tac.clone(),
+                body: air.clone(),
                 return_ty: return_ty.clone(),
                 alignment: *alignment,
             };
@@ -356,18 +355,18 @@ impl Inliner<'_> {
 }
 
 pub fn run(stage: &mut AirStage) {
-    let tac = &mut stage.tac;
-    let order = callees_first(tac);
+    let air = &mut stage.air;
+    let order = callees_first(air);
 
     let mut nr_uses = HashMap::new();
-    for id in &tac.top_level {
-        for name in unused::references(tac, *id) {
+    for id in &air.top_level {
+        for name in unused::references(air, *id) {
             *nr_uses.entry(name.to_string()).or_insert(0) += 1;
         }
     }
 
     let mut inliner = Inliner {
-        tac,
+        air,
         callees: HashMap::new(),
         nr_uses,
         nr_copies: 0,
@@ -376,5 +375,5 @@ pub fn run(stage: &mut AirStage) {
         inliner.function(id);
     }
 
-    unused::remove(tac);
+    unused::remove(air);
 }

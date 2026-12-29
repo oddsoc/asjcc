@@ -26,27 +26,26 @@ use std::collections::HashMap;
 use super::constant_folding::int_constant;
 use super::{VarId, Vars, is_volatile_access};
 use crate::air::cfg::{self, Block};
-use crate::air::tac::*;
+use crate::air::*;
 use crate::ast::BinaryOp;
 use crate::flow::{self, Loop};
-use crate::types::*;
 
 // A variable which changes by the same amount each time round a loop.
 struct Counter {
     var: VarId,
     // What it is the first time.
-    start: TacId,
+    start: AirId,
     step: i64,
 }
 
 struct Stepper<'a> {
-    tac: &'a mut TacArena,
+    air: &'a mut AirArena,
     vars: &'a Vars,
     blocks: &'a [Block],
     // What's in each block now.
-    contents: Vec<Vec<TacId>>,
+    contents: Vec<Vec<AirId>>,
     // The block and instruction which set each value.
-    set_by: Vec<Option<(usize, TacId)>>,
+    set_by: Vec<Option<(usize, AirId)>>,
 }
 
 impl Stepper<'_> {
@@ -55,11 +54,11 @@ impl Stepper<'_> {
     }
 
     fn setter(&self, var: VarId) -> Option<&Op> {
-        self.set_by[var].and_then(|(_, id)| self.tac.op(id))
+        self.set_by[var].and_then(|(_, id)| self.air.op(id))
     }
 
     // What a value is a copy of, as those for a phi are kept.
-    fn copied(&self, mut id: TacId) -> TacId {
+    fn copied(&self, mut id: AirId) -> AirId {
         while let Some(var) = self.vars.value(id)
             && let Some(Op::Copy { src, .. }) = self.setter(var)
         {
@@ -69,7 +68,7 @@ impl Stepper<'_> {
     }
 
     fn find_counters(&self, each: &Loop) -> Vec<Counter> {
-        self.tac
+        self.air
             .ops(&self.contents[each.first])
             .filter_map(|op| self.as_counter(op, each))
             .collect()
@@ -81,11 +80,11 @@ impl Stepper<'_> {
             return None;
         };
         let var = self.vars.value(*dst)?;
-        let ty = self.tac.operand_type(*dst);
+        let ty = self.air.operand_type(*dst);
         let [(_, a), (_, b)] = srcs[..] else {
             return None;
         };
-        let is_next = |id: TacId| {
+        let is_next = |id: AirId| {
             self.vars
                 .value(id)
                 .is_some_and(|var| self.is_from_loop(var, each))
@@ -105,7 +104,7 @@ impl Stepper<'_> {
         else {
             return None;
         };
-        let step = int_constant(self.tac, *rhs)? as i64;
+        let step = int_constant(self.air, *rhs)? as i64;
         let step = match op {
             BinaryOp::Add => step,
             BinaryOp::Subtract => step.checked_neg()?,
@@ -116,7 +115,7 @@ impl Stepper<'_> {
     }
 
     // How much something changes by each time round, if that's always the same.
-    fn step(&self, id: TacId, counter: &Counter, each: &Loop) -> Option<i64> {
+    fn step(&self, id: AirId, counter: &Counter, each: &Loop) -> Option<i64> {
         let Some(var) = self.vars.get(id) else {
             return Some(0);
         };
@@ -130,7 +129,7 @@ impl Stepper<'_> {
             return Some(0);
         }
 
-        let step = |id: TacId| self.step(id, counter, each);
+        let step = |id: AirId| self.step(id, counter, each);
         match self.setter(var)? {
             Op::GetAddr { .. } => Some(0),
             Op::Unary {
@@ -141,7 +140,7 @@ impl Stepper<'_> {
             Op::Binary {
                 op, ty, lhs, rhs, ..
             } if is_signed(ty) && !is_fp_type(ty) => {
-                let value = int_constant(self.tac, *rhs);
+                let value = int_constant(self.air, *rhs);
                 match (op, value) {
                     (BinaryOp::Add, _) => step(*lhs)?.checked_add(step(*rhs)?),
                     (BinaryOp::Subtract, _) => {
@@ -167,7 +166,7 @@ impl Stepper<'_> {
     }
 
     // Whether working something out needs a multiplication each time round.
-    fn multiplies(&self, id: TacId, each: &Loop) -> bool {
+    fn multiplies(&self, id: AirId, each: &Loop) -> bool {
         let Some(var) = self.vars.value(id) else {
             return false;
         };
@@ -185,7 +184,7 @@ impl Stepper<'_> {
                 lhs, rhs, scale, ..
             }) => {
                 !matches!(scale, 1 | 2 | 4 | 8)
-                    && int_constant(self.tac, *rhs).is_none()
+                    && int_constant(self.air, *rhs).is_none()
                     || self.multiplies(*lhs, each)
                     || self.multiplies(*rhs, each)
             }
@@ -194,21 +193,21 @@ impl Stepper<'_> {
         }
     }
 
-    fn new_var(&mut self, ty: &TypeRef) -> TacId {
-        let name = format!(".stepped.{}", self.tac.arena.len());
+    fn new_var(&mut self, ty: &TypeRef) -> AirId {
+        let name = format!(".stepped.{}", self.air.arena.len());
         let var = Operand::pseudo(unqualified_type(ty), name);
-        self.tac.alloc(Tac::Operand(var))
+        self.air.alloc(Air::Operand(var))
     }
 
     // Copies whatever works something out, using what the counter starts as.
     fn copy_start(
         &mut self,
-        id: TacId,
+        id: AirId,
         counter: &Counter,
         each: &Loop,
-        copies: &mut HashMap<VarId, TacId>,
-        ops: &mut Vec<TacId>,
-    ) -> TacId {
+        copies: &mut HashMap<VarId, AirId>,
+        ops: &mut Vec<AirId>,
+    ) -> AirId {
         let Some(var) = self.vars.get(id) else {
             return id;
         };
@@ -226,9 +225,9 @@ impl Stepper<'_> {
         for src in op.sources_mut() {
             *src = self.copy_start(*src, counter, each, copies, ops);
         }
-        let dst = self.new_var(&self.tac.operand_type(id));
+        let dst = self.new_var(&self.air.operand_type(id));
         *op.target_mut().unwrap() = dst;
-        ops.push(self.tac.alloc(Tac::Op(op)));
+        ops.push(self.air.alloc(Air::Op(op)));
         copies.insert(var, dst);
         dst
     }
@@ -249,10 +248,10 @@ impl Stepper<'_> {
         // been changed.
         let has_jump = self.contents[end]
             .last()
-            .is_some_and(|id| !cfg::jump_targets(self.tac, *id).is_empty());
+            .is_some_and(|id| !cfg::jump_targets(self.air, *id).is_empty());
         if !has_jump
             || !cfg::can_insert_between(
-                self.tac,
+                self.air,
                 self.blocks,
                 &self.contents,
                 before,
@@ -266,7 +265,7 @@ impl Stepper<'_> {
         let mut steps = Vec::new();
         for counter in self.find_counters(each) {
             for (id, dst, step) in self.find_addresses(&counter, each) {
-                let ptr = self.new_var(&self.tac.operand_type(dst));
+                let ptr = self.new_var(&self.air.operand_type(dst));
                 let start = self.copy_start(
                     dst,
                     &counter,
@@ -278,19 +277,19 @@ impl Stepper<'_> {
                     src: start,
                     dst: ptr,
                 };
-                starts.push(self.tac.alloc(Tac::Op(copy)));
+                starts.push(self.air.alloc(Air::Op(copy)));
 
-                let rhs = self.tac.alloc(Tac::Operand(Operand::Integer {
+                let rhs = self.air.alloc(Air::Operand(Operand::Integer {
                     ty: long_type(true),
                     value: step as u64,
                 }));
-                steps.push(self.tac.alloc(Tac::Op(Op::AddPtr {
+                steps.push(self.air.alloc(Air::Op(Op::AddPtr {
                     lhs: ptr,
                     rhs,
                     scale: 1,
                     dst: ptr,
                 })));
-                self.tac.arena[id.0] = Tac::Op(Op::Copy { src: ptr, dst });
+                self.air.arena[id.0] = Air::Op(Op::Copy { src: ptr, dst });
             }
         }
         if steps.is_empty() {
@@ -302,7 +301,7 @@ impl Stepper<'_> {
             .iter()
             .rev()
             .take_while(|id| {
-                self.tac.op(**id).is_some_and(|op| {
+                self.air.op(**id).is_some_and(|op| {
                     op.is_comparison() || !op.jump_labels().is_empty()
                 })
             })
@@ -310,7 +309,7 @@ impl Stepper<'_> {
         let pos = self.contents[end].len() - nr_last;
         self.contents[end].splice(pos..pos, steps);
         cfg::insert_between(
-            self.tac,
+            self.air,
             self.blocks,
             &mut self.contents,
             before,
@@ -328,23 +327,23 @@ impl Stepper<'_> {
         &self,
         counter: &Counter,
         each: &Loop,
-    ) -> Vec<(TacId, TacId, i64)> {
-        let mut found: Vec<(TacId, TacId, i64)> = Vec::new();
+    ) -> Vec<(AirId, AirId, i64)> {
+        let mut found: Vec<(AirId, AirId, i64)> = Vec::new();
 
         for idx in each.always_run.iter() {
             for id in &self.contents[idx] {
                 let Some(op @ Op::AddPtr { lhs, rhs, dst, .. }) =
-                    self.tac.op(*id)
+                    self.air.op(*id)
                 else {
                     continue;
                 };
-                if is_volatile_access(self.tac, op)
+                if is_volatile_access(self.air, op)
                     || self.vars.value(*dst).is_none()
-                    || int_constant(self.tac, *rhs).is_some()
+                    || int_constant(self.air, *rhs).is_some()
                 {
                     continue;
                 }
-                let is_part = |(_, other, _): &(TacId, TacId, i64)| {
+                let is_part = |(_, other, _): &(AirId, AirId, i64)| {
                     self.vars.get(*other) == self.vars.get(*lhs)
                 };
                 if let Some(step) = self.step(*dst, counter, each)
@@ -362,19 +361,19 @@ impl Stepper<'_> {
 
 // Keeps a pointer which moves on each time round a loop, rather than multiplying to
 // find where it should be. SSA form has to be built again if this changes anything.
-pub fn run(tac: &mut TacArena, body: &mut Vec<TacId>, vars: &Vars) -> bool {
-    let blocks = cfg::build(tac, body);
+pub fn run(air: &mut AirArena, body: &mut Vec<AirId>, vars: &Vars) -> bool {
+    let blocks = cfg::build(air, body);
     let mut loops = flow::find_loops(&blocks);
     loops.sort_by_key(|each| each.blocks.iter().count());
 
-    let contents: Vec<Vec<TacId>> = blocks
+    let contents: Vec<Vec<AirId>> = blocks
         .iter()
         .map(|block| body[block.ops.clone()].to_vec())
         .collect();
     let mut set_by = vec![None; vars.len()];
     for (idx, ops) in contents.iter().enumerate() {
         for id in ops {
-            let dst = tac.op(*id).and_then(|op| op.target());
+            let dst = air.op(*id).and_then(|op| op.target());
             if let Some(var) = dst.and_then(|dst| vars.value(dst)) {
                 set_by[var] = Some((idx, *id));
             }
@@ -382,7 +381,7 @@ pub fn run(tac: &mut TacArena, body: &mut Vec<TacId>, vars: &Vars) -> bool {
     }
 
     let mut stepper = Stepper {
-        tac,
+        air,
         vars,
         blocks: &blocks,
         contents,

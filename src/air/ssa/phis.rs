@@ -26,7 +26,7 @@ use std::collections::HashMap;
 use super::find_live;
 use crate::air::cfg::{self, Block};
 use crate::air::optimise::{VarId, Vars, is_interchangeable};
-use crate::air::tac::*;
+use crate::air::*;
 use crate::bitset::BitSet;
 use crate::flow::Live;
 
@@ -81,9 +81,9 @@ impl Names {
 
     fn find_conflicts(
         &mut self,
-        tac: &TacArena,
-        params: &[TacId],
-        body: &[TacId],
+        air: &AirArena,
+        params: &[AirId],
+        body: &[AirId],
         vars: &Vars,
         blocks: &[Block],
         live: &Live,
@@ -93,7 +93,7 @@ impl Names {
             let mut phis = Vec::new();
 
             for id in body[block.ops.clone()].iter().rev() {
-                let Some(op) = tac.op(*id) else {
+                let Some(op) = air.op(*id) else {
                     continue;
                 };
                 let dst = op.target().and_then(|id| vars.value(id));
@@ -168,23 +168,23 @@ fn nr_read_first(op: &Op) -> usize {
 }
 
 struct PhiRemover<'a> {
-    tac: &'a mut TacArena,
+    air: &'a mut AirArena,
     vars: Vars,
     names: Names,
     next_tmp: usize,
 }
 
 impl PhiRemover<'_> {
-    fn name(&self, id: TacId) -> Option<VarId> {
+    fn name(&self, id: AirId) -> Option<VarId> {
         self.vars.get(id).map(|var| self.names.find(var))
     }
 
-    fn copy(&mut self, src: TacId, dst: TacId) -> TacId {
-        self.tac.alloc(Tac::Op(Op::Copy { src, dst }))
+    fn copy(&mut self, src: AirId, dst: AirId) -> AirId {
+        self.air.alloc(Air::Op(Op::Copy { src, dst }))
     }
 
     // Makes copies which act as if they all happen at once.
-    fn copy_all(&mut self, mut copies: Vec<(TacId, TacId)>) -> Vec<TacId> {
+    fn copy_all(&mut self, mut copies: Vec<(AirId, AirId)>) -> Vec<AirId> {
         let mut ops = Vec::new();
 
         while let Some((_, first_dst)) = copies.first().copied() {
@@ -200,10 +200,10 @@ impl PhiRemover<'_> {
             }
 
             // They go round in a circle, so keep one of the old values.
-            let ty = self.tac.operand_type(first_dst);
+            let ty = self.air.operand_type(first_dst);
             let name = format!(".phi.{}", self.next_tmp);
             self.next_tmp += 1;
-            let tmp = self.tac.alloc(Tac::Operand(Operand::pseudo(ty, name)));
+            let tmp = self.air.alloc(Air::Operand(Operand::pseudo(ty, name)));
             ops.push(self.copy(first_dst, tmp));
 
             let old = self.name(first_dst);
@@ -220,20 +220,20 @@ impl PhiRemover<'_> {
     // The copies to make when going from one block to another.
     fn copies_between(
         &mut self,
-        body: &[TacId],
+        body: &[AirId],
         from: &Block,
         to: &Block,
-    ) -> Vec<TacId> {
-        let from = self.tac.label(body[from.ops.start]);
+    ) -> Vec<AirId> {
+        let from = self.air.label(body[from.ops.start]);
         let mut copies = Vec::new();
 
         for id in &body[to.ops.clone()] {
-            let Tac::Op(Op::Phi { srcs, dst }) = &self.tac[*id] else {
+            let Air::Op(Op::Phi { srcs, dst }) = &self.air[*id] else {
                 continue;
             };
             let src = srcs
                 .iter()
-                .find(|(label, _)| self.tac.label(*label) == from);
+                .find(|(label, _)| self.air.label(*label) == from);
             if let Some((_, src)) = src
                 && self.name(*src) != self.name(*dst)
             {
@@ -248,8 +248,8 @@ impl PhiRemover<'_> {
         let mut names = HashMap::new();
         for (id, var) in &self.vars.ids {
             if self.names.merged[*var] == *var
-                && let Tac::Operand(Operand::Pseudo { name, .. }) =
-                    &self.tac[*id]
+                && let Air::Operand(Operand::Pseudo { name, .. }) =
+                    &self.air[*id]
             {
                 names.insert(*var, name.clone());
             }
@@ -258,8 +258,8 @@ impl PhiRemover<'_> {
         for (id, var) in &self.vars.ids {
             let new_var = self.names.find(*var);
             if new_var != *var
-                && let Tac::Operand(Operand::Pseudo { name, .. }) =
-                    &mut self.tac.arena[id.0]
+                && let Air::Operand(Operand::Pseudo { name, .. }) =
+                    &mut self.air.arena[id.0]
             {
                 name.clone_from(&names[&new_var]);
             }
@@ -268,7 +268,7 @@ impl PhiRemover<'_> {
 
     // Copies go at the end of a block which only leads to one other. If it can
     // go elsewhere then they go in a new block between the two.
-    fn replace_phis(&mut self, body: &[TacId], blocks: &[Block]) -> Vec<TacId> {
+    fn replace_phis(&mut self, body: &[AirId], blocks: &[Block]) -> Vec<AirId> {
         let mut new_body = Vec::with_capacity(body.len());
         let mut new_blocks = Vec::new();
 
@@ -276,11 +276,11 @@ impl PhiRemover<'_> {
             new_body.extend(
                 body[block.ops.clone()]
                     .iter()
-                    .filter(|id| !self.tac[**id].is_phi()),
+                    .filter(|id| !self.air[**id].is_phi()),
             );
 
             let last = body[block.ops.end - 1];
-            let targets = cfg::jump_targets(self.tac, last);
+            let targets = cfg::jump_targets(self.air, last);
 
             for succ in block.succs.iter().copied() {
                 let copies = self.copies_between(body, block, &blocks[succ]);
@@ -288,18 +288,18 @@ impl PhiRemover<'_> {
                     continue;
                 }
 
-                if let Tac::Op(Op::Jump(_)) = &self.tac[last] {
+                if let Air::Op(Op::Jump(_)) = &self.air[last] {
                     new_body
                         .splice(new_body.len() - 1..new_body.len() - 1, copies);
                     continue;
                 }
 
-                let target = self.tac.label(body[blocks[succ].ops.start]);
+                let target = self.air.label(body[blocks[succ].ops.start]);
                 if target.is_some_and(|label| targets.contains(&label)) {
-                    let label = self.tac.new_label();
+                    let label = self.air.new_label();
                     let jump = self
-                        .tac
-                        .alloc(Tac::Op(Op::Jump(body[blocks[succ].ops.start])));
+                        .air
+                        .alloc(Air::Op(Op::Jump(body[blocks[succ].ops.start])));
                     new_blocks.push(label);
                     new_blocks.extend(&copies);
                     new_blocks.push(jump);
@@ -307,7 +307,7 @@ impl PhiRemover<'_> {
                 }
 
                 let falls_through = succ == idx + 1
-                    && !matches!(&self.tac[last], Tac::Op(Op::Switch { .. }));
+                    && !matches!(&self.air[last], Air::Op(Op::Switch { .. }));
                 if falls_through {
                     new_body.extend(copies);
                 }
@@ -315,46 +315,46 @@ impl PhiRemover<'_> {
         }
 
         new_body.extend(new_blocks);
-        cfg::remove_useless_labels(self.tac, &mut new_body);
+        cfg::remove_useless_labels(self.air, &mut new_body);
         new_body
     }
 
-    fn redirect(&mut self, jump: TacId, from: Option<usize>, to: TacId) {
-        let mut op = self.tac.op(jump).unwrap().clone();
+    fn redirect(&mut self, jump: AirId, from: Option<usize>, to: AirId) {
+        let mut op = self.air.op(jump).unwrap().clone();
         for label in op.jump_labels_mut() {
-            if self.tac.label(*label) == from {
+            if self.air.label(*label) == from {
                 *label = to;
             }
         }
-        self.tac.arena[jump.0] = Tac::Op(op);
+        self.air.arena[jump.0] = Air::Op(op);
     }
 }
 
 fn remove_from_function(
-    tac: &mut TacArena,
-    params: &[TacId],
-    body: &mut Vec<TacId>,
+    air: &mut AirArena,
+    params: &[AirId],
+    body: &mut Vec<AirId>,
 ) {
-    let is_phi = |id: &TacId| tac[*id].is_phi();
+    let is_phi = |id: &AirId| air[*id].is_phi();
     if !body.iter().any(is_phi) {
         return;
     }
 
-    let vars = Vars::new(tac, params, body);
+    let vars = Vars::new(air, params, body);
     let mut in_phis = BitSet::empty(vars.len());
     let mut pairs = Vec::new();
 
-    let phis = tac.ops(body).filter_map(|op| match op {
+    let phis = air.ops(body).filter_map(|op| match op {
         Op::Phi { srcs, dst } => Some((srcs, *dst)),
         _ => None,
     });
     for (srcs, dst) in phis {
-        let dst_ty = tac.operand_type(dst);
+        let dst_ty = air.operand_type(dst);
         let dst = vars.get(dst).unwrap();
         in_phis.insert(dst);
         for (_, src) in srcs {
             if let Some(var) = vars.value(*src)
-                && is_interchangeable(&tac.operand_type(*src), &dst_ty)
+                && is_interchangeable(&air.operand_type(*src), &dst_ty)
             {
                 in_phis.insert(var);
                 pairs.push((dst, var));
@@ -362,16 +362,16 @@ fn remove_from_function(
         }
     }
 
-    let blocks = cfg::build(tac, body);
-    let live = find_live(tac, body, &vars, &blocks);
+    let blocks = cfg::build(air, body);
+    let live = find_live(air, body, &vars, &blocks);
     let mut names = Names::new(vars.len(), in_phis);
-    names.find_conflicts(tac, params, body, &vars, &blocks, &live);
+    names.find_conflicts(air, params, body, &vars, &blocks, &live);
     for (dst, src) in pairs {
         names.merge(dst, src);
     }
 
     let mut remover = PhiRemover {
-        tac,
+        air,
         vars,
         names,
         next_tmp: 0,
@@ -383,7 +383,7 @@ fn remove_from_function(
 // Replaces phis with copies, for when generating code. Most of the copies
 // aren't needed, as the values can share a name.
 pub fn remove_phis(stage: &mut AirStage) {
-    stage.tac.update_functions(remove_from_function);
+    stage.air.update_functions(remove_from_function);
 }
 
 #[cfg(test)]
@@ -399,8 +399,8 @@ mod tests {
     // Builds and runs functions with a few kinds of instruction.
     struct Code {
         stage: AirStage,
-        params: Vec<TacId>,
-        body: Vec<TacId>,
+        params: Vec<AirId>,
+        body: Vec<AirId>,
     }
 
     impl Code {
@@ -408,7 +408,7 @@ mod tests {
             set_abi(Target::default().abi());
             let mut code = Self {
                 stage: AirStage {
-                    tac: TacArena::default(),
+                    air: AirArena::default(),
                     debug: None,
                 },
                 params: Vec::new(),
@@ -418,22 +418,22 @@ mod tests {
             code
         }
 
-        fn var(&mut self, name: &str) -> TacId {
+        fn var(&mut self, name: &str) -> AirId {
             let var = Operand::pseudo(int_type(true), name.to_string());
-            self.stage.tac.alloc(Tac::Operand(var))
+            self.stage.air.alloc(Air::Operand(var))
         }
 
-        fn constant(&mut self, value: u64) -> TacId {
+        fn constant(&mut self, value: u64) -> AirId {
             let ty = int_type(true);
             self.stage
-                .tac
-                .alloc(Tac::Operand(Operand::Integer { ty, value }))
+                .air
+                .alloc(Air::Operand(Operand::Integer { ty, value }))
         }
 
-        fn label(&mut self, idx: usize) -> TacId {
-            let tac = &mut self.stage.tac;
-            tac.next_label = tac.next_label.max(idx + 1);
-            tac.alloc(Tac::Meta(Meta::Label(idx)))
+        fn label(&mut self, idx: usize) -> AirId {
+            let air = &mut self.stage.air;
+            air.next_label = air.next_label.max(idx + 1);
+            air.alloc(Air::Meta(Meta::Label(idx)))
         }
 
         fn start(&mut self, idx: usize) {
@@ -442,16 +442,16 @@ mod tests {
         }
 
         fn op(&mut self, op: Op) {
-            let op = self.stage.tac.alloc(Tac::Op(op));
+            let op = self.stage.air.alloc(Air::Op(op));
             self.body.push(op);
         }
 
-        fn copy(&mut self, dst: &str, src: TacId) {
+        fn copy(&mut self, dst: &str, src: AirId) {
             let dst = self.var(dst);
             self.op(Op::Copy { src, dst });
         }
 
-        fn sub(&mut self, dst: &str, lhs: &str, rhs: TacId) {
+        fn sub(&mut self, dst: &str, lhs: &str, rhs: AirId) {
             let (lhs, dst) = (self.var(lhs), self.var(dst));
             let ty = int_type(true);
             let op = BinaryOp::Subtract;
@@ -464,7 +464,7 @@ mod tests {
             });
         }
 
-        fn phi(&mut self, dst: &str, srcs: &[(usize, TacId)]) {
+        fn phi(&mut self, dst: &str, srcs: &[(usize, AirId)]) {
             let srcs = srcs
                 .iter()
                 .map(|(label, src)| (self.label(*label), *src))
@@ -496,40 +496,40 @@ mod tests {
                 return_ty: int_type(true),
                 alignment: 1,
                 params: self.params.clone(),
-                tac: std::mem::take(&mut self.body),
+                air: std::mem::take(&mut self.body),
             };
-            let func = self.stage.tac.alloc(Tac::Object(func));
-            self.stage.tac.top_level.push(func);
+            let func = self.stage.air.alloc(Air::Object(func));
+            self.stage.air.top_level.push(func);
         }
 
-        fn ops(&self) -> Vec<&Tac> {
-            let tac = &self.stage.tac;
-            let Tac::Object(Object::Function { tac: body, .. }) =
-                &tac[tac.top_level[0]]
+        fn ops(&self) -> Vec<&Air> {
+            let air = &self.stage.air;
+            let Air::Object(Object::Function { air: body, .. }) =
+                &air[air.top_level[0]]
             else {
                 unreachable!()
             };
-            body.iter().map(|id| &tac[*id]).collect()
+            body.iter().map(|id| &air[*id]).collect()
         }
 
         fn nr_copies(&self) -> usize {
             self.ops()
                 .iter()
-                .filter(|op| matches!(op, Tac::Op(Op::Copy { .. })))
+                .filter(|op| matches!(op, Air::Op(Op::Copy { .. })))
                 .count()
         }
 
         fn nr_phis(&self) -> usize {
             self.ops()
                 .iter()
-                .filter(|op| matches!(op, Tac::Op(Op::Phi { .. })))
+                .filter(|op| matches!(op, Air::Op(Op::Phi { .. })))
                 .count()
         }
 
         fn run(&self, args: &[i64]) -> i64 {
-            let tac = &self.stage.tac;
-            let name = |id: TacId| match &tac[id] {
-                Tac::Operand(Operand::Pseudo { name, .. }) => name.clone(),
+            let air = &self.stage.air;
+            let name = |id: AirId| match &air[id] {
+                Air::Operand(Operand::Pseudo { name, .. }) => name.clone(),
                 _ => unreachable!(),
             };
             let mut vars: HashMap<String, i64> = HashMap::new();
@@ -538,11 +538,11 @@ mod tests {
             }
 
             let ops = self.ops();
-            let jump = |label: TacId| {
-                let label = tac.label(label);
+            let jump = |label: AirId| {
+                let label = air.label(label);
                 ops.iter()
                     .position(|op| {
-                        matches!(op, Tac::Meta(Meta::Label(idx))
+                        matches!(op, Air::Meta(Meta::Label(idx))
                             if Some(*idx) == label)
                     })
                     .unwrap()
@@ -550,26 +550,26 @@ mod tests {
             let mut pos = 0;
 
             loop {
-                let get = |id: TacId| match &tac[id] {
-                    Tac::Operand(Operand::Integer { value, .. }) => {
+                let get = |id: AirId| match &air[id] {
+                    Air::Operand(Operand::Integer { value, .. }) => {
                         *value as i64
                     }
                     _ => vars[&name(id)],
                 };
                 let (dst, value) = match ops[pos] {
-                    Tac::Meta(_) => {
+                    Air::Meta(_) => {
                         pos += 1;
                         continue;
                     }
-                    Tac::Op(Op::Copy { src, dst, .. }) => (*dst, get(*src)),
-                    Tac::Op(Op::Binary { lhs, rhs, dst, .. }) => {
+                    Air::Op(Op::Copy { src, dst, .. }) => (*dst, get(*src)),
+                    Air::Op(Op::Binary { lhs, rhs, dst, .. }) => {
                         (*dst, get(*lhs) - get(*rhs))
                     }
-                    Tac::Op(Op::Jump(label)) => {
+                    Air::Op(Op::Jump(label)) => {
                         pos = jump(*label);
                         continue;
                     }
-                    Tac::Op(Op::JumpIf { expr, label, .. }) => {
+                    Air::Op(Op::JumpIf { expr, label, .. }) => {
                         pos = if get(*expr) != 0 {
                             jump(*label)
                         } else {
@@ -577,7 +577,7 @@ mod tests {
                         };
                         continue;
                     }
-                    Tac::Op(Op::Return(_, value)) => return get(value.unwrap()),
+                    Air::Op(Op::Return(_, value)) => return get(value.unwrap()),
                     op => unreachable!("{op:?}"),
                 };
                 vars.insert(name(dst), value);
@@ -687,10 +687,10 @@ mod tests {
 
         let mut names: Vec<String> = vec!["n".into(), "x".into()];
         for op in code.ops() {
-            if let Tac::Op(op) = op
+            if let Air::Op(op) = op
                 && let Some(dst) = op.target()
-                && let Tac::Operand(Operand::Pseudo { name, .. }) =
-                    &code.stage.tac[dst]
+                && let Air::Operand(Operand::Pseudo { name, .. }) =
+                    &code.stage.air[dst]
             {
                 assert!(!names.contains(name), "{name} is set again");
                 names.push(name.clone());

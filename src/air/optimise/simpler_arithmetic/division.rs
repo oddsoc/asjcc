@@ -22,9 +22,8 @@
  */
 
 use super::Simplifier;
-use crate::air::tac::*;
+use crate::air::*;
 use crate::ast::BinaryOp;
-use crate::types::*;
 
 // Multiplying by this and then dividing by a power of two gives the same result as
 // a division, after rounding down.
@@ -59,9 +58,9 @@ impl Simplifier<'_> {
         &mut self,
         op: BinaryOp,
         ty: &TypeRef,
-        lhs: TacId,
-        rhs: TacId,
-    ) -> TacId {
+        lhs: AirId,
+        rhs: AirId,
+    ) -> AirId {
         let dst = self.tmp(ty);
         self.emit(Op::Binary {
             op,
@@ -77,22 +76,22 @@ impl Simplifier<'_> {
         &mut self,
         op: BinaryOp,
         ty: &TypeRef,
-        lhs: TacId,
+        lhs: AirId,
         value: u64,
-    ) -> TacId {
+    ) -> AirId {
         let dst = self.tmp(ty);
         self.with_constant(op, ty, lhs, value, dst);
         dst
     }
 
-    fn convert(&mut self, op: UnaryOp, src: TacId, ty: &TypeRef) -> TacId {
+    fn convert(&mut self, op: UnaryOp, src: AirId, ty: &TypeRef) -> AirId {
         let dst = self.tmp(ty);
         self.emit(Op::Unary { op, src, dst });
         dst
     }
 
     // The product of two 32 bit numbers fits in 64 bits.
-    fn divide_int(&mut self, ty: &TypeRef, lhs: TacId, divisor: u64) -> TacId {
+    fn divide_int(&mut self, ty: &TypeRef, lhs: AirId, divisor: u64) -> AirId {
         let signed = is_signed(ty);
         let long_ty = long_type(signed);
         let extend = if signed {
@@ -117,7 +116,7 @@ impl Simplifier<'_> {
         self.convert(UnaryOp::Truncate, result, ty)
     }
 
-    fn divide_long(&mut self, ty: &TypeRef, lhs: TacId, divisor: u64) -> TacId {
+    fn divide_long(&mut self, ty: &TypeRef, lhs: AirId, divisor: u64) -> AirId {
         let multiplier =
             Multiplier::new(divisor, 64, 64 - is_signed(ty) as u32);
         let value = multiplier.value as u64;
@@ -144,9 +143,9 @@ impl Simplifier<'_> {
         &mut self,
         op: BinaryOp,
         ty: &TypeRef,
-        lhs: TacId,
+        lhs: AirId,
         divisor: u64,
-        dst: TacId,
+        dst: AirId,
     ) {
         let mut result = if size_of(ty) == 4 {
             self.divide_int(ty, lhs, divisor)

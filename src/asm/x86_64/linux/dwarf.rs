@@ -28,7 +28,7 @@ use std::collections::HashMap;
 use std::fmt::Write;
 use std::rc::Rc;
 
-use crate::air::tac::length_name;
+use crate::air::length_name;
 use crate::asm::syntax::escape_ascii;
 use crate::asm::syntax::symbol_name;
 use crate::debug::{

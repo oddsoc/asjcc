@@ -24,8 +24,8 @@
 use std::fmt::Debug;
 
 use crate::abi::Abi;
+use crate::air::AirStage;
 use crate::air::optimise::Optimisations;
-use crate::air::tac::AirStage;
 use crate::mir::{
     riscv64,
     x86_64::sysv::{self, shorten::shorten},

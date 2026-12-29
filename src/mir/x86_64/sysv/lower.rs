@@ -28,8 +28,8 @@ use super::mir::*;
 use super::regalloc::allocate;
 use crate::abi::{STACK_ALIGNMENT, abi};
 use crate::air::ssa;
-use crate::air::tac::{
-    self, AirStage, AtomicOp, MemoryOrder, Tac, TacArena, TacId, UnaryOp,
+use crate::air::{
+    self, Air, AirArena, AirId, AirStage, AtomicOp, MemoryOrder, UnaryOp,
 };
 use crate::ast::BinaryOp;
 use crate::debug::{DebugInfo, Storage};
@@ -110,8 +110,8 @@ enum Class {
 
 struct ArgLocs {
     // The register, the argument, and which eightbyte of it goes there.
-    regs: Vec<(Register, TacId, usize)>,
-    stack: Vec<TacId>,
+    regs: Vec<(Register, AirId, usize)>,
+    stack: Vec<AirId>,
 }
 
 // What's kept while generating a function.
@@ -136,7 +136,7 @@ struct FunctionState {
 }
 
 struct MirGenerator<'a> {
-    tac: &'a TacArena,
+    air: &'a AirArena,
     function: FunctionState,
     operands: Operands,
     objects: Vec<Object<Function>>,
@@ -162,8 +162,8 @@ impl MirGenerator<'_> {
         self.emit(Op::Binary(op, src, dst));
     }
 
-    fn label(&self, id: TacId) -> usize {
-        self.tac.label(id).unwrap()
+    fn label(&self, id: AirId) -> usize {
+        self.air.label(id).unwrap()
     }
 
     fn pseudo(&mut self, size: usize, is_fp: bool) -> OperandId {
@@ -236,8 +236,8 @@ impl MirGenerator<'_> {
         reg
     }
 
-    fn pointee(&mut self, ptr: TacId, size: usize) -> OperandId {
-        if let Some(pointee) = pseudo_name(self.tac, ptr)
+    fn pointee(&mut self, ptr: AirId, size: usize) -> OperandId {
+        if let Some(pointee) = pseudo_name(self.air, ptr)
             .and_then(|name| self.function.pointees.get(name))
         {
             return self.low_bytes(*pointee, size);
@@ -249,8 +249,8 @@ impl MirGenerator<'_> {
     }
 
     // Points a variable at something in memory.
-    fn set_pointee(&mut self, ptr: TacId, pointee: OperandId) {
-        if let Some(name) = pseudo_name(self.tac, ptr)
+    fn set_pointee(&mut self, ptr: AirId, pointee: OperandId) {
+        if let Some(name) = pseudo_name(self.air, ptr)
             && self.function.variables.foldable.contains(name)
         {
             self.function.pointees.insert(name.to_string(), pointee);
@@ -320,38 +320,38 @@ impl MirGenerator<'_> {
         self.operands.add(Operand::Sym(name, 0), size)
     }
 
-    fn operand(&mut self, id: TacId) -> OperandId {
-        let Tac::Operand(operand) = &self.tac[id] else {
+    fn operand(&mut self, id: AirId) -> OperandId {
+        let Air::Operand(operand) = &self.air[id] else {
             unreachable!()
         };
         match operand {
-            tac::Operand::Integer { ty, value } => {
+            air::Operand::Integer { ty, value } => {
                 self.operands.imm(*value, size_of(ty))
             }
-            tac::Operand::Pseudo {
+            air::Operand::Pseudo {
                 ty,
                 name,
                 alignment,
             } => self.variable(ty, name, *alignment),
-            tac::Operand::ThreadLocal(ty, name) => {
+            air::Operand::ThreadLocal(ty, name) => {
                 self.thread_local(name.clone(), size_of(ty))
             }
-            tac::Operand::Sym(ty, name) => self
+            air::Operand::Sym(ty, name) => self
                 .operands
                 .add(Operand::Sym(name.clone(), 0), size_of(ty)),
             _ => self.const_operand(Init::number(operand).unwrap()),
         }
     }
 
-    fn operand_type(&self, id: TacId) -> TypeRef {
-        self.tac.operand_type(id)
+    fn operand_type(&self, id: AirId) -> TypeRef {
+        self.air.operand_type(id)
     }
 
-    fn is_fp(&self, id: TacId) -> bool {
+    fn is_fp(&self, id: AirId) -> bool {
         is_fp_type(&self.operand_type(id))
     }
 
-    fn is_long_double(&self, id: TacId) -> bool {
+    fn is_long_double(&self, id: AirId) -> bool {
         is_long_double_type(&self.operand_type(id))
     }
 
@@ -368,7 +368,7 @@ impl MirGenerator<'_> {
         self.emit(Op::Fpu(op));
     }
 
-    fn fp_to_fp(&mut self, src: TacId, dst: TacId) {
+    fn fp_to_fp(&mut self, src: AirId, dst: AirId) {
         let v0 = self.operand(src);
         let v1 = self.operand(dst);
         if !self.is_long_double(src) && !self.is_long_double(dst) {
@@ -441,7 +441,7 @@ impl MirGenerator<'_> {
             let zero = self.operands.imm(0, size);
             self.cmp(zero, src);
             self.jcc(CondCode::GreaterOrEq, end);
-            let bias = tac::Operand::Float(2f32.powi(64));
+            let bias = air::Operand::Float(2f32.powi(64));
             let bias = self.const_operand(Init::number(&bias).unwrap());
             self.emit_unary(Unary::Fld, bias);
             self.fpu(FpuOp::Add);
@@ -462,7 +462,7 @@ impl MirGenerator<'_> {
         }
     }
 
-    fn fp_binary(&mut self, op: BinaryOp, lhs: TacId, rhs: TacId, dst: TacId) {
+    fn fp_binary(&mut self, op: BinaryOp, lhs: AirId, rhs: AirId, dst: AirId) {
         let v0 = self.operand(lhs);
         let v1 = self.operand(rhs);
         let v2 = self.operand(dst);
@@ -498,9 +498,9 @@ impl MirGenerator<'_> {
         &mut self,
         op: BinaryOp,
         ty: &TypeRef,
-        lhs: TacId,
-        rhs: TacId,
-        dst: TacId,
+        lhs: AirId,
+        rhs: AirId,
+        dst: AirId,
     ) {
         let op = match op {
             BinaryOp::Add => Binary::Add,
@@ -547,7 +547,7 @@ impl MirGenerator<'_> {
         self.emit_binary(op, v1, v2);
     }
 
-    fn unary(&mut self, op: UnaryOp, src: TacId, dst: TacId) {
+    fn unary(&mut self, op: UnaryOp, src: AirId, dst: AirId) {
         match op {
             UnaryOp::FpToFp => return self.fp_to_fp(src, dst),
             UnaryOp::IntToFp => return self.int_to_fp(src, dst),
@@ -585,9 +585,9 @@ impl MirGenerator<'_> {
     fn divide(
         &mut self,
         ty: &TypeRef,
-        lhs: TacId,
-        rhs: TacId,
-        dst: TacId,
+        lhs: AirId,
+        rhs: AirId,
+        dst: AirId,
         result: Register,
     ) {
         let size = size_of(ty);
@@ -615,9 +615,9 @@ impl MirGenerator<'_> {
     fn multiply_high(
         &mut self,
         ty: &TypeRef,
-        lhs: TacId,
-        rhs: TacId,
-        dst: TacId,
+        lhs: AirId,
+        rhs: AirId,
+        dst: AirId,
     ) {
         let v0 = self.operand(lhs);
         let v1 = self.operand(rhs);
@@ -635,7 +635,7 @@ impl MirGenerator<'_> {
         self.mov(rdx, v2);
     }
 
-    fn add_ptr(&mut self, lhs: TacId, rhs: TacId, scale: usize, dst: TacId) {
+    fn add_ptr(&mut self, lhs: AirId, rhs: AirId, scale: usize, dst: AirId) {
         let object = self.pointee(lhs, 8);
         let index = self.operand(rhs);
 
@@ -730,7 +730,7 @@ impl MirGenerator<'_> {
         self.emit(Op::Jcc(cond, label));
     }
 
-    fn jump_when(&mut self, cond: Cond, when: bool, label: TacId) {
+    fn jump_when(&mut self, cond: Cond, when: bool, label: AirId) {
         let label = self.label(label);
         match if when { cond } else { cond.negated() } {
             Cond::Code(code) => self.jcc(code, label),
@@ -759,7 +759,7 @@ impl MirGenerator<'_> {
     }
 
     // Compares something with zero, returning when it's equal.
-    fn is_zero(&mut self, src: TacId) -> Cond {
+    fn is_zero(&mut self, src: AirId) -> Cond {
         let ty = self.operand_type(src);
         let operand = self.operand(src);
 
@@ -781,10 +781,10 @@ impl MirGenerator<'_> {
     }
 
     // Does a comparison, returning when it's true.
-    fn comparison(&mut self, op: &tac::Op) -> Cond {
+    fn comparison(&mut self, op: &air::Op) -> Cond {
         let (op, ty, lhs, rhs) = match op {
-            tac::Op::Unary { src, .. } => return self.is_zero(*src),
-            tac::Op::Binary {
+            air::Op::Unary { src, .. } => return self.is_zero(*src),
+            air::Op::Binary {
                 op, ty, lhs, rhs, ..
             } => (op, ty, *lhs, *rhs),
             _ => unreachable!(),
@@ -827,9 +827,9 @@ impl MirGenerator<'_> {
     fn switch(
         &mut self,
         ty: &TypeRef,
-        expr: TacId,
-        cases: &[(u64, TacId)],
-        default: TacId,
+        expr: AirId,
+        cases: &[(u64, AirId)],
+        default: AirId,
     ) {
         let value = self.operand(expr);
         let switch = Switch {
@@ -963,7 +963,7 @@ impl MirGenerator<'_> {
         }
     }
 
-    fn int_to_fp(&mut self, src: TacId, dst: TacId) {
+    fn int_to_fp(&mut self, src: AirId, dst: AirId) {
         let signed = is_signed(&self.operand_type(src));
         let mut v0 = self.operand(src);
         let v1 = self.operand(dst);
@@ -981,7 +981,7 @@ impl MirGenerator<'_> {
         }
     }
 
-    fn assign_args(&self, args: &[TacId], first_gp_reg: usize) -> ArgLocs {
+    fn assign_args(&self, args: &[AirId], first_gp_reg: usize) -> ArgLocs {
         let mut locs = ArgLocs {
             regs: Vec::new(),
             stack: Vec::new(),
@@ -1022,8 +1022,8 @@ impl MirGenerator<'_> {
     // size of all of them.
     fn stack_layout(
         &self,
-        args: &[TacId],
-    ) -> (Vec<(TacId, TypeRef, usize)>, usize) {
+        args: &[AirId],
+    ) -> (Vec<(AirId, TypeRef, usize)>, usize) {
         let mut end: usize = 0;
         let layout = args
             .iter()
@@ -1117,7 +1117,7 @@ impl MirGenerator<'_> {
         slot
     }
 
-    fn push_arg(&mut self, arg: TacId) {
+    fn push_arg(&mut self, arg: AirId) {
         let ty = self.operand_type(arg);
         let v0 = self.operand(arg);
 
@@ -1144,10 +1144,10 @@ impl MirGenerator<'_> {
     fn call(
         &mut self,
         ty: &TypeRef,
-        func: TacId,
-        args: &[TacId],
+        func: AirId,
+        args: &[AirId],
         is_variadic: bool,
-        dst: Option<TacId>,
+        dst: Option<AirId>,
     ) {
         let returns_in_memory = dst.is_some() && is_returned_in_memory(ty);
 
@@ -1158,8 +1158,8 @@ impl MirGenerator<'_> {
             stack_size.next_multiple_of(self.function.frame_alignment);
 
         // Either the name of a function, or a register which points to one.
-        let is_direct = matches!(&self.tac[func],
-            Tac::Operand(tac::Operand::Sym(ty, _)) if is_function_type(ty));
+        let is_direct = matches!(&self.air[func],
+            Air::Operand(air::Operand::Sym(ty, _)) if is_function_type(ty));
         let mut callee = self.operand(func);
         if !is_direct {
             callee = self.address_in_reg(callee);
@@ -1230,7 +1230,7 @@ impl MirGenerator<'_> {
         }
     }
 
-    fn return_stmt(&mut self, ty: &TypeRef, value: Option<TacId>) {
+    fn return_stmt(&mut self, ty: &TypeRef, value: Option<AirId>) {
         let Some(value) = value else {
             self.emit(Op::Ret(Vec::new()));
             return;
@@ -1304,9 +1304,9 @@ impl MirGenerator<'_> {
         Some(rax)
     }
 
-    fn op(&mut self, op: &tac::Op) {
+    fn op(&mut self, op: &air::Op) {
         match op {
-            tac::Op::Capability { .. } => {
+            air::Op::Capability { .. } => {
                 unreachable!("the target doesn't have capabilities")
             }
             _ if op.is_comparison() => {
@@ -1314,47 +1314,47 @@ impl MirGenerator<'_> {
                 let v0 = self.operand(op.target().unwrap());
                 self.store_cond(cond, v0);
             }
-            tac::Op::Unary { op, src, dst } => self.unary(*op, *src, *dst),
-            tac::Op::Binary {
+            air::Op::Unary { op, src, dst } => self.unary(*op, *src, *dst),
+            air::Op::Binary {
                 op, lhs, rhs, dst, ..
             } if self.is_fp(*dst) => self.fp_binary(*op, *lhs, *rhs, *dst),
-            tac::Op::Binary {
+            air::Op::Binary {
                 op,
                 ty,
                 lhs,
                 rhs,
                 dst,
             } => self.int_binary(*op, ty, *lhs, *rhs, *dst),
-            tac::Op::AddPtr {
+            air::Op::AddPtr {
                 lhs,
                 rhs,
                 scale,
                 dst,
             } => self.add_ptr(*lhs, *rhs, *scale, *dst),
-            tac::Op::Copy { src, dst } => {
+            air::Op::Copy { src, dst } => {
                 let ty = self.operand_type(*dst);
                 let v0 = self.operand(*src);
                 let v1 = self.operand(*dst);
                 self.copy(&ty, v0, v1);
             }
-            tac::Op::CopyToOffset { ty, src, dst, off } => {
+            air::Op::CopyToOffset { ty, src, dst, off } => {
                 let v0 = self.operand(*src);
                 let v1 = self.operand(*dst);
                 let v2 = self.part_of(v1, *off, size_of(ty));
                 self.copy(ty, v0, v2);
             }
-            tac::Op::CopyFromOffset { ty, src, off, dst } => {
+            air::Op::CopyFromOffset { ty, src, off, dst } => {
                 let v0 = self.operand(*src);
                 let v1 = self.part_of(v0, *off, size_of(ty));
                 let v2 = self.operand(*dst);
                 self.copy(ty, v1, v2);
             }
-            tac::Op::Load { ty, src, dst } => {
+            air::Op::Load { ty, src, dst } => {
                 let v0 = self.pointee(*src, size_of(ty));
                 let v1 = self.operand(*dst);
                 self.copy(ty, v0, v1);
             }
-            tac::Op::Atomic {
+            air::Op::Atomic {
                 op,
                 ty,
                 ptr,
@@ -1374,57 +1374,57 @@ impl MirGenerator<'_> {
                 }
             }
             // Memory is already kept in every order but the strictest one.
-            tac::Op::Fence(order) => {
+            air::Op::Fence(order) => {
                 if *order == MemoryOrder::SeqCst {
                     self.emit(Op::Fence);
                 }
             }
-            tac::Op::VaStart { list } => self.va_start(*list),
-            tac::Op::VaArg { ty, list, dst } => self.va_arg(ty, *list, *dst),
-            tac::Op::Store { ty, src, dst } => {
+            air::Op::VaStart { list } => self.va_start(*list),
+            air::Op::VaArg { ty, list, dst } => self.va_arg(ty, *list, *dst),
+            air::Op::Store { ty, src, dst } => {
                 let v0 = self.operand(*src);
                 let v1 = self.pointee(*dst, size_of(ty));
                 self.copy(ty, v0, v1);
             }
-            tac::Op::GetStack { dst } => {
+            air::Op::GetStack { dst } => {
                 let rsp = self.operands.reg(Register::Rsp, 8);
                 let v0 = self.operand(*dst);
                 self.mov(rsp, v0);
             }
-            tac::Op::SetStack { src } => {
+            air::Op::SetStack { src } => {
                 let rsp = self.operands.reg(Register::Rsp, 8);
                 let v0 = self.operand(*src);
                 self.mov(v0, rsp);
                 self.function.moves_stack = true;
             }
-            tac::Op::GetAddr { src, dst, .. } => {
+            air::Op::GetAddr { src, dst, .. } => {
                 let v0 = self.operand(*src);
                 self.set_pointee(*dst, v0);
             }
-            tac::Op::Jump(label) => {
+            air::Op::Jump(label) => {
                 let label = self.label(*label);
                 self.emit(Op::Jmp(label));
             }
-            tac::Op::JumpIf { expr, when, label } => {
+            air::Op::JumpIf { expr, when, label } => {
                 let cond = self.is_zero(*expr);
                 self.jump_when(cond, !when, *label);
             }
-            tac::Op::Switch {
+            air::Op::Switch {
                 ty,
                 expr,
                 cases,
                 default,
             } => self.switch(ty, *expr, cases, *default),
-            tac::Op::Call {
+            air::Op::Call {
                 ty,
                 func,
                 args,
                 nr_named,
                 dst,
             } => self.call(ty, *func, args, nr_named.is_some(), *dst),
-            tac::Op::Return(ty, value) => self.return_stmt(ty, *value),
+            air::Op::Return(ty, value) => self.return_stmt(ty, *value),
             // These were removed before starting.
-            tac::Op::Phi { .. } => unreachable!(),
+            air::Op::Phi { .. } => unreachable!(),
         }
     }
 
@@ -1494,7 +1494,7 @@ impl MirGenerator<'_> {
         self.function.frame_alignment > STACK_ALIGNMENT
     }
 
-    fn va_start(&mut self, list: TacId) {
+    fn va_start(&mut self, list: AirId) {
         let list = self.operand(list);
         let list = self.address_in_reg(list);
         let var_args = self.function.var_args.as_ref().unwrap();
@@ -1525,7 +1525,7 @@ impl MirGenerator<'_> {
 
     // Copies an argument from where the registers were saved, or from the stack
     // if there weren't enough registers left for all of it.
-    fn va_arg(&mut self, ty: &TypeRef, list: TacId, dst: TacId) {
+    fn va_arg(&mut self, ty: &TypeRef, list: AirId, dst: AirId) {
         let list = self.operand(list);
         let list = self.address_in_reg(list);
         let dst = self.operand(dst);
@@ -1672,11 +1672,11 @@ impl MirGenerator<'_> {
         is_global: bool,
         return_ty: &TypeRef,
         alignment: usize,
-        params: &[TacId],
-        body: &[TacId],
+        params: &[AirId],
+        body: &[AirId],
     ) {
         self.function = FunctionState {
-            variables: Variables::new(self.tac, params, body),
+            variables: Variables::new(self.air, params, body),
             frame_alignment: alignment.max(STACK_ALIGNMENT),
             ..FunctionState::default()
         };
@@ -1693,7 +1693,7 @@ impl MirGenerator<'_> {
 
         let locs = self.assign_args(params, returns_in_memory as usize);
 
-        self.function.var_args = uses_va_start(self.tac, body).then(|| {
+        self.function.var_args = uses_va_start(self.air, body).then(|| {
             let nr_fp = locs.regs.iter().filter(|(r, ..)| r.is_xmm()).count();
             let nr_gp = locs.regs.len() - nr_fp + returns_in_memory as usize;
             self.save_arg_regs(nr_gp, nr_fp)
@@ -1724,7 +1724,7 @@ impl MirGenerator<'_> {
             let next = ops.peek().copied();
             let variables = &self.function.variables;
             if let Some((op, when, label)) =
-                as_compare_and_jump(self.tac, id, next, variables)
+                as_compare_and_jump(self.air, id, next, variables)
             {
                 let cond = self.comparison(op);
                 self.jump_when(cond, when, label);
@@ -1751,27 +1751,27 @@ impl MirGenerator<'_> {
         self.objects.push(Object::Function(func));
     }
 
-    fn lower_node(&mut self, node: TacId) {
-        match &self.tac[node] {
-            Tac::Object(tac::Object::Function {
+    fn lower_node(&mut self, node: AirId) {
+        match &self.air[node] {
+            Air::Object(air::Object::Function {
                 name,
                 global,
                 return_ty,
                 alignment,
                 params,
-                tac,
+                air,
                 ..
             }) => {
-                self.function(name, *global, return_ty, *alignment, params, tac)
+                self.function(name, *global, return_ty, *alignment, params, air)
             }
-            Tac::Object(data) => {
-                self.objects.push(Object::Data(Data::new(self.tac, data)))
+            Air::Object(data) => {
+                self.objects.push(Object::Data(Data::new(self.air, data)))
             }
-            Tac::Meta(tac::Meta::Label(idx)) => self.emit_label(*idx),
-            Tac::Meta(tac::Meta::Line(line)) => {
+            Air::Meta(air::Meta::Label(idx)) => self.emit_label(*idx),
+            Air::Meta(air::Meta::Line(line)) => {
                 self.function.code.push(Inst::Line(*line))
             }
-            Tac::Op(op) => self.op(op),
+            Air::Op(op) => self.op(op),
             _ => unreachable!(),
         }
     }
@@ -1780,15 +1780,15 @@ impl MirGenerator<'_> {
 pub fn lower(mut stage: AirStage) -> Program {
     ssa::remove_phis(&mut stage);
     let mut generator = MirGenerator {
-        tac: &stage.tac,
+        air: &stage.air,
         function: FunctionState::default(),
         operands: Operands::default(),
         objects: Vec::new(),
-        next_label: stage.tac.next_label,
+        next_label: stage.air.next_label,
         tables: Tables::default(),
         debug: stage.debug,
     };
-    for id in &stage.tac.top_level {
+    for id in &stage.air.top_level {
         generator.lower_node(*id);
     }
 

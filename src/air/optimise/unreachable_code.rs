@@ -22,25 +22,25 @@
  */
 
 use crate::air::cfg;
-use crate::air::tac::*;
+use crate::air::*;
 
-fn remove_useless_jumps(tac: &TacArena, body: &mut Vec<TacId>) {
+fn remove_useless_jumps(air: &AirArena, body: &mut Vec<AirId>) {
     // This starts from the end, as removing one can make those before it useless.
-    let mut kept: Vec<TacId> = Vec::with_capacity(body.len());
+    let mut kept: Vec<AirId> = Vec::with_capacity(body.len());
 
     for id in body.iter().rev() {
-        let targets = cfg::jump_targets(tac, *id);
+        let targets = cfg::jump_targets(air, *id);
         let is_next = |target: &usize| {
             let nr_skipped = kept
                 .iter()
                 .rev()
-                .map_while(|id| tac.label(*id))
+                .map_while(|id| air.label(*id))
                 .position(|label| label == *target);
 
             // Going through another block would change what a phi gets.
             nr_skipped.is_some_and(|nr_skipped| {
                 let after = kept.iter().rev().nth(nr_skipped + 1);
-                nr_skipped == 0 || !after.is_some_and(|id| tac[*id].is_phi())
+                nr_skipped == 0 || !after.is_some_and(|id| air[*id].is_phi())
             })
         };
         if targets.is_empty() || !targets.iter().all(is_next) {
@@ -52,12 +52,12 @@ fn remove_useless_jumps(tac: &TacArena, body: &mut Vec<TacId>) {
     *body = kept;
 }
 
-pub fn run(tac: &mut TacArena, body: &mut Vec<TacId>) -> bool {
+pub fn run(air: &mut AirArena, body: &mut Vec<AirId>) -> bool {
     let len = body.len();
 
-    cfg::remove_unreachable_blocks(tac, body);
-    remove_useless_jumps(tac, body);
-    cfg::remove_useless_labels(tac, body);
+    cfg::remove_unreachable_blocks(air, body);
+    remove_useless_jumps(air, body);
+    cfg::remove_useless_labels(air, body);
 
     body.len() != len
 }

@@ -203,7 +203,7 @@ gdb ./prog
 | `--lex` | Stop after tokenisation — print the token stream and exit. |
 | `--parse` | Stop after parsing — run the tokeniser and parser, then exit. |
 | `--validate` | Run the parser and full semantic analysis (type checking, etc.) without generating code. |
-| `--codegen` | Run the full pipeline and print intermediate representations (three-address-code, MIR) to stdout. |
+| `--codegen` | Run the full pipeline and print intermediate representations (AIR, MIR) to stdout. |
 | `-std=<standard>` | The version of C to compile: `c17`, the default, or `c23`, which isn't complete. `gnu17` and `gnu23` mean the same. |
 | `--target=<target>` | What to compile for: `x86_64-linux-gnu`, the default, `riscv64-linux-gnu`, `riscv64y-none-elf` or `riscv64y-unknown-freebsd`. |
 | `--sysroot=<dir>` | Use the headers and libraries in `<dir>`. |

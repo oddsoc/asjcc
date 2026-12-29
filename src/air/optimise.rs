@@ -35,9 +35,8 @@ mod unreachable_code;
 use std::collections::HashMap;
 
 use crate::air::ssa;
-use crate::air::tac::*;
+use crate::air::*;
 use crate::bitset::BitSet;
-use crate::types::*;
 
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Optimisations {
@@ -81,7 +80,7 @@ pub(super) type VarId = usize;
 
 // The variables used by a function.
 pub(super) struct Vars {
-    pub ids: HashMap<TacId, VarId>,
+    pub ids: HashMap<AirId, VarId>,
     pub types: Vec<TypeRef>,
     pub names: Vec<String>,
     // Whether a variable can be used other than by name, either by another
@@ -97,7 +96,7 @@ pub(super) struct Vars {
 
 impl Vars {
     // The parameters are always first.
-    pub fn new(tac: &TacArena, params: &[TacId], body: &[TacId]) -> Self {
+    pub fn new(air: &AirArena, params: &[AirId], body: &[AirId]) -> Self {
         let mut vars = Self {
             ids: HashMap::new(),
             types: Vec::new(),
@@ -109,13 +108,13 @@ impl Vars {
         };
         let mut names: HashMap<(&str, bool), VarId> = HashMap::new();
 
-        let mut add = |operands: &[TacId]| {
+        let mut add = |operands: &[AirId]| {
             for operand in operands {
-                let (ty, name, is_static) = match &tac[*operand] {
-                    Tac::Operand(Operand::Pseudo { ty, name, .. }) => {
+                let (ty, name, is_static) = match &air[*operand] {
+                    Air::Operand(Operand::Pseudo { ty, name, .. }) => {
                         (ty, name, false)
                     }
-                    Tac::Operand(
+                    Air::Operand(
                         Operand::Sym(ty, name) | Operand::ThreadLocal(ty, name),
                     ) => (ty, name, true),
                     _ => continue,
@@ -126,7 +125,7 @@ impl Vars {
                         vars.types.push(ty.clone());
                         vars.names.push(name.clone());
                         vars.is_static.push(is_static);
-                        vars.is_kept.push(!is_static && tac.is_kept(name));
+                        vars.is_kept.push(!is_static && air.is_kept(name));
                         vars.types.len() - 1
                     });
                 vars.ids.insert(*operand, var);
@@ -134,16 +133,16 @@ impl Vars {
         };
 
         add(params);
-        for op in tac.ops(body) {
+        for op in air.ops(body) {
             add(&op.operands());
         }
 
-        vars.find_aliased(tac, body);
-        vars.find_values(tac, body);
+        vars.find_aliased(air, body);
+        vars.find_values(air, body);
         vars
     }
 
-    fn find_aliased(&mut self, tac: &TacArena, body: &[TacId]) {
+    fn find_aliased(&mut self, air: &AirArena, body: &[AirId]) {
         self.aliased = self
             .is_static
             .iter()
@@ -151,20 +150,20 @@ impl Vars {
             .map(|(is_static, is_kept)| *is_static || *is_kept)
             .collect();
 
-        for op in tac.ops(body) {
+        for op in air.ops(body) {
             if let Op::GetAddr { src, .. } = op {
                 self.aliased[self.ids[src]] = true;
             }
         }
     }
 
-    fn find_values(&mut self, tac: &TacArena, body: &[TacId]) {
+    fn find_values(&mut self, air: &AirArena, body: &[AirId]) {
         let mut is_value: Vec<bool> = (0..self.len())
             .map(|var| !self.aliased[var] && fits_in_register(&self.types[var]))
             .collect();
 
         // Setting part of something isn't the same as setting all of it.
-        for op in tac.ops(body) {
+        for op in air.ops(body) {
             if let Op::CopyToOffset { dst: object, .. }
             | Op::CopyFromOffset { src: object, .. } = op
                 && let Some(var) = self.get(*object)
@@ -176,12 +175,12 @@ impl Vars {
         self.values = BitSet::from_flags(&is_value);
     }
 
-    pub fn get(&self, operand: TacId) -> Option<VarId> {
+    pub fn get(&self, operand: AirId) -> Option<VarId> {
         self.ids.get(&operand).copied()
     }
 
     // The variable which an operand is, if that's a value.
-    pub fn value(&self, operand: TacId) -> Option<VarId> {
+    pub fn value(&self, operand: AirId) -> Option<VarId> {
         self.get(operand).filter(|var| self.values.contains(*var))
     }
 
@@ -192,7 +191,7 @@ impl Vars {
 
 // Whether an instruction reads or writes a volatile object, so has to be kept
 // as it is.
-fn is_volatile_access(tac: &TacArena, op: &Op) -> bool {
+fn is_volatile_access(air: &AirArena, op: &Op) -> bool {
     let is_volatile = |ty: &TypeRef| has_qualifier(ty, VOLATILE);
 
     match op {
@@ -208,8 +207,8 @@ fn is_volatile_access(tac: &TacArena, op: &Op) -> bool {
     }
 
     op.sources().into_iter().chain(op.target()).any(|id| {
-        matches!(&tac[id],
-            Tac::Operand(
+        matches!(&air[id],
+            Air::Operand(
                 Operand::Pseudo { ty, .. }
                 | Operand::Sym(ty, _)
                 | Operand::ThreadLocal(ty, _),
@@ -243,64 +242,64 @@ pub(super) fn is_interchangeable(ty0: &TypeRef, ty1: &TypeRef) -> bool {
 }
 
 fn optimise_function(
-    tac: &mut TacArena,
-    params: &[TacId],
-    body: &mut Vec<TacId>,
+    air: &mut AirArena,
+    params: &[AirId],
+    body: &mut Vec<AirId>,
     options: &Optimisations,
 ) {
-    let mut vars = Vars::new(tac, params, body);
+    let mut vars = Vars::new(air, params, body);
 
     loop {
         let mut changed = false;
 
         if options.fold_constants {
-            changed |= constant_folding::run(tac, body);
+            changed |= constant_folding::run(air, body);
         }
         let has_new_vars =
-            options.simplify_arithmetic && simpler_arithmetic::run(tac, body);
+            options.simplify_arithmetic && simpler_arithmetic::run(air, body);
         changed |= has_new_vars;
         if options.eliminate_unreachable_code {
-            changed |= unreachable_code::run(tac, body);
+            changed |= unreachable_code::run(air, body);
         }
         // Once nothing uses its address, a variable can be split into values.
         let old_aliased = std::mem::take(&mut vars.aliased);
-        vars.find_aliased(tac, body);
+        vars.find_aliased(air, body);
         let can_split = vars.aliased != old_aliased;
         if can_split {
-            ssa::build_function(tac, params, body);
+            ssa::build_function(air, params, body);
         }
         if can_split || has_new_vars {
-            vars = Vars::new(tac, params, body);
+            vars = Vars::new(air, params, body);
         }
         if options.eliminate_common_subexpressions {
-            changed |= common_subexpressions::run(tac, body, &vars);
+            changed |= common_subexpressions::run(air, body, &vars);
         }
         if options.propagate_copies {
-            changed |= copy_propagation::run(tac, body, &vars);
+            changed |= copy_propagation::run(air, body, &vars);
         }
         if options.follow_known_branches {
-            changed |= known_branches::run(tac, body, &vars);
+            changed |= known_branches::run(air, body, &vars);
         }
         if options.move_loop_invariants {
-            changed |= loop_invariants::run(tac, body, &vars);
+            changed |= loop_invariants::run(air, body, &vars);
         }
-        if options.keep_running_totals && running_totals::run(tac, body, &vars)
+        if options.keep_running_totals && running_totals::run(air, body, &vars)
         {
-            ssa::build_function(tac, params, body);
-            vars = Vars::new(tac, params, body);
+            ssa::build_function(air, params, body);
+            vars = Vars::new(air, params, body);
             changed = true;
         }
         if options.eliminate_dead_stores {
-            changed |= dead_stores::run(tac, body, &vars);
+            changed |= dead_stores::run(air, body, &vars);
         }
 
         // This hides which variable a pointer is to, so everything else goes first.
         if !changed
             && options.step_addresses
-            && stepped_addresses::run(tac, body, &vars)
+            && stepped_addresses::run(air, body, &vars)
         {
-            ssa::build_function(tac, params, body);
-            vars = Vars::new(tac, params, body);
+            ssa::build_function(air, params, body);
+            vars = Vars::new(air, params, body);
             changed = true;
         }
 
@@ -309,7 +308,7 @@ fn optimise_function(
         }
     }
 
-    debug_assert!(ssa::is_valid(tac, params, body));
+    debug_assert!(ssa::is_valid(air, params, body));
 }
 
 // The code has to be in SSA form, and is kept in it.
@@ -318,7 +317,7 @@ pub fn optimise(stage: &mut AirStage, options: &Optimisations) {
         return;
     }
 
-    stage.tac.update_functions(|tac, params, body| {
-        optimise_function(tac, params, body, options)
+    stage.air.update_functions(|air, params, body| {
+        optimise_function(air, params, body, options)
     });
 }

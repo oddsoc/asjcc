@@ -22,7 +22,7 @@
  */
 
 use super::mir::*;
-use crate::air::tac::AtomicOp;
+use crate::air::AtomicOp;
 use crate::flow::Flow;
 use crate::mir::regalloc::{self, Location, NodeId, OpInfo, Registers};
 
