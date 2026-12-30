@@ -223,6 +223,7 @@ impl Fixup<'_> {
 
     // For instructions which can only write to a register.
     fn write_reg(&mut self, op: Binary, src: OperandId, dst: OperandId) {
+        let src = self.address(src, R11);
         if !self.operands.is_memory(dst) {
             self.binary(op, src, dst);
             return;
@@ -265,6 +266,7 @@ impl Fixup<'_> {
             return;
         }
 
+        let src = self.address(src, R11);
         let reg = match self.operands[dst] {
             Operand::Reg(reg) => reg,
             _ => R11,
