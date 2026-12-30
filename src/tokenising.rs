@@ -125,6 +125,10 @@ fn keyword_map(ident: &str, standard: Standard) -> Tag {
         "__builtin_va_arg" => Builtin(BuiltinFn::VaArg),
         "__builtin_offsetof" => Builtin(BuiltinFn::OffsetOf),
         "__builtin_complex" => Builtin(BuiltinFn::Complex),
+        "__builtin_alloca" => Builtin(BuiltinFn::Alloca),
+        "__builtin_bswap16" => Builtin(BuiltinFn::SwapBytes(2)),
+        "__builtin_bswap32" => Builtin(BuiltinFn::SwapBytes(4)),
+        "__builtin_bswap64" => Builtin(BuiltinFn::SwapBytes(8)),
         "__func__" | "__FUNCTION__" => FunctionName,
         _ => atomic_fn(ident)
             .or_else(|| capability_fn(ident))

@@ -632,6 +632,8 @@ The array itself is a pointer to space on the stack, which is made by moving the
 
 Nothing checks whether there's enough stack for the array, which is the same as in other compilers.
 
+`__builtin_alloca` makes space in the same way (`stack_space`), but nothing sets the stack back until the function returns, or until the program leaves the scope of a variable-length array which was declared before it.
+
 ### Complex numbers
 
 `src/air/generate/complex.rs` splits operations on complex numbers into ones on their parts, so nothing after this has to know how to do them. A complex value is kept in memory, like a struct, unless the optimiser [splits it](#splitting-structs). The parts of one which has just been worked out are remembered, which saves loading them again.

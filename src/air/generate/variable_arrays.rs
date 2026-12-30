@@ -170,6 +170,21 @@ impl AirGenerator<'_> {
         self.emit_op(Op::GetStack { dst: old });
 
         let alignment = self.array_alignment(sym, ty).max(STACK_ALIGNMENT);
+        let ptr = self.stack_space(&ptr_ty, old, size, alignment);
+        let array = self.array_pointer(sym, ty);
+        self.emit_copy(ptr, array);
+    }
+
+    // Moves the stack down from where it is now to make space for some number of
+    // bytes, and returns a pointer to them.
+    pub fn stack_space(
+        &mut self,
+        ptr_ty: &TypeRef,
+        old: AirId,
+        size: AirId,
+        alignment: usize,
+    ) -> AirId {
+        let long_ty = long_type(false);
         let mut mask =
             self.integer(&long_ty, (alignment as u64).wrapping_neg());
         let mut used = size;
@@ -189,19 +204,17 @@ impl AirGenerator<'_> {
         let start = self.binary(BinaryOp::Subtract, &long_ty, end, used);
         let start = self.binary(BinaryOp::And, &long_ty, start, mask);
 
-        let array = self.array_pointer(sym, ty);
-        let ptr = if is_capability {
+        if is_capability {
             let op = CapabilityOp::SetAddress;
-            let ptr = self.capability_op(&ptr_ty, op, old, Some(start));
+            let ptr = self.capability_op(ptr_ty, op, old, Some(start));
             self.emit_op(Op::SetStack { src: ptr });
             let op = CapabilityOp::SetBounds;
-            self.capability_op(&ptr_ty, op, ptr, Some(size))
+            self.capability_op(ptr_ty, op, ptr, Some(size))
         } else {
-            let ptr = self.cast(&long_ty, &ptr_ty, start);
+            let ptr = self.cast(&long_ty, ptr_ty, start);
             self.emit_op(Op::SetStack { src: ptr });
             ptr
-        };
-        self.emit_copy(ptr, array);
+        }
     }
 
     // Goes back to how the stack was, if this leaves the scope of any arrays.

@@ -348,6 +348,11 @@ fn fold_value(arena: &AstArena, id: AstId) -> Option<Value> {
             Value::of(arena, *real)?.real(),
             Value::of(arena, *imaginary)?.real(),
         ])),
+        AstKind::SwapBytes { size, expr } => {
+            let bits = Value::of(arena, *expr)?.bits()?;
+            let unused_bits = 64 - size * 8;
+            Some(Value::Unsigned(bits.swap_bytes() >> unused_bits))
+        }
         AstKind::Plus { expr } | AstKind::Cast { expr, .. } => {
             Value::of(arena, *expr)
         }
@@ -814,6 +819,7 @@ fn is_int_const_expr(arena: &AstArena, id: AstId) -> bool {
         AstKind::Plus { expr }
         | AstKind::Negate { expr }
         | AstKind::Complement { expr }
+        | AstKind::SwapBytes { expr, .. }
         | AstKind::Not { expr } => is_const(expr),
         AstKind::Cast { expr, .. } => {
             is_const(expr)

@@ -3745,6 +3745,14 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 let imaginary = self.assignment_expr()?;
                 AstKind::Complex { real, imaginary }
             }
+            BuiltinFn::Alloca => {
+                let size = self.assignment_expr()?;
+                AstKind::Alloca { size }
+            }
+            BuiltinFn::SwapBytes(size) => {
+                let expr = self.assignment_expr()?;
+                AstKind::SwapBytes { size, expr }
+            }
             BuiltinFn::Atomic(function) => self.atomic_builtin(function)?,
             BuiltinFn::Capability(function) => {
                 let value = self.assignment_expr()?;

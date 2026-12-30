@@ -38,6 +38,10 @@ pub enum BuiltinFn {
     VaArg,
     OffsetOf,
     Complex,
+    // Makes space on the stack, which lasts until the function returns.
+    Alloca,
+    // Reverses the bytes of an integer which has this many.
+    SwapBytes(usize),
     Atomic(AtomicFn),
     Capability(CapabilityFn),
 }
@@ -188,6 +192,10 @@ impl std::fmt::Display for BuiltinFn {
             BuiltinFn::VaArg => "__builtin_va_arg",
             BuiltinFn::OffsetOf => "__builtin_offsetof",
             BuiltinFn::Complex => "__builtin_complex",
+            BuiltinFn::Alloca => "__builtin_alloca",
+            BuiltinFn::SwapBytes(2) => "__builtin_bswap16",
+            BuiltinFn::SwapBytes(4) => "__builtin_bswap32",
+            BuiltinFn::SwapBytes(_) => "__builtin_bswap64",
             BuiltinFn::Atomic(function) => function.name(),
             BuiltinFn::Capability(function) => function.name(),
         };

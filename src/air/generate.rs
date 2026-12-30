@@ -564,6 +564,26 @@ impl<'a> AirGenerator<'a> {
         self.binary(BinaryOp::And, ty, val, mask)
     }
 
+    // Swaps the halves of an unsigned value, the halves of those, and so on down
+    // to single bytes, starting with those.
+    fn swap_bytes(&mut self, ty: &TypeRef, size: usize, val: AirId) -> AirId {
+        let work_ty = &unsigned_type(size.max(4));
+        let mut val = self.cast(ty, work_ty, val);
+        let mut width = 8;
+        while width < size * 8 {
+            // The lower half of each pair.
+            let pairs = u64::MAX >> (64 - size * 8);
+            let mask = pairs / ((1 << width) + 1);
+            let high = self.shift_by(BinaryOp::RightShift, work_ty, val, width);
+            let high = self.mask(work_ty, high, mask);
+            let low = self.mask(work_ty, val, mask);
+            let low = self.shift_by(BinaryOp::LeftShift, work_ty, low, width);
+            val = self.binary(BinaryOp::Or, work_ty, high, low);
+            width *= 2;
+        }
+        self.cast(work_ty, ty, val)
+    }
+
     // Gets some of the bits of an unsigned value, as the value of a bit-field.
     fn extract_bits(
         &mut self,
@@ -1474,6 +1494,16 @@ impl<'a> AirGenerator<'a> {
             AstKind::Not { expr } => {
                 let is_true = self.condition(*expr);
                 self.unary(UnaryOp::Not, &ty, is_true)
+            }
+            AstKind::Alloca { size } => {
+                let size = self.expr_and_convert(*size);
+                let old = self.tmp_var(ty.clone());
+                self.emit_op(Op::GetStack { dst: old });
+                self.stack_space(&ty, old, size, STACK_ALIGNMENT)
+            }
+            AstKind::SwapBytes { size, expr } => {
+                let val = self.expr_and_convert(*expr);
+                self.swap_bytes(&ty, *size, val)
             }
             AstKind::ConstComplex(parts) => self.complex_constant(&ty, parts),
             AstKind::Complex { real, imaginary } => {

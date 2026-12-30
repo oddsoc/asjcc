@@ -153,6 +153,8 @@ impl AstArena<'_> {
             | AstKind::PostStep { expr, .. }
             | AstKind::AddrOf { expr }
             | AstKind::Deref { expr }
+            | AstKind::Alloca { size: expr }
+            | AstKind::SwapBytes { expr, .. }
             | AstKind::Member { expr, .. } => [Some(*expr), None, None, None],
             AstKind::While {
                 cond: left,

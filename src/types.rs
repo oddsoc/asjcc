@@ -2026,6 +2026,21 @@ impl TypeAnnotator {
                 complex_type(&ty)
             }
 
+            AstKind::Alloca { size } => {
+                let ty = self.value(arena, symtab, *size)?;
+                expect_integer(arena, id, &ty)?;
+                cast_to(arena, *size, &long_type(false));
+                pointer_type(&void_type())
+            }
+
+            AstKind::SwapBytes { size, expr } => {
+                let ty = self.value(arena, symtab, *expr)?;
+                expect_integer(arena, id, &ty)?;
+                let ty = unsigned_type(*size);
+                cast_to(arena, *expr, &ty);
+                ty
+            }
+
             AstKind::VaArg { list, type_spec } => {
                 self.va_list(arena, symtab, *list, true)?;
                 let ty = self.annotate(arena, symtab, *type_spec)?;

@@ -433,6 +433,15 @@ pub enum AstKind {
         type_spec: AstId,
         alignment: usize,
     },
+    // A pointer to this many bytes of the stack.
+    Alloca {
+        size: AstId,
+    },
+    // An integer of some number of bytes, with them in the opposite order.
+    SwapBytes {
+        size: usize,
+        expr: AstId,
+    },
     // One of the builtin functions which are atomic.
     Atomic {
         function: AtomicFn,
