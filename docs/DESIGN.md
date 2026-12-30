@@ -1182,9 +1182,13 @@ Copies of large structs are done eight bytes at a time, however big the struct i
 
 ### Addressing
 
-Symbols are found relative to the instruction pointer, and programs are linked with `-no-pie`. The code can't go in a shared library, since variables from other files are used directly and not through a table which the dynamic linker fills in.
+Symbols are found relative to the instruction pointer, and programs are linked with `-no-pie` unless `-pie` or `-shared` was used.
 
-Thread-local variables use the initial-exec model: the offset is loaded from the GOT, and added to `%fs:0`. That's enough for a program, which is all that asjcc can make.
+The address of a function from elsewhere is loaded from the GOT, a table which the dynamic linker fills in. Otherwise a program would get the address of its own stub for a function in a shared library, which isn't the address that the library has for it. The linker turns the load back into a `lea` if the function was in the program after all.
+
+With `-pie`, variables from elsewhere are found in the same way. With `-shared` or `-fPIC` so is everything which isn't `static`, even if it's defined in the same file, because a program can have its own version of a library's function or variable, and then everything has to use that one. For the same reason global functions aren't inlined, unless they're declared `inline`. `MirGenerator::symbol` chooses what to do. Calls don't need any of this, as the linker sends them through the PLT where it has to. An address is loaded again each time it's needed, so code for a library which uses a lot of global variables is slower than code for a program.
+
+Thread-local variables use the initial-exec model: the offset is loaded from the GOT, and added to `%fs:0`. In a shared library that needs room which was set aside when the program started. There's always some for a library which the program was linked with, but one opened with `dlopen` can only have a small amount, and fails to load if it needs more. The general model would call a function to find each variable.
 
 `GetStack` and `SetStack` are copies from and to `rsp`. Everything in the frame is found from `rbp`, so it doesn't matter that `rsp` moves, but the epilogue has to work out where the saved registers are before popping them.
 
@@ -1582,7 +1586,7 @@ What the language support leaves out:
 
 What the generated code can't do:
 
-- It can't be put in a shared library or a position-independent executable.
+- Only x86-64 code can be put in a shared library or a position-independent executable, and a library with a lot of thread-local variables can't be opened with `dlopen`.
 - Debug information is only for x86-64.
 
 What the optimiser and backends could do better, roughly in order of how much it would be likely to help:

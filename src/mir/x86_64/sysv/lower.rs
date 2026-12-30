@@ -21,7 +21,7 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::calls::VarArgs;
 use super::fixup::fixup;
@@ -42,8 +42,9 @@ use crate::mir::addressing::{Variables, pseudo_name, uses_va_start};
 use crate::mir::data::{Init, Tables};
 use crate::mir::lower::Lower;
 use crate::mir::switches::{self, Step, new_label};
+use crate::target::Output;
 use crate::types::{
-    TypeRef, fits_in_register, has_variable_size, is_fp_type,
+    TypeRef, fits_in_register, has_variable_size, is_fp_type, is_function_type,
     is_long_double_type, is_scalar_type, is_signed, long_type, pointer_type,
     size_of,
 };
@@ -91,6 +92,9 @@ pub struct MirGenerator<'a> {
     tables: Tables,
     debug: Option<DebugInfo>,
     options: &'a Optimisations,
+    output: Output,
+    // What's defined in this file, and can't be replaced from outside of it.
+    own_symbols: HashSet<&'a str>,
 }
 
 impl MirGenerator<'_> {
@@ -285,6 +289,30 @@ impl MirGenerator<'_> {
         self.func.operands.add(variable, size)
     }
 
+    // Refers to a function or variable. If it's outside of the program, or could be
+    // replaced by one which is, the dynamic linker has to say where it is.
+    fn symbol(&mut self, ty: &TypeRef, name: &str) -> OperandId {
+        // A program is given its own copy of a library's variable, but a function
+        // has to have the same address everywhere.
+        let is_direct = self.own_symbols.contains(name)
+            || (self.output == Output::Program && !is_function_type(ty));
+        let size = size_of(ty);
+        if is_direct {
+            return self.direct_symbol(name, size);
+        }
+        let address = Operand::SymAddress(name.to_string());
+        let address = self.func.operands.add(address, 8);
+        let base = self.address_in_reg(address);
+        self.mem(base, 0, size)
+    }
+
+    // The linker can deal with calls by itself, so they always use this.
+    pub fn direct_symbol(&mut self, name: &str, size: usize) -> OperandId {
+        self.func
+            .operands
+            .add(Operand::Sym(name.to_string(), 0), size)
+    }
+
     fn const_operand(&mut self, value: Init) -> OperandId {
         let size = value.size();
         let name = self.tables.add_const(value);
@@ -307,10 +335,7 @@ impl MirGenerator<'_> {
             air::Operand::ThreadLocal(ty, name) => {
                 self.thread_local(name.clone(), size_of(ty))
             }
-            air::Operand::Sym(ty, name) => self
-                .func
-                .operands
-                .add(Operand::Sym(name.clone(), 0), size_of(ty)),
+            air::Operand::Sym(ty, name) => self.symbol(ty, name),
             _ => self.const_operand(Init::number(operand).unwrap()),
         }
     }
@@ -1199,7 +1224,28 @@ impl<'a> Lower<'a> for MirGenerator<'a> {
     }
 }
 
-pub fn lower(mut stage: AirStage, options: &Optimisations) -> Program {
+fn own_symbols(air: &AirArena, output: Output) -> HashSet<&str> {
+    air.top_level
+        .iter()
+        .filter_map(|id| match &air[*id] {
+            Air::Object(air::Object::Function(function)) => {
+                Some((&function.name, function.is_global))
+            }
+            Air::Object(air::Object::Data(data)) => {
+                Some((&data.name, data.is_global))
+            }
+            _ => None,
+        })
+        .filter(|(_, is_global)| !(*is_global && output.is_replaceable()))
+        .map(|(name, _)| name.as_str())
+        .collect()
+}
+
+pub fn lower(
+    mut stage: AirStage,
+    options: &Optimisations,
+    output: Output,
+) -> Program {
     ssa::remove_phis(&mut stage);
     let mut generator = MirGenerator {
         air: &stage.air,
@@ -1209,6 +1255,8 @@ pub fn lower(mut stage: AirStage, options: &Optimisations) -> Program {
         tables: Tables::default(),
         debug: stage.debug,
         options,
+        output,
+        own_symbols: own_symbols(&stage.air, output),
     };
     Program {
         objects: generator.objects(),

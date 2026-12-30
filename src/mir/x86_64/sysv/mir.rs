@@ -132,6 +132,8 @@ pub enum Operand {
     },
     Reg(Register),
     Sym(String, i32),
+    // Where the dynamic linker puts the address of a symbol.
+    SymAddress(String),
     // Where the variables of the current thread are, and how far one is from
     // there.
     ThreadPointer,

@@ -291,12 +291,17 @@ impl MirGenerator<'_> {
         let stack_end = stack_size.next_multiple_of(self.func.alignment);
 
         // Either the name of a function, or a register which points to one.
-        let is_direct = matches!(&self.air[func],
-            Air::Operand(air::Operand::Sym(ty, _)) if is_function_type(ty));
-        let mut callee = self.operand(func);
-        if !is_direct {
-            callee = self.address_in_reg(callee);
-        }
+        let callee = match &self.air[func] {
+            Air::Operand(air::Operand::Sym(ty, name))
+                if is_function_type(ty) =>
+            {
+                self.direct_symbol(name, 8)
+            }
+            _ => {
+                let callee = self.operand(func);
+                self.address_in_reg(callee)
+            }
+        };
 
         let mut used: Vec<Register> = Vec::new();
 

@@ -252,6 +252,8 @@ struct Inliner<'a> {
     nr_uses: HashMap<String, usize>,
     nr_copies: usize,
     with_longer: bool,
+    // Whether a global function could be replaced when the program is loaded.
+    is_replaceable: bool,
 }
 
 impl Inliner<'_> {
@@ -328,7 +330,12 @@ impl Inliner<'_> {
         // Only returning gives back the stack which an array uses.
         let needs_frame =
             |op: &Op| matches!(op, Op::VaStart { .. } | Op::GetStack { .. });
+        // Every version of an inline function should do the same.
+        let could_differ = self.is_replaceable
+            && function.is_global
+            && function.inlining != Inlining::Preferred;
         function.inlining != Inlining::Never
+            && !could_differ
             && stack_size(self.air, &function.body) <= MAX_STACK_SIZE
             && !self.air.ops(&function.body).any(needs_frame)
     }
@@ -388,7 +395,7 @@ impl Inliner<'_> {
 }
 
 // Only the shortest functions are inlined, unless longer ones are wanted too.
-pub fn run(stage: &mut AirStage, with_longer: bool) {
+pub fn run(stage: &mut AirStage, with_longer: bool, is_replaceable: bool) {
     let air = &mut stage.air;
     let order = callees_first(air);
 
@@ -405,6 +412,7 @@ pub fn run(stage: &mut AirStage, with_longer: bool) {
         nr_uses,
         nr_copies: 0,
         with_longer,
+        is_replaceable,
     };
     for id in order {
         inliner.function(id);

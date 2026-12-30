@@ -30,6 +30,14 @@ or, with SIMD acceleration:
 cargo +nightly build -r --features "simd"
 ```
 
+To install it, or update what's installed, run this:
+
+```bash
+cargo install --path . --locked
+```
+
+That puts `asjcc` in `~/.cargo/bin`, which has to be in `$PATH`. The headers it needs are part of the program, so nothing else is installed. `--root <dir>` puts it in `<dir>/bin` instead.
+
 ## Tests
 
 `scripts/ci.sh` runs all of the tests described here, and checks the formatting and Clippy's lints too. It takes about ten minutes, and says which of them failed. Name some to only run those, for example `scripts/ci.sh lint test`.
@@ -197,6 +205,9 @@ gdb ./prog
 | `-c` | Compile only — produce `.o` object files without linking. |
 | `-S` | Produce assembly (`.s`) files next to the source files instead of a final executable. |
 | `-g` | Include information for debuggers such as GDB. Variables are kept on the stack so that they can always be found, so the code is slower. |
+| `-fPIC` | Generate code which can go in a shared library. This is only for x86-64, and so are the next two. |
+| `-shared` | Make a shared library, using `-fPIC`. |
+| `-pie` | Make a program which can be loaded anywhere in memory. |
 | `-l <lib>` | Link against library `<lib>`. Can be specified multiple times. Passed through to `cc` as `-l<lib>`. |
 | `-D <name>[=<value>]` | Define a macro. Can be specified multiple times. |
 | `-U <name>` | Undefine a macro. Can be specified multiple times. |

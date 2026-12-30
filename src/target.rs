@@ -46,6 +46,24 @@ pub enum Target {
     Riscv64Cheribsd,
 }
 
+// What the code is going to be part of.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Output {
+    #[default]
+    Program,
+    // A program which can be loaded anywhere in memory.
+    PositionIndependentProgram,
+    SharedLibrary,
+}
+
+impl Output {
+    // Whether something else can have its own version of a function or variable,
+    // which is used instead.
+    pub fn is_replaceable(self) -> bool {
+        self == Self::SharedLibrary
+    }
+}
+
 // A program which has been compiled, but hasn't been written as assembly yet.
 pub trait Code: Debug {
     fn emit(&self, filepath: &str);
@@ -168,6 +186,12 @@ impl Target {
         self == Self::X86_64Linux
     }
 
+    // Whether code can be made for shared libraries, and for programs which can be
+    // loaded anywhere.
+    pub fn has_position_independent_code(self) -> bool {
+        self == Self::X86_64Linux
+    }
+
     // Whether there's an instruction which chooses between two values.
     pub fn has_conditional_moves(self) -> bool {
         self == Self::X86_64Linux
@@ -199,9 +223,19 @@ impl Target {
     }
 
     // The C compiler which assembles and links, and the options it needs.
-    pub fn linker(self) -> (&'static str, &'static [&'static str]) {
+    pub fn linker(
+        self,
+        output: Output,
+    ) -> (&'static str, &'static [&'static str]) {
         match self {
-            Self::X86_64Linux => ("cc", &["-no-pie"]),
+            Self::X86_64Linux => (
+                "cc",
+                match output {
+                    Output::Program => &["-no-pie"],
+                    Output::PositionIndependentProgram => &["-pie"],
+                    Output::SharedLibrary => &["-shared"],
+                },
+            ),
             Self::Riscv64Linux => ("riscv64-linux-gnu-gcc", &["-no-pie"]),
             Self::Riscv64Purecap => (
                 "clang",
@@ -234,10 +268,11 @@ impl Target {
         self,
         stage: AirStage,
         options: &Optimisations,
+        output: Output,
     ) -> Box<dyn Code> {
         match self {
             Self::X86_64Linux => {
-                let mut program = sysv::lower::lower(stage, options);
+                let mut program = sysv::lower::lower(stage, options, output);
                 if options.shorten_instructions {
                     shorten(&mut program.objects);
                 }

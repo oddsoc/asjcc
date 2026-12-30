@@ -36,7 +36,7 @@ use crate::expr::Folder;
 use crate::jumps::check_jumps;
 use crate::preprocessing::{Preprocessor, PreprocessorOption, pad};
 use crate::standard::Standard;
-use crate::target::Target;
+use crate::target::{Output, Target};
 use crate::tokenising::*;
 use crate::walk::Pass;
 use crate::{ast::*, parsing::Parser, semantics::*, symtab::SymTab, types::*};
@@ -64,9 +64,24 @@ pub struct Config {
     preprocessor_options: Vec<PreprocessorOption>,
     optimise: Optimisations,
     debug: bool,
+    // Whether the code can be used in a shared library, whatever is made now.
+    is_pic: bool,
+    output: Output,
     standard: Standard,
     target: Target,
     sysroot: Option<String>,
+}
+
+impl Config {
+    // What the code has to work in. A program's code can be simpler than a
+    // library's, even with -fPIC.
+    fn code_for(&self) -> Output {
+        if self.is_pic && self.output == Output::Program {
+            Output::SharedLibrary
+        } else {
+            self.output
+        }
+    }
 }
 
 const USAGE: &str = "\
@@ -78,6 +93,9 @@ Options:
   -S                 Produce assembly output (.s) files
   -c                 Compile only; do not link
   -g                 Include information for debuggers
+  -fPIC              Generate code which can go in a shared library
+  -pie               Make a program which can be loaded anywhere in memory
+  -shared            Make a shared library, using -fPIC
   -std=<standard>    Compile c17, the default, or c23
   --target=<target>  Compile for x86_64-linux-gnu, the default,
                      riscv64-linux-gnu, riscv64y-none-elf or
@@ -183,6 +201,9 @@ pub fn parse_args(args: &[String]) -> (Vec<PathBuf>, Config) {
             "-S" => config.output_asm = true,
             "-c" => config.no_link = true,
             "-g" => config.debug = true,
+            "-fPIC" | "-fpic" => config.is_pic = true,
+            "-pie" => config.output = Output::PositionIndependentProgram,
+            "-shared" => config.output = Output::SharedLibrary,
             _ if let Some(level) = arg.strip_prefix("-O") => {
                 config.optimise = Optimisations::for_level(level)
                     .unwrap_or_else(|| fail(format!("unknown option: {arg}")));
@@ -245,6 +266,17 @@ pub fn parse_args(args: &[String]) -> (Vec<PathBuf>, Config) {
     }
     if config.debug && !config.target.has_debug_info() {
         fail("-g isn't supported for this target yet");
+    }
+    if config.code_for() != Output::Program {
+        if !config.target.has_position_independent_code() {
+            fail(
+                "-fPIC, -pie and -shared aren't supported for this target yet",
+            );
+        }
+        // These come first, so that -U can remove them.
+        let macros = ["__PIC__=2", "__pic__=2"]
+            .map(|name| PreprocessorOption::Define(name.into()));
+        config.preprocessor_options.splice(0..0, macros);
     }
     if config.debug {
         // A debugger couldn't find the variables of what was inlined.
@@ -431,7 +463,11 @@ fn codegen(files: &[PathBuf], config: &Config) {
         let inlines = config.optimise.inlines();
         let mut ir = air::generate(&stage, preprocessor, inlines);
         if inlines {
-            inline::run(&mut ir, config.optimise.inline_longer_functions);
+            inline::run(
+                &mut ir,
+                config.optimise.inline_longer_functions,
+                config.code_for().is_replaceable(),
+            );
         }
         if config.optimise.rotate_loops {
             rotate::run(&mut ir);
@@ -445,7 +481,10 @@ fn codegen(files: &[PathBuf], config: &Config) {
             println!("Air: {:#?}", ir);
         }
 
-        let mir = config.target.generate(ir, &config.optimise);
+        let mir =
+            config
+                .target
+                .generate(ir, &config.optimise, config.code_for());
         if debug {
             println!("Mir: {:#?}", mir);
         }
@@ -492,7 +531,7 @@ fn codegen(files: &[PathBuf], config: &Config) {
 }
 
 fn assemble(s_files: &[String], output: &Path, config: &Config) -> bool {
-    let (linker, options) = config.target.linker();
+    let (linker, options) = config.target.linker(config.output);
     let mut cmd = Command::new(linker);
 
     if config.no_link {

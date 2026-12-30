@@ -12,6 +12,7 @@
 # tests/preprocessor   need PREPROCESSOR_FLAGS, and are tried with -E too
 # tests/diagnostics    are only validated, and have what that prints in a .txt
 # tests/debug          is run with GDB
+# tests/shared         has a program and a shared library for it
 # tests/purecap        are for CHERI, and run by scripts/test_purecap.sh
 # tests/cheribsd       are run by scripts/test_cheribsd.sh
 #
@@ -115,6 +116,30 @@ check_struct_args() {
     done
 }
 
+# A shared library has to work with a program made by either compiler, and the
+# program's versions of what they both have should be used.
+check_shared_library() {
+    local option lib_cc main_cc
+    local lib=$PWD/$OUT/libshared.so
+    for option in "" -O2 "-g -O2"; do
+        for lib_cc in $cc gcc; do
+            for main_cc in "$cc" "$cc -pie" "gcc -no-pie" "gcc -fPIE -pie"; do
+                [ "$lib_cc ${main_cc%% *}" == "gcc gcc" ] && continue
+                $lib_cc $option -fPIC -shared -o $lib tests/shared/shared_other.c \
+                    && $main_cc $option -c -o $OUT/shared.o tests/shared/shared.c \
+                    && gcc $([[ $main_cc == *" -pie" ]] && echo -pie || echo -no-pie) \
+                        -Wl,-z,text -o $OUT/shared $OUT/shared.o $lib -lm \
+                    && $OUT/shared \
+                    || fail "shared.c with $option, $lib_cc and $main_cc ($?)"
+            done
+        done
+    done
+    # It can also be loaded once the program has started.
+    $cc -shared -o $lib tests/shared/shared_other.c -lm \
+        && $cc -DLOAD="\"$lib\"" -o $OUT/load tests/shared/shared.c -ldl \
+        && $OUT/load || fail "shared.c with dlopen ($?)"
+}
+
 test_x86_64() {
     local flags= emulator= option file decl
 
@@ -124,7 +149,10 @@ test_x86_64() {
     check_programs -O2
     check_programs -g
     check_programs -g -O2
+    check_programs -pie
+    check_programs -pie -O2
     check_struct_args gcc
+    check_shared_library
 
     check_each_optimisation
     check_functions --inline-functions "kept: also_kept: \
@@ -218,6 +246,7 @@ test_riscv64() {
     check_each_optimisation
     check_struct_args riscv64-linux-gnu-gcc
     reject $flags -g -S tests/portable/values.c
+    reject $flags -fPIC -S tests/portable/values.c
 }
 
 # test_build [<cargo option>...]

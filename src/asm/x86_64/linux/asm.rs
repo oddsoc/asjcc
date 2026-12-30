@@ -58,6 +58,9 @@ fn fmt_operand(operands: &Operands, id: OperandId) -> String {
         Operand::Sym(name, off) => {
             format!("{}(%rip)", fmt_symbol(name, *off as i64))
         }
+        Operand::SymAddress(name) => {
+            format!("{}@GOTPCREL(%rip)", symbol_name(name))
+        }
         Operand::ThreadPointer => "%fs:0".to_string(),
         Operand::ThreadOffset(name) => {
             format!("{}@gottpoff(%rip)", symbol_name(name))
