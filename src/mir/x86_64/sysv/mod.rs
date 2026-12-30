@@ -27,6 +27,7 @@ mod fixup;
 pub mod lower;
 pub mod mir;
 mod regalloc;
+mod reloads;
 pub mod shorten;
 
 pub use abi::SYSV;

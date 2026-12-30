@@ -1248,6 +1248,14 @@ Profilers which follow `rbp` miss the functions without it, as with gcc's `-fomi
 
 If a variable needs more than 16-byte alignment, the prologue rounds `rsp` down. The arguments are then no longer at a fixed distance from `rbp`, so the old `rsp` is saved just above it and they're found from that.
 
+### Reusing reloads
+
+A value without a register is loaded into `r10` or `r11`, or `xmm14` or `xmm15`, each time an instruction needs it in one. With `--reuse-reloads`, `reloads.rs` leaves the load out when the register still has the same value from earlier in the block. It forgets what's in one when it's written to, when the value's slot is written to, at calls, and at labels, since another way into the block could have left something else.
+
+Only the slots which the allocator gave to values are followed, as nothing else can change them. Variables in memory have their addresses taken, so a store through any pointer could change one.
+
+About one load in six goes, which made SQLite 1.4% faster and 0.6% smaller. Almost all of those left are the first in their block. Following what's in the registers from one block to another removed a few more, but made less than 0.3% of a difference, so it was left out.
+
 ### Shorter instructions
 
 With `--shorten-instructions`, `shorten.rs` goes over the finished code of each function and swaps some instructions for shorter ones:

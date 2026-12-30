@@ -87,6 +87,7 @@ optimisations! {
     eliminate_dead_stores,
     shorten_instructions,
     omit_frame_pointer,
+    reuse_reloads,
 }
 
 impl Optimisations {

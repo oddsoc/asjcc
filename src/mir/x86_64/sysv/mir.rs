@@ -21,6 +21,7 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
+use std::collections::HashSet;
 use std::fmt::{Display, Formatter, Result};
 
 use crate::debug::{DebugInfo, Line};
@@ -337,6 +338,9 @@ pub struct Function {
     // Whether rsp is moved by more than calls.
     pub moves_stack: bool,
     pub saved: Vec<Register>,
+    // Where the values which didn't get a register are, from rbp. Nothing else
+    // can change them, as their addresses are never taken.
+    pub spill_slots: HashSet<i32>,
     pub pseudos: Vec<Pseudo>,
     pub operands: Operands,
     pub code: Vec<Inst>,

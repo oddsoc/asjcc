@@ -124,6 +124,8 @@ Options:
   --omit-frame-pointer
                      Don't keep a pointer to the frame in functions which have
                      nothing on the stack, unless -g is used
+  --reuse-reloads    Don't load a value from the stack into a register which
+                     still has it
   -o <output>        Write output to <output>
   -l <library>       Link against <library>
   -D <name>[=value]  Define a macro

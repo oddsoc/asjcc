@@ -28,7 +28,9 @@ use super::fixup::fixup;
 use super::mir::Register::*;
 use super::mir::*;
 use super::regalloc::allocate;
+use super::reloads::reuse_reloads;
 use crate::abi::STACK_ALIGNMENT;
+use crate::air::optimise::Optimisations;
 use crate::air::ssa;
 use crate::air::{
     self, Air, AirArena, AirId, AirStage, AtomicOp, MemoryOrder, UnaryOp,
@@ -87,7 +89,7 @@ pub struct MirGenerator<'a> {
     pub next_label: usize,
     tables: Tables,
     debug: Option<DebugInfo>,
-    may_omit_rbp: bool,
+    options: &'a Optimisations,
 }
 
 impl MirGenerator<'_> {
@@ -1179,12 +1181,16 @@ impl<'a> Lower<'a> for MirGenerator<'a> {
 
         let mut func = std::mem::take(&mut self.func);
         allocate(&mut func);
-        fixup(&mut func, self.debug.is_some(), self.may_omit_rbp);
+        let has_cfi = self.debug.is_some();
+        fixup(&mut func, has_cfi, self.options.omit_frame_pointer);
+        if self.options.reuse_reloads {
+            reuse_reloads(&mut func);
+        }
         func
     }
 }
 
-pub fn lower(mut stage: AirStage, may_omit_rbp: bool) -> Program {
+pub fn lower(mut stage: AirStage, options: &Optimisations) -> Program {
     ssa::remove_phis(&mut stage);
     let mut generator = MirGenerator {
         air: &stage.air,
@@ -1193,7 +1199,7 @@ pub fn lower(mut stage: AirStage, may_omit_rbp: bool) -> Program {
         next_label: stage.air.next_label,
         tables: Tables::default(),
         debug: stage.debug,
-        may_omit_rbp,
+        options,
     };
     Program {
         objects: generator.objects(),

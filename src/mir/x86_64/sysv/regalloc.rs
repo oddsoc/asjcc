@@ -203,6 +203,7 @@ pub fn allocate(func: &mut Function) {
                     func.stack = func.stack.next_multiple_of(8) + 8;
                     -(func.stack as i32)
                 });
+                func.spill_slots.insert(off);
                 Operand::Mem(rbp, off)
             }
         })
