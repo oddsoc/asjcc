@@ -153,6 +153,7 @@ pub fn allocate<R: Copy + PartialEq>(
         chosen.extend(colours.iter().map(|(n, c)| (*n, by_colour[c])));
     }
 
+    let shared = func.share_slots(&graph, &chosen);
     let mut slots: HashMap<NodeId, usize> = HashMap::new();
 
     (0..func.pseudos.len())
@@ -162,7 +163,8 @@ pub fn allocate<R: Copy + PartialEq>(
                 Some(reg) => Location::Reg(regs.reg(*reg).unwrap()),
                 None => {
                     let next = slots.len();
-                    Location::Stack(*slots.entry(node).or_insert(next))
+                    let slot = *slots.entry(shared[node]).or_insert(next);
+                    Location::Stack(slot)
                 }
             }
         })
@@ -285,6 +287,52 @@ impl<R: Copy + PartialEq> Function<'_, R> {
         }
 
         changed
+    }
+
+    // Finds which of the nodes on the stack can share a place there, so that a copy
+    // from one to the other does nothing. They can if one is a copy of the other and
+    // neither is needed while any of the others which it shares with are. Gives the
+    // node which each shares the place of, or itself.
+    fn share_slots(
+        &self,
+        graph: &Graph,
+        chosen: &HashMap<NodeId, NodeId>,
+    ) -> Vec<NodeId> {
+        let mut shared: Vec<NodeId> = (0..self.merged.len()).collect();
+        let mut members: HashMap<NodeId, Vec<NodeId>> = HashMap::new();
+        let is_spilled = |node: NodeId| {
+            node >= self.regs.len() && !chosen.contains_key(&node)
+        };
+
+        for op in &self.ops {
+            let Some((src, dst)) = op.copy else {
+                continue;
+            };
+            let (src, dst) = (self.find(src), self.find(dst));
+            if !is_spilled(src) || !is_spilled(dst) {
+                continue;
+            }
+            let (a, b) = (shared[src], shared[dst]);
+            if a == b {
+                continue;
+            }
+            let group =
+                |node| members.get(&node).cloned().unwrap_or(vec![node]);
+            let (group_a, group_b) = (group(a), group(b));
+            let apart = group_a
+                .iter()
+                .all(|x| group_b.iter().all(|y| !graph.edges[*x].contains(y)));
+            if !apart {
+                continue;
+            }
+            for node in &group_b {
+                shared[*node] = a;
+            }
+            members.remove(&b);
+            members.insert(a, [group_a, group_b].concat());
+        }
+
+        shared
     }
 
     // How often each node is likely to be used, if every loop goes round a few

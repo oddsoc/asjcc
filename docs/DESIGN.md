@@ -1143,7 +1143,11 @@ Some other improvements were left out for the same reason, of keeping it to one 
 
 - A value is in one place for its whole life. It can't be in a register for one loop and on the stack for the rest of the function.
 - A value which could easily be made again, such as the address of a variable, is stored on the stack and loaded back like any other.
-- Two values on the stack which are never needed at the same time still have a slot each, so frames are larger than they have to be.
+- Two values on the stack which are never needed at the same time have a slot each, unless one is copied to the other.
+
+Copies between two values on the stack would otherwise be a load and a store. `share_slots` gives them the same slot if neither is needed while the other is, and the copy is then from a place to itself, which `fixup` drops. That made SQLite about 1% faster.
+
+Splitting values at loops was tried, without changing the allocator: each value used in an innermost loop was given another name in it, with copies on the way in and out, so that the allocator could keep the two apart. SQLite was no faster, and was up to 1% larger. Its slowest functions spend most of their time outside loops, in code which reloads a value between calls, and that would need values to be split around calls instead.
 
 ## The x86-64 backend
 
