@@ -260,6 +260,9 @@ pub enum Op {
     ThreadOffset(Reg, String),
     // Loads the pointer to a thread's variable from its table of them.
     ThreadPointer(Reg, String),
+    // The same, when where that is in the table isn't known until the program is
+    // loaded.
+    LibraryThreadPointer(Reg, String),
     Load {
         dst: Reg,
         address: Address,
@@ -309,7 +312,8 @@ impl Op {
             Self::LoadImm(dst, _)
             | Self::SymAddress(dst, _)
             | Self::ThreadOffset(dst, _)
-            | Self::ThreadPointer(dst, _) => visit(dst, Write),
+            | Self::ThreadPointer(dst, _)
+            | Self::LibraryThreadPointer(dst, _) => visit(dst, Write),
             Self::Move(dst, src)
             | Self::FpMove(dst, src, _)
             | Self::FpFromBits(dst, src, _)

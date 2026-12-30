@@ -531,14 +531,18 @@ fn codegen(files: &[PathBuf], config: &Config) {
 }
 
 fn assemble(s_files: &[String], output: &Path, config: &Config) -> bool {
-    let (linker, options) = config.target.linker(config.output);
+    let (linker, options) = config.target.linker();
     let mut cmd = Command::new(linker);
 
     if config.no_link {
         cmd.arg("-c");
     }
 
-    cmd.args(s_files).args(options).arg("-o").arg(output);
+    cmd.args(s_files)
+        .args(options)
+        .args(config.target.output_option(config.output))
+        .arg("-o")
+        .arg(output);
 
     if let Some(sysroot) = &config.sysroot {
         cmd.arg(format!("--sysroot={sysroot}"));

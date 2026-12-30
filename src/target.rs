@@ -187,9 +187,10 @@ impl Target {
     }
 
     // Whether code can be made for shared libraries, and for programs which can be
-    // loaded anywhere.
+    // loaded anywhere. For CheriBSD all of it can, as symbols are always found
+    // through the table of capabilities.
     pub fn has_position_independent_code(self) -> bool {
-        self == Self::X86_64Linux
+        matches!(self, Self::X86_64Linux | Self::Riscv64Cheribsd)
     }
 
     // Whether there's an instruction which chooses between two values.
@@ -223,20 +224,10 @@ impl Target {
     }
 
     // The C compiler which assembles and links, and the options it needs.
-    pub fn linker(
-        self,
-        output: Output,
-    ) -> (&'static str, &'static [&'static str]) {
+    pub fn linker(self) -> (&'static str, &'static [&'static str]) {
         match self {
-            Self::X86_64Linux => (
-                "cc",
-                match output {
-                    Output::Program => &["-no-pie"],
-                    Output::PositionIndependentProgram => &["-pie"],
-                    Output::SharedLibrary => &["-shared"],
-                },
-            ),
-            Self::Riscv64Linux => ("riscv64-linux-gnu-gcc", &["-no-pie"]),
+            Self::X86_64Linux => ("cc", &[]),
+            Self::Riscv64Linux => ("riscv64-linux-gnu-gcc", &[]),
             Self::Riscv64Purecap => (
                 "clang",
                 &[
@@ -264,6 +255,19 @@ impl Target {
         }
     }
 
+    // The option which says what to link, if it isn't what's made without one.
+    pub fn output_option(self, output: Output) -> Option<&'static str> {
+        match output {
+            Output::Program => {
+                let is_linux =
+                    matches!(self, Self::X86_64Linux | Self::Riscv64Linux);
+                is_linux.then_some("-no-pie")
+            }
+            Output::PositionIndependentProgram => Some("-pie"),
+            Output::SharedLibrary => Some("-shared"),
+        }
+    }
+
     pub fn generate(
         self,
         stage: AirStage,
@@ -283,7 +287,9 @@ impl Target {
             }
             Self::Riscv64Linux
             | Self::Riscv64Purecap
-            | Self::Riscv64Cheribsd => Box::new(riscv64::lower::lower(stage)),
+            | Self::Riscv64Cheribsd => {
+                Box::new(riscv64::lower::lower(stage, output))
+            }
         }
     }
 }

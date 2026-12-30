@@ -305,6 +305,13 @@ fn fmt_op(op: &Op) -> String {
              ly {dst}, %tgot_tprel_lo({symbol})({dst})",
             symbol = symbol_name(symbol)
         ),
+        Op::LibraryThreadPointer(dst, symbol) => format!(
+            "1:\nauipc {dst}, %tls_ie_pcrel_hi({})\n\
+             ld {dst}, %pcrel_lo(1b)({dst})\n\
+             yadd {dst}, tp, {dst}\n\
+             ly {dst}, 0({dst})",
+            symbol_name(symbol)
+        ),
         Op::FpMove(dst, src, size) => {
             format!("fmv.{} {dst}, {src}", fp_suffix(*size))
         }

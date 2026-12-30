@@ -205,7 +205,7 @@ gdb ./prog
 | `-c` | Compile only — produce `.o` object files without linking. |
 | `-S` | Produce assembly (`.s`) files next to the source files instead of a final executable. |
 | `-g` | Include information for debuggers such as GDB. Variables are kept on the stack so that they can always be found, so the code is slower. |
-| `-fPIC` | Generate code which can go in a shared library. This is only for x86-64, and so are the next two. |
+| `-fPIC` | Generate code which can go in a shared library. This is only for x86-64 and CheriBSD, and so are the next two. |
 | `-shared` | Make a shared library, using `-fPIC`. |
 | `-pie` | Make a program which can be loaded anywhere in memory. |
 | `-l <lib>` | Link against library `<lib>`. Can be specified multiple times. Passed through to `cc` as `-l<lib>`. |

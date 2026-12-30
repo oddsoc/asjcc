@@ -38,6 +38,7 @@ use crate::mir::data::{
 };
 use crate::mir::lower::Lower;
 use crate::mir::switches::{self, Step};
+use crate::target::Output;
 use crate::types::{
     TypeKind, TypeRef, alignment_of, as_base_type, char_type, fits_in_register,
     has_pointer, int_type, is_char_type, is_float_type, is_fp_type,
@@ -88,6 +89,8 @@ pub struct FunctionState {
 pub struct MirGenerator<'a> {
     // Whether pointers are capabilities.
     pub is_purecap: bool,
+    // Whether the code has to work in a shared library.
+    is_library: bool,
     // The size of a pointer, and so how much of an integer register is used.
     pub word: usize,
     pub air: &'a AirArena,
@@ -262,7 +265,11 @@ impl<'a> MirGenerator<'a> {
             air::Operand::ThreadLocal(_, name) if abi().has_thread_table => {
                 // This can already only be used for the variable.
                 let ptr = self.int_pseudo();
-                self.emit(Op::ThreadPointer(ptr, name.clone()));
+                self.emit(if self.is_library {
+                    Op::LibraryThreadPointer(ptr, name.clone())
+                } else {
+                    Op::ThreadPointer(ptr, name.clone())
+                });
                 Place::Memory(Address::new(ptr, 0))
             }
             air::Operand::ThreadLocal(ty, name) => {
@@ -1435,10 +1442,11 @@ pub fn is_in_memory(ty: &TypeRef) -> bool {
     !is_scalar_type(ty) || is_long_double_type(ty)
 }
 
-pub fn lower(mut stage: AirStage) -> Program {
+pub fn lower(mut stage: AirStage, output: Output) -> Program {
     ssa::remove_phis(&mut stage);
     let mut generator = MirGenerator {
         is_purecap: is_purecap(),
+        is_library: output.is_replaceable(),
         word: abi().pointer_size,
         air: &stage.air,
         func: Function::default(),

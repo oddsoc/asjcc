@@ -47,6 +47,14 @@ for file in $(tests_in portable) $(tests_in hosted); do
     esac
 done
 
+# The program opens the library once it's started.
+for option in "" -O2; do
+    library=libshared$option.so
+    compile $option -shared -o "$DIR/root/lib/$library" tests/shared/shared_other.c -lm \
+        || fail "$library didn't compile"
+    add load$option 0 -DLOAD="\"/lib/$library\"" tests/shared/shared.c
+done
+
 # Each of these is a different way of going outside something, which has to stop
 # the program with SIGPROT. The first doesn't.
 for case in {0..20}; do

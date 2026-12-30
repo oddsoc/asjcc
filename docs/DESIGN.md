@@ -1490,6 +1490,8 @@ A function doesn't use the stack pointer to get at its arguments on the stack. T
 
 Thread-local variables are reached through a table which each thread has, with a capability for every variable (`has_thread_table`). On the bare-metal target, the address is made from `tp` and asjcc sets the bounds itself.
 
+The place in that table is known when a program is linked, but not when a library is. With `-shared` or `-fPIC` it's loaded from the GOT instead (`LibraryThreadPointer`), which is the initial-exec model that [x86-64](#the-x86-64-backend) uses. CheriBSD sets aside very little room for that: only about four libraries opened with `dlopen` can have thread-local variables, including those which only use `<ctype.h>`, whose inline functions have one. `-D__RUNETYPE_INTERNAL` makes those call a function in the C library instead. Nothing else is different in a library, as every other symbol is found through the capability table anyway.
+
 ### Builtins
 
 `<cheriintrin.h>` has the usual functions such as `cheri_length_get` and `cheri_bounds_set`. They're macros for builtins, and most of those become a `CapabilityOp` in AIR and then a single instruction.
@@ -1588,7 +1590,7 @@ What the language support leaves out:
 
 What the generated code can't do:
 
-- Only x86-64 code can be put in a shared library or a position-independent executable, and a library with a lot of thread-local variables can't be opened with `dlopen`.
+- Code for Linux or bare metal on RISC-V can't be put in a shared library or a position-independent executable. On x86-64 and CheriBSD it can, but a library with a lot of thread-local variables can't be opened with `dlopen`.
 - Debug information is only for x86-64.
 
 What the optimiser and backends could do better, roughly in order of how much it would be likely to help:
