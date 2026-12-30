@@ -28,7 +28,10 @@ use crate::air::AirStage;
 use crate::air::optimise::Optimisations;
 use crate::mir::{
     riscv64,
-    x86_64::sysv::{self, shorten::shorten},
+    x86_64::sysv::{
+        self,
+        shorten::{load_whole_registers, shorten},
+    },
 };
 
 // What the program is being compiled to run on.
@@ -237,6 +240,9 @@ impl Target {
                 let mut program = sysv::lower::lower(stage, options);
                 if options.shorten_instructions {
                     shorten(&mut program.objects);
+                }
+                if options.load_whole_registers {
+                    load_whole_registers(&mut program.objects);
                 }
                 Box::new(program)
             }

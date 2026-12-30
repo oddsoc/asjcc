@@ -1265,6 +1265,8 @@ With `--shorten-instructions`, `shorten.rs` goes over the finished code of each 
 - Loading a small value and then extending it in the same register becomes one instruction.
 - Writing the low 32 bits of a register clears the rest, so constants and zero extension only use 64 bits if they have to.
 
+With `--load-whole-registers`, a load of one or two bytes into a register is zero extended to 32 bits, which is a byte longer. Writing only the low byte or two of a register keeps the rest, so the processor has to wait for whatever last wrote it. That was where the most time went in `sqlite3BtreeIndexMoveto`, after loading a byte into `r15b` which had just been used for something else. There were about 2,200 of those loads in SQLite and gcc makes none. Leaving them out made SQLite about 1% faster.
+
 `xor` overwrites the flags, but `mov` doesn't, so it's only used if nothing reads them before they're next set. Nothing uses flags from before a label or a jump.
 
 This has to come last, since it needs to know which register everything is in. It isn't in `fixup`, which only does what's needed for the code to be valid.

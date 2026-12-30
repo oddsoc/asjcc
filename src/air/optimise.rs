@@ -88,6 +88,7 @@ optimisations! {
     shorten_instructions,
     omit_frame_pointer,
     reuse_reloads,
+    load_whole_registers,
 }
 
 impl Optimisations {

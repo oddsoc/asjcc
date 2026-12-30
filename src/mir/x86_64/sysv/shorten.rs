@@ -280,6 +280,39 @@ fn shorten_function(func: &mut Function) {
     }
 }
 
+// A load of one or two bytes into a register leaves the rest of it as it was, so it
+// has to wait for whatever last wrote the register. Zero extending to 32 bits writes
+// all of it instead. Nothing needs the rest of a register holding a small value.
+fn load_whole_register(operands: &mut Operands, op: &Op) -> Option<Op> {
+    let Op::Binary(Binary::Mov, src, dst) = op else {
+        return None;
+    };
+    let reg = register(operands, *dst)?;
+    if operands.size(*dst) > 2 || !operands.is_memory(*src) {
+        return None;
+    }
+    let whole = operands.reg(reg, 4);
+    Some(Op::Binary(Binary::Movzx, *src, whole))
+}
+
+// Loads small values into whole registers. It has to be known which registers
+// everything is in.
+pub fn load_whole_registers(objects: &mut [Object]) {
+    for object in objects {
+        let Object::Function(func) = object else {
+            continue;
+        };
+        for idx in 0..func.code.len() {
+            let Inst::Op(op) = &func.code[idx] else {
+                continue;
+            };
+            if let Some(load) = load_whole_register(&mut func.operands, op) {
+                func.code[idx] = Inst::Op(load);
+            }
+        }
+    }
+}
+
 // Uses shorter instructions which do the same thing, where there are any. It has to
 // be known which registers everything is in.
 pub fn shorten(objects: &mut [Object]) {

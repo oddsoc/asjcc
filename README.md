@@ -229,6 +229,7 @@ gdb ./prog
 | `--reorder-blocks` | Put what's likely to run next after each branch, and what's unlikely to run at all at the end of the function. This does nothing with `-g`. |
 | `--shorten-instructions` | Use smaller x86-64 instructions which do the same thing. |
 | `--reuse-reloads` | Don't load a value from the stack into a register which still has it, on x86-64. |
+| `--load-whole-registers` | Load one or two bytes into all of a register on x86-64, so as not to wait for what's in the rest of it. |
 | `--omit-frame-pointer` | Don't set up `rbp` in x86-64 functions which have nothing on the stack. This does nothing with `-g`. |
 | `--help` | Print usage information and exit. |
 

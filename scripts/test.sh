@@ -61,7 +61,8 @@ check_each_optimisation() {
         --propagate-copies --follow-known-branches --move-loop-invariants \
         --keep-running-totals --eliminate-dead-stores --step-addresses \
         --use-conditional-moves --reorder-blocks \
-        --shorten-instructions --omit-frame-pointer --reuse-reloads; do
+        --shorten-instructions --omit-frame-pointer --reuse-reloads \
+        --load-whole-registers; do
         check tests/portable/values.c $option
     done
 }
