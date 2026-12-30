@@ -37,8 +37,8 @@ struct Fixup<'a> {
     alignment: Option<usize>,
     moves_stack: bool,
     has_cfi: bool,
-    // Whether rbp points at the frame. Without it, nothing is on the stack but the
-    // saved registers.
+    // Whether rbp points at the frame. Without it, the registers are saved first,
+    // and then space is made for anything else.
     has_rbp: bool,
 }
 
@@ -53,6 +53,25 @@ fn refers_to_rbp(operands: &Operands) -> bool {
     })
 }
 
+// How much space is made after saving the registers, in a function without rbp.
+// The return address and the saved registers have to come to a multiple of 16
+// bytes when another function is called, and so does where the variables start.
+pub fn space_without_rbp(func: &Function) -> usize {
+    let makes_calls = func
+        .code
+        .iter()
+        .any(|inst| matches!(inst, Inst::Op(Op::Call(..))));
+    if makes_calls || func.stack > 0 {
+        padding_without_rbp(func) + func.stack
+    } else {
+        0
+    }
+}
+
+pub fn padding_without_rbp(func: &Function) -> usize {
+    if func.saved.len() % 2 == 0 { 8 } else { 0 }
+}
+
 // A function can be without rbp, if it's allowed to, when it has nothing on the stack
 // other than the registers it saves. That needs debug information to say where
 // the frame is at each point, so it's only done without any.
@@ -65,21 +84,12 @@ fn needs_rbp(func: &Function, has_cfi: bool, may_omit_rbp: bool) -> bool {
 }
 
 pub fn fixup(func: &mut Function, has_cfi: bool, may_omit_rbp: bool) {
-    let has_rbp = needs_rbp(func, has_cfi, may_omit_rbp);
+    let has_rbp =
+        !func.frame_from_rsp && needs_rbp(func, has_cfi, may_omit_rbp);
     let stack = if has_rbp {
         func.stack
     } else {
-        // The return address and the saved registers have to come to a multiple
-        // of 16 bytes when another function is called.
-        let makes_calls = func
-            .code
-            .iter()
-            .any(|inst| matches!(inst, Inst::Op(Op::Call(..))));
-        if makes_calls && func.saved.len() % 2 == 0 {
-            8
-        } else {
-            0
-        }
+        space_without_rbp(func)
     };
     let mut fixup = Fixup {
         operands: &mut func.operands,

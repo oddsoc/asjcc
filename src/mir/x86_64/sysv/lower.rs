@@ -25,6 +25,7 @@ use std::collections::HashMap;
 
 use super::calls::VarArgs;
 use super::fixup::fixup;
+use super::frame::find_frame_from_rsp;
 use super::mir::Register::*;
 use super::mir::*;
 use super::regalloc::allocate;
@@ -225,7 +226,10 @@ impl MirGenerator<'_> {
         }
 
         let ptr = self.operand(ptr);
-        if let Operand::Mem(base, 0) = self.func.operands[pointee] {
+        // The frame isn't always in rbp, so its address is found with lea.
+        if let Operand::Mem(base, 0) = self.func.operands[pointee]
+            && !self.func.operands.is_frame(base)
+        {
             self.mov(base, ptr);
         } else {
             self.emit_binary(Binary::Lea, pointee, ptr);
@@ -234,7 +238,7 @@ impl MirGenerator<'_> {
 
     pub fn stack_slot(&mut self, size: usize, align: usize) -> OperandId {
         self.func.stack = (self.func.stack + size).next_multiple_of(align);
-        let rbp = self.reg(Rbp, 8);
+        let rbp = self.func.operands.frame();
         let off = -(self.func.stack as i32);
         self.mem(rbp, off, size)
     }
@@ -1180,11 +1184,16 @@ impl<'a> Lower<'a> for MirGenerator<'a> {
         self.body(body);
 
         let mut func = std::mem::take(&mut self.func);
-        allocate(&mut func);
         let has_cfi = self.debug.is_some();
+        let may_free_rbp = self.options.free_frame_pointer && !has_cfi;
+        allocate(&mut func, may_free_rbp);
         fixup(&mut func, has_cfi, self.options.omit_frame_pointer);
         if self.options.reuse_reloads {
             reuse_reloads(&mut func);
+        }
+        // This comes after reusing reloads, which follows the stack from rbp.
+        if func.frame_from_rsp {
+            find_frame_from_rsp(&mut func);
         }
         func
     }

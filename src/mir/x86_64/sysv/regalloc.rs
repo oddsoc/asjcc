@@ -23,25 +23,85 @@
 
 use std::collections::HashMap;
 
+use super::frame::moves_rsp;
 use super::mir::Register::*;
 use super::mir::*;
+use crate::abi::STACK_ALIGNMENT;
 use crate::flow::Flow;
 use crate::mir::regalloc::{self, Location, NodeId, OpInfo, Registers};
 
+const FP_REGISTERS: &[Register] = &[
+    Xmm0, Xmm1, Xmm2, Xmm3, Xmm4, Xmm5, Xmm6, Xmm7, Xmm8, Xmm9, Xmm10, Xmm11,
+    Xmm12, Xmm13,
+];
+
 const REGISTERS: Registers<Register> = Registers {
     int: &[Rax, Rcx, Rdx, Rdi, Rsi, R8, R9, Rbx, R12, R13, R14, R15],
-    fp: &[
-        Xmm0, Xmm1, Xmm2, Xmm3, Xmm4, Xmm5, Xmm6, Xmm7, Xmm8, Xmm9, Xmm10,
-        Xmm11, Xmm12, Xmm13,
-    ],
+    fp: FP_REGISTERS,
     is_callee_saved: |reg| matches!(reg, Rbx | R12 | R13 | R14 | R15),
 };
 
+// For when the frame is found from rsp.
+const REGISTERS_AND_RBP: Registers<Register> = Registers {
+    int: &[
+        Rax, Rcx, Rdx, Rdi, Rsi, R8, R9, Rbx, R12, R13, R14, R15, Rbp,
+    ],
+    fp: FP_REGISTERS,
+    is_callee_saved: |reg| matches!(reg, Rbx | R12 | R13 | R14 | R15 | Rbp),
+};
+
+// Whether everything that's pushed is popped before the next label or jump, and
+// nothing else moves rsp, so that how far rsp is from the frame is always known.
+fn pushes_are_popped(func: &Function) -> bool {
+    let mut pushed = 0;
+    for inst in &func.code {
+        let Inst::Op(op) = inst else {
+            if pushed != 0 {
+                return false;
+            }
+            continue;
+        };
+        let Some(moved) = moves_rsp(&func.operands, op) else {
+            return false;
+        };
+        pushed += moved;
+        let is_jump = matches!(
+            op,
+            Op::Jmp(_) | Op::Jcc(..) | Op::JmpIndirect(..) | Op::Ret(_)
+        );
+        if is_jump && pushed != 0 {
+            return false;
+        }
+    }
+    true
+}
+
+// Whether rbp is ever named other than as the frame, which would then mean that
+// something's found from rbp which isn't on the stack.
+fn names_rbp(operands: &Operands) -> bool {
+    operands
+        .ids()
+        .any(|id| operands[id] == Operand::Reg(Rbp) && !operands.is_frame(id))
+}
+
 impl Function {
+    fn registers(&self) -> &'static Registers<Register> {
+        if self.frame_from_rsp {
+            &REGISTERS_AND_RBP
+        } else {
+            &REGISTERS
+        }
+    }
+
     fn node(&self, operand: OperandId) -> Option<NodeId> {
+        let regs = self.registers();
+        // The frame will be found from rsp, so this isn't a use of rbp.
+        if self.frame_from_rsp && self.operands.is_frame(operand) {
+            return None;
+        }
         match self.operands[operand] {
-            Operand::Reg(reg) => REGISTERS.node(reg),
-            Operand::Pseudo(id) => Some(REGISTERS.pseudo_node(id)),
+            Operand::Reg(reg) => regs.node(reg),
+            Operand::Pseudo(id) => Some(regs.pseudo_node(id)),
             _ => None,
         }
     }
@@ -68,6 +128,7 @@ impl Function {
     }
 
     fn op_info(&self, op: &Op) -> OpInfo {
+        let regs = self.registers();
         let mut info = OpInfo::default();
         match op {
             // The result is zero whatever it was before.
@@ -104,13 +165,13 @@ impl Function {
                 }
                 Unary::Idiv | Unary::Div => {
                     self.read(*operand, &mut info);
-                    info.reads.extend(REGISTERS.nodes(&[Rax, Rdx]));
-                    info.writes.extend(REGISTERS.nodes(&[Rax, Rdx]));
+                    info.reads.extend(regs.nodes(&[Rax, Rdx]));
+                    info.writes.extend(regs.nodes(&[Rax, Rdx]));
                 }
                 Unary::ImulHigh | Unary::MulHigh => {
                     self.read(*operand, &mut info);
-                    info.reads.extend(REGISTERS.nodes(&[Rax]));
-                    info.writes.extend(REGISTERS.nodes(&[Rax, Rdx]));
+                    info.reads.extend(regs.nodes(&[Rax]));
+                    info.writes.extend(regs.nodes(&[Rax, Rdx]));
                 }
                 Unary::Push | Unary::Fld | Unary::Fild | Unary::Fldcw => {
                     self.read(*operand, &mut info)
@@ -123,8 +184,8 @@ impl Function {
                 self.read(*src, &mut info);
                 self.read(*dst, &mut info);
                 if *op == Locked::CompareExchange {
-                    info.reads.extend(REGISTERS.nodes(&[Rax]));
-                    info.writes.extend(REGISTERS.nodes(&[Rax]));
+                    info.reads.extend(regs.nodes(&[Rax]));
+                    info.writes.extend(regs.nodes(&[Rax]));
                 } else {
                     self.write(*src, &mut info);
                 }
@@ -144,16 +205,16 @@ impl Function {
                 self.write(*dst, &mut info);
             }
             Op::Cqo(_) => {
-                info.reads.extend(REGISTERS.nodes(&[Rax]));
-                info.writes.extend(REGISTERS.nodes(&[Rdx]));
+                info.reads.extend(regs.nodes(&[Rax]));
+                info.writes.extend(regs.nodes(&[Rdx]));
             }
             Op::Call(func, args) => {
-                info.reads = REGISTERS.nodes(args);
+                info.reads = regs.nodes(args);
                 self.read(*func, &mut info);
-                info.writes = REGISTERS.lost_by_call();
+                info.writes = regs.lost_by_call();
             }
             Op::JmpIndirect(target, _) => self.read(*target, &mut info),
-            Op::Ret(results) => info.reads = REGISTERS.nodes(results),
+            Op::Ret(results) => info.reads = regs.nodes(results),
             Op::PushBytes(_)
             | Op::PopBytes(_)
             | Op::Fence
@@ -167,8 +228,19 @@ impl Function {
 }
 
 // Chooses where to keep each pseudo register, making room on the stack for any
-// which need it, and finds the registers which have to be saved.
-pub fn allocate(func: &mut Function) {
+// which need it, and finds the registers which have to be saved. With may_free_rbp,
+// rbp is one of those chosen from, if the frame can be found from rsp instead.
+pub fn allocate(func: &mut Function, may_free_rbp: bool) {
+    func.frame_from_rsp = may_free_rbp
+        && !func.moves_stack
+        && func.alignment <= STACK_ALIGNMENT
+        && pushes_are_popped(func);
+    assert!(
+        !func.frame_from_rsp || !names_rbp(&func.operands),
+        "rbp is used other than as the frame"
+    );
+    let regs = func.registers();
+
     let code = func.code.iter().map(|inst| match inst {
         Inst::Label(label) => (OpInfo::default(), Flow::Label(*label)),
         Inst::Op(op) => {
@@ -183,17 +255,15 @@ pub fn allocate(func: &mut Function) {
         }
         _ => (OpInfo::default(), Flow::Next),
     });
-    let locations = regalloc::allocate(&REGISTERS, code, &func.pseudos);
+    let locations = regalloc::allocate(regs, code, &func.pseudos);
 
-    let rbp = func.operands.reg(Rbp, 8);
+    let rbp = func.operands.frame();
     let mut slots: HashMap<usize, i32> = HashMap::new();
     let places: Vec<Operand> = locations
         .into_iter()
         .map(|location| match location {
             Location::Reg(reg) => {
-                if (REGISTERS.is_callee_saved)(reg)
-                    && !func.saved.contains(&reg)
-                {
+                if (regs.is_callee_saved)(reg) && !func.saved.contains(&reg) {
                     func.saved.push(reg);
                 }
                 Operand::Reg(reg)
@@ -209,10 +279,14 @@ pub fn allocate(func: &mut Function) {
         })
         .collect();
 
-    // The saved registers are pushed after making space for the rest.
+    // The saved registers are pushed after making space for the rest, unless the
+    // frame is found from rsp, when they come first.
     let saved_size = func.saved.len() * 8;
-    func.stack =
-        (func.stack + saved_size).next_multiple_of(func.alignment) - saved_size;
+    func.stack = if func.frame_from_rsp {
+        func.stack.next_multiple_of(func.alignment)
+    } else {
+        (func.stack + saved_size).next_multiple_of(func.alignment) - saved_size
+    };
 
     for operand in func.operands.iter_mut() {
         if let Operand::Pseudo(id) = operand {

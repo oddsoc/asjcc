@@ -87,6 +87,7 @@ optimisations! {
     eliminate_dead_stores,
     shorten_instructions,
     omit_frame_pointer,
+    free_frame_pointer,
     reuse_reloads,
     load_whole_registers,
 }

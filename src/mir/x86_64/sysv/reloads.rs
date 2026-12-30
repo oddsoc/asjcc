@@ -50,11 +50,11 @@ fn reload(func: &Function, op: &Op) -> Option<(usize, Slot)> {
     let Operand::Reg(reg) = func.operands[*dst] else {
         return None;
     };
-    let Operand::Mem(base, off) = func.operands[*src] else {
+    let Operand::Mem(_, off) = func.operands[*src] else {
         return None;
     };
-    let is_spilled = func.operands[base] == Operand::Reg(Rbp)
-        && func.spill_slots.contains(&off);
+    let is_spilled =
+        func.operands.is_in_frame(*src) && func.spill_slots.contains(&off);
     let idx = kept(reg).filter(|_| is_spilled)?;
     Some((idx, (off, func.operands.size(*src))))
 }
@@ -102,9 +102,7 @@ fn forget(func: &Function, op: &Op, holds: &mut Holds) {
                     holds[idx] = None;
                 }
             }
-            Operand::Mem(base, off)
-                if func.operands[base] == Operand::Reg(Rbp) =>
-            {
+            Operand::Mem(_, off) if func.operands.is_in_frame(id) => {
                 let end = off + func.operands.size(id) as i32;
                 for held in holds.iter_mut() {
                     if held.is_some_and(|(start, size)| {

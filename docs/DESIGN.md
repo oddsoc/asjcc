@@ -1129,6 +1129,8 @@ Nodes are taken out of the graph one at a time, starting with any that have fewe
 
 A use inside a loop counts as eight, one in a loop inside that as 64, and so on up to a limit. Eight is a guess at how often a loop goes round. The exact number matters less than inner loops coming first.
 
+Counting each use by how often its block is guessed to run was tried too, worked out as for [ordering blocks](#ordering-blocks), but only from the shape of the code: each way out of a block is as likely as the others, other than leaving a loop. It made SQLite 7% slower, and still 1.4% slower when no block counted for less than a quarter of what its loops would give. In the interpreter loop of `sqlite3VdbeExec`, each of about 185 cases of the `switch` is then taken to run once in 185 times round. The pointer to the current instruction is used in almost all of them, but those uses then count for very little, and it went on the stack. As each value is in one place for its whole life, a value which is used everywhere but in no one place often is better kept in a register, and counting by loops says so.
+
 Then they're put back in reverse order, and each is given a register that none of its neighbours has. If there isn't one, it goes on the stack. Something which looked too hard may still be lucky, as its neighbours can have shared registers.
 
 Registers that would have to be saved are chosen last, so a small function usually doesn't save any.
@@ -1212,7 +1214,7 @@ A variadic function saves all the argument registers its named parameters didn't
 
 ### Registers
 
-`r10`, `r11`, `xmm14` and `xmm15` are kept for `fixup`. `rsp` and `rbp` are the stack and frame pointers. The other 12 integer registers and 14 vector registers can be allocated. Only the integer ones can be kept across a call, since the ABI doesn't have any vector registers that a function has to save. A `double` which is needed after a call is always on the stack.
+`r10`, `r11`, `xmm14` and `xmm15` are kept for `fixup`. `rsp` is the stack pointer, and `rbp` is the frame pointer unless [the frame is found from `rsp`](#finding-the-frame-from-rsp). The other 12 integer registers and 14 vector registers can be allocated. Only the integer ones can be kept across a call, since the ABI doesn't have any vector registers that a function has to save. A `double` which is needed after a call is always on the stack.
 
 ### Fixup
 
@@ -1247,6 +1249,26 @@ With `--omit-frame-pointer`, a function which finds nothing from `rbp` doesn't s
 Profilers which follow `rbp` miss the functions without it, as with gcc's `-fomit-frame-pointer`, and nothing describes their frames other than with `-g`, which turns this off.
 
 If a variable needs more than 16-byte alignment, the prologue rounds `rsp` down. The arguments are then no longer at a fixed distance from `rbp`, so the old `rsp` is saved just above it and they're found from that.
+
+### Finding the frame from rsp
+
+With `--free-frame-pointer`, `rbp` is allocated like `rbx` and `r12` to `r15`, as a sixth register which a call leaves alone. gcc does the same. Five is often too few for what's needed across calls, such as in the binary search of `sqlite3BtreeIndexMoveto`, which calls a comparison function each time round.
+
+Everything is still placed from `rbp` while the code is made, using one operand for the frame that's kept apart from any other use of `rbp`. The allocator doesn't count that operand as a use of the register. After `fixup` and reusing reloads, `frame.rs` finds each of those places from `rsp` instead:
+
+```
+    arguments on the stack
+    return address
+    saved registers
+    padding, so that the variables start at a multiple of 16
+    variables in memory
+    values without a register    <- rsp at the start
+    arguments being pushed
+```
+
+How far `rsp` is from the frame changes with each push and pop for a call, so that's followed through the code. It's only done if what's pushed is always popped before the next label or jump, so it's the same at every label. That's always the case for calls, as their arguments are pushed straight before and popped straight after. A function keeps `rbp` if it moves `rsp` for a variable-length array, needs more than 16-byte alignment, or has `-g`, which describes the frame from `rbp`.
+
+This made SQLite 2.4% faster and 0.5% smaller, with 15% fewer loads and stores to the stack. Profilers which follow `rbp` don't work with it, as with gcc.
 
 ### Reusing reloads
 

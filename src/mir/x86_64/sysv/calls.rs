@@ -441,7 +441,7 @@ impl MirGenerator<'_> {
     // Finds the arguments which this function was passed on the stack, giving
     // a register and what they start at from it.
     fn incoming_args(&mut self) -> (OperandId, usize) {
-        let rbp = self.reg(Rbp, 8);
+        let rbp = self.func.operands.frame();
         if !self.is_frame_aligned() {
             // They're above the return address and the saved rbp.
             return (rbp, 16);

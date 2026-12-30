@@ -124,6 +124,9 @@ Options:
   --omit-frame-pointer
                      Don't keep a pointer to the frame in functions which have
                      nothing on the stack, unless -g is used
+  --free-frame-pointer
+                     Find what's on the stack from rsp, so that rbp can hold a
+                     value, unless -g is used
   --reuse-reloads    Don't load a value from the stack into a register which
                      still has it
   --load-whole-registers

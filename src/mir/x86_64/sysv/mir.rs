@@ -138,9 +138,11 @@ pub enum Operand {
     ThreadOffset(String),
 }
 
-// The operands of a function, with their sizes.
+// The operands of a function, with their sizes, and the one which everything on the
+// stack is found from. That's rbp, but rbp can also be given a value instead, if
+// the frame is found from rsp.
 #[derive(Debug, Default)]
-pub struct Operands(Vec<(Operand, usize)>);
+pub struct Operands(Vec<(Operand, usize)>, Option<OperandId>);
 
 impl std::ops::Index<OperandId> for Operands {
     type Output = Operand;
@@ -160,6 +162,29 @@ impl Operands {
         self.add(Operand::Reg(reg), size)
     }
 
+    pub fn frame(&mut self) -> OperandId {
+        if let Some(frame) = self.1 {
+            return frame;
+        }
+        let frame = self.reg(Register::Rbp, 8);
+        self.1 = Some(frame);
+        frame
+    }
+
+    pub fn is_frame(&self, id: OperandId) -> bool {
+        Some(id) == self.1
+    }
+
+    // Whether something is on the stack, found from the frame.
+    pub fn is_in_frame(&self, id: OperandId) -> bool {
+        match self[id] {
+            Operand::Mem(base, _) | Operand::Idx { base, .. } => {
+                self.is_frame(base)
+            }
+            _ => false,
+        }
+    }
+
     pub fn mem(&mut self, base: OperandId, off: i32, size: usize) -> OperandId {
         self.add(Operand::Mem(base, off), size)
     }
@@ -169,6 +194,10 @@ impl Operands {
         let shift = 64 - size * 8;
         let value = (((value << shift) as i64) >> shift) as u64;
         self.add(Operand::Imm(value), size)
+    }
+
+    pub fn ids(&self) -> impl Iterator<Item = OperandId> + use<> {
+        (0..self.0.len()).map(OperandId)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Operand> {
@@ -337,6 +366,9 @@ pub struct Function {
     pub alignment: usize,
     // Whether rsp is moved by more than calls.
     pub moves_stack: bool,
+    // Whether rbp holds a value like any other register, and what's on the stack is
+    // found from rsp.
+    pub frame_from_rsp: bool,
     pub saved: Vec<Register>,
     // Where the values which didn't get a register are, from rbp. Nothing else
     // can change them, as their addresses are never taken.

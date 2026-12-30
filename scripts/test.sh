@@ -62,7 +62,7 @@ check_each_optimisation() {
         --keep-running-totals --eliminate-dead-stores --step-addresses \
         --use-conditional-moves --reorder-blocks \
         --shorten-instructions --omit-frame-pointer --reuse-reloads \
-        --load-whole-registers; do
+        --load-whole-registers --free-frame-pointer; do
         check tests/portable/values.c $option
     done
 }
