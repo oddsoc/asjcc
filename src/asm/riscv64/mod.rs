@@ -264,6 +264,9 @@ fn fmt_op(op: &Op) -> String {
     match op {
         Op::LoadImm(dst, value) => format!("li {dst}, {value}"),
         Op::Move(dst, src) => format!("{y}mv {dst}, {src}"),
+        // Adding zero to a capability is how it's moved, and can't be written as
+        // an addition.
+        Op::PtrAdd(dst, base, ZERO) => format!("{y}mv {dst}, {base}"),
         Op::PtrAdd(dst, base, index) => {
             format!("{y}add {dst}, {base}, {index}")
         }
