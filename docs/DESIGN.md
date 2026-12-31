@@ -796,6 +796,8 @@ An instruction with constant operands becomes a copy of the result. Jumps and sw
 
 Some things are left alone even though the operands are known. Dividing by zero is undefined, but the program might never get there, so it's not for the compiler to complain about or to pick an answer for. Converting a `double` which is out of range to an integer is the same.
 
+`strlen` of a string literal is a constant too, unless the program has its own `strlen`. That's in `string_lengths.rs`, as it has to find which literal the pointer is to.
+
 When a jump goes away, the block it went to loses a predecessor, and its phis have to lose the matching source.
 
 ### Simpler arithmetic

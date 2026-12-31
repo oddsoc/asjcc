@@ -39,6 +39,9 @@ mod unused;
 
 pub use generate::{generate, length_name};
 
+// What the names of string literals start with.
+const STRING_PREFIX: &str = ".LS";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AirId(pub usize);
 

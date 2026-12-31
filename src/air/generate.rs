@@ -411,7 +411,7 @@ impl<'a> AirGenerator<'a> {
         let idx = *self.str_consts.entry(key).or_insert(next);
         self.air.next_label = next.max(idx + 1);
 
-        let name = format!(".LS{idx}");
+        let name = format!("{STRING_PREFIX}{idx}");
         self.operand(Operand::Sym(string_type(encoding, bytes), name))
     }
 
@@ -2233,7 +2233,7 @@ impl<'a> AirGenerator<'a> {
             let ty = string_type(encoding, &bytes);
             let inits = vec![self.static_value(&ty, Operand::Str(bytes))];
             self.emit_data(Data {
-                name: format!(".LS{idx}"),
+                name: format!("{STRING_PREFIX}{idx}"),
                 is_global: false,
                 section: Section::ReadOnly,
                 alignment: alignment_of(&ty),

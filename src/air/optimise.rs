@@ -34,6 +34,7 @@ mod running_totals;
 mod simpler_arithmetic;
 mod split_structs;
 mod stepped_addresses;
+mod string_lengths;
 mod unreachable_code;
 
 use std::collections::HashMap;
@@ -321,6 +322,9 @@ fn optimise_function(
             vars = split_vars(air, body);
         } else if has_new_vars {
             vars = Vars::new(air, params, body);
+        }
+        if options.fold_constants {
+            changed |= string_lengths::run(air, body, &vars);
         }
         if options.split_structs && split_structs::run(air, params, body, &vars)
         {
