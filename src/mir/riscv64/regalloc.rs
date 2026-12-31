@@ -196,49 +196,35 @@ pub fn allocate(func: &mut Function) -> Vec<Place> {
         Inst::Op(op) => (op_info(op), flow_of(inst)),
         _ => (OpInfo::default(), flow_of(inst)),
     });
-    let locations = regalloc::allocate(&REGISTERS, code, &func.pseudos, |id| {
-        remakeable.contains_key(&id)
-    });
-
-    let mut nr_sharing: HashMap<usize, usize> = HashMap::new();
-    for location in &locations {
-        if let Location::Stack(slot) = location {
-            *nr_sharing.entry(*slot).or_default() += 1;
-        }
-    }
+    let allocation =
+        regalloc::allocate(&REGISTERS, code, &func.pseudos, |id| {
+            remakeable.contains_key(&id)
+        });
 
     let mut stack = func.stack.next_multiple_of(func.word);
-    let mut slots: Vec<Option<i64>> = vec![None; func.pseudos.len()];
-    let word = func.word;
-    let mut new_slot = || {
-        stack += word;
-        -(stack as i64)
-    };
+    for location in &allocation.locations {
+        if let Location::Reg(reg) = location
+            && (REGISTERS.is_callee_saved)(*reg)
+            && !func.saved.iter().any(|(saved, _)| saved == reg)
+        {
+            stack += func.word;
+            func.saved.push((*reg, -(stack as i64)));
+        }
+    }
+    // The first slot is the lowest, which is the closest to the stack pointer.
+    stack += allocation.nr_slots * func.word;
+    func.stack = stack;
 
-    let places = locations
+    allocation
+        .locations
         .into_iter()
         .enumerate()
         .map(|(id, location)| match location {
-            Location::Reg(reg) => {
-                if (REGISTERS.is_callee_saved)(reg)
-                    && !func.saved.iter().any(|(saved, _)| *saved == reg)
-                {
-                    func.saved.push((reg, new_slot()));
-                }
-                Place::Reg(reg)
-            }
+            Location::Reg(reg) => Place::Reg(reg),
             Location::Stack(slot) => {
-                // It might also be a copy of something else.
-                if nr_sharing[&slot] == 1
-                    && let Some(op) = remakeable.remove(&id)
-                {
-                    return Place::Remade(op);
-                }
-                Place::Stack(*slots[slot].get_or_insert_with(&mut new_slot))
+                Place::Stack((slot * func.word) as i64 - stack as i64)
             }
+            Location::Remade => Place::Remade(remakeable.remove(&id).unwrap()),
         })
-        .collect();
-
-    func.stack = stack;
-    places
+        .collect()
 }

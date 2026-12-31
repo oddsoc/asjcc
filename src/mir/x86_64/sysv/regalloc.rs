@@ -21,8 +21,6 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
-use std::collections::HashMap;
-
 use super::frame::moves_rsp;
 use super::mir::Register::*;
 use super::mir::*;
@@ -267,11 +265,13 @@ pub fn allocate(func: &mut Function, may_free_rbp: bool) {
         }
         _ => (OpInfo::default(), Flow::Next),
     });
-    let locations = regalloc::allocate(regs, code, &func.pseudos, |_| false);
+    let allocation = regalloc::allocate(regs, code, &func.pseudos, |_| false);
 
     let rbp = func.operands.frame();
-    let mut slots: HashMap<usize, i32> = HashMap::new();
-    let places: Vec<Operand> = locations
+    // The first slot is the lowest, which is the closest to rsp.
+    func.stack = func.stack.next_multiple_of(8) + allocation.nr_slots * 8;
+    let places: Vec<Operand> = allocation
+        .locations
         .into_iter()
         .map(|location| match location {
             Location::Reg(reg) => {
@@ -281,13 +281,11 @@ pub fn allocate(func: &mut Function, may_free_rbp: bool) {
                 Operand::Reg(reg)
             }
             Location::Stack(slot) => {
-                let off = *slots.entry(slot).or_insert_with(|| {
-                    func.stack = func.stack.next_multiple_of(8) + 8;
-                    -(func.stack as i32)
-                });
+                let off = (slot * 8) as i32 - func.stack as i32;
                 func.spill_slots.insert(off);
                 Operand::Mem(rbp, off)
             }
+            Location::Remade => unreachable!("nothing can be made again"),
         })
         .collect();
 

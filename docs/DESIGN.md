@@ -1188,6 +1188,12 @@ If a node is copied to or from one which already has a register, that's the firs
 
 Otherwise, registers that would have to be saved are chosen last, so a small function usually doesn't save any.
 
+### Slots on the stack
+
+What doesn't get a register is given a slot on the stack in the same way, so two values which are never needed at the same time can share one. There's always another slot to use, so nothing gets harder to colour. Any two with no edge between them are merged if one is copied to the other, as that copy would be a load and a store, and from a slot to itself it does nothing.
+
+The most used are given slots first. Those are the nearest to `rsp` or `sp`, where the instructions which use them are shorter. The frame of `sqlite3VdbeExec` went from 2,472 bytes to 1,608 with this on x86-64, and SQLite was 0.7% faster and 1.5% smaller.
+
 ### One pass
 
 A textbook allocator would then add loads and stores for whatever went on the stack, give the values in between new pseudo registers, and start again. asjcc keeps a few registers aside for that instead, and never allocates them.
@@ -1197,12 +1203,11 @@ Those registers are lost even to functions that don't need them: two integer and
 Some other improvements were left out for the same reason, of keeping it to one simple pass:
 
 - A value is in one place for its whole life. It can't be in a register for one loop and on the stack for the rest of the function.
-- A value which could easily be made again, such as the address of a variable, is stored on the stack and loaded back like any other.
-- Two values on the stack which are never needed at the same time have a slot each, unless one is copied to the other.
+- On x86-64, a value which could easily be made again, such as the address of a variable, is stored on the stack and loaded back like any other. RISC-V [makes it again](#sharing-addresses-and-constants).
 
-Copies between two values on the stack would otherwise be a load and a store. `share_slots` gives them the same slot if neither is needed while the other is, and the copy is then from a place to itself, which `fixup` drops. That made SQLite about 1% faster.
+Splitting values at loops was tried, without changing the allocator: each value used in an innermost loop was given another name in it, with copies on the way in and out, so that the allocator could keep the two apart. SQLite was no faster, and was up to 1% larger. Its slowest functions spend most of their time outside loops, in code which reloads a value between calls.
 
-Splitting values at loops was tried, without changing the allocator: each value used in an innermost loop was given another name in it, with copies on the way in and out, so that the allocator could keep the two apart. SQLite was no faster, and was up to 1% larger. Its slowest functions spend most of their time outside loops, in code which reloads a value between calls, and that would need values to be split around calls instead.
+So splitting values around calls was tried next. Each part of a value's life with no call in it became a value of its own, loaded from the stack where that was guessed to run the least, and stored there whenever it changed. Registers were then chosen again. A third of the loads from the stack went, but SQLite was only 1.6% faster, and it took another 670 lines, so that was left out too.
 
 ## The x86-64 backend
 
@@ -1627,13 +1632,13 @@ These are from `scripts/bench_sqlite.sh` in December 2026, on one machine. The t
 
 | Compiler | Compiling | Size | Running |
 | --- | --- | --- | --- |
-| `gcc -O0` | 3.7 | 1,141 KB | 0.83 |
-| `gcc -O2` | 26.4 | 1,035 KB | 0.21 |
-| `clang -O0` | 1.7 | 1,027 KB | 0.49 |
-| `clang -O2` | 20.7 | 1,098 KB | 0.22 |
-| `asjcc` | 1.8 | 782 KB | 0.38 |
-| `asjcc -O1` | 4.9 | 721 KB | 0.26 |
-| `asjcc -O2` | 6.4 | 828 KB | 0.25 |
+| `gcc -O0` | 3.5 | 1,141 KB | 0.79 |
+| `gcc -O2` | 25.7 | 1,035 KB | 0.20 |
+| `clang -O0` | 1.5 | 1,027 KB | 0.48 |
+| `clang -O2` | 19.6 | 1,098 KB | 0.21 |
+| `asjcc` | 1.7 | 766 KB | 0.36 |
+| `asjcc -O1` | 4.9 | 705 KB | 0.25 |
+| `asjcc -O2` | 6.3 | 805 KB | 0.24 |
 
 The times are for the processor, and compiling includes running the assembler. With `-O0`, gcc and clang keep every variable in memory, while asjcc always allocates registers, which probably explains most of the difference between them. The [limits](#known-limits) below are the likely reasons for being behind them with `-O2`.
 

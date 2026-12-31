@@ -23,6 +23,7 @@
 
 // Chooses which registers values are kept in, whatever the registers are.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 
@@ -111,16 +112,28 @@ pub struct OpInfo {
 #[derive(Clone, Copy)]
 pub enum Location<R> {
     Reg(R),
-    // Anything with the same number can share a place on the stack.
+    // The number of its slot on the stack, starting with those which are used the most.
+    // Others can have the same one if they're never needed at the same time.
     Stack(usize),
+    // Nowhere, as it's made again each time it's needed.
+    Remade,
+}
+
+// Where each pseudo register is kept, and how many slots that takes.
+pub struct Allocation<R> {
+    pub locations: Vec<Location<R>>,
+    pub nr_slots: usize,
 }
 
 struct Function<'a, R: 'static> {
     regs: &'a Registers<R>,
     ops: Vec<OpInfo>,
     blocks: Vec<Block>,
-    pseudos: Vec<Pseudo>,
-    // The node which each has been merged with, or itself.
+    // These have something for each node.
+    is_fp: Vec<bool>,
+    // Whether it can be made again.
+    is_remakeable: Vec<bool>,
+    // The node which it has been merged with, or itself.
     merged: Vec<NodeId>,
 }
 
@@ -131,78 +144,123 @@ pub fn allocate<R: Copy + PartialEq>(
     code: impl Iterator<Item = (OpInfo, Flow)>,
     pseudos: &[Pseudo],
     is_remakeable: impl Fn(usize) -> bool,
-) -> Vec<Location<R>> {
+) -> Allocation<R> {
     let (ops, flow): (Vec<OpInfo>, Vec<Flow>) = code.unzip();
+    let nr_nodes = regs.len() + pseudos.len();
     let mut func = Function {
         regs,
         ops,
         blocks: flow::find_blocks(&flow),
-        merged: (0..regs.len() + pseudos.len()).collect(),
-        pseudos: pseudos.to_vec(),
+        is_fp: (0..regs.len())
+            .map(|node| regs.range(true).contains(&node))
+            .chain(pseudos.iter().map(|pseudo| pseudo.is_fp))
+            .collect(),
+        is_remakeable: (0..nr_nodes)
+            .map(|node| {
+                node.checked_sub(regs.len()).is_some_and(&is_remakeable)
+            })
+            .collect(),
+        merged: (0..nr_nodes).collect(),
     };
 
-    let mut graph = func.interference();
-    while func.coalesce(&mut graph) {
-        graph = func.interference();
-    }
+    let chosen = func.choose_registers();
+    let slots = func.choose_slots(&chosen);
 
-    let mut nr_merged = vec![0; func.merged.len()];
-    for node in 0..func.merged.len() {
-        nr_merged[func.find(node)] += 1;
-    }
-    let is_remakeable = |node: NodeId| {
-        node.checked_sub(regs.len()).is_some_and(&is_remakeable)
-            && nr_merged[node] == 1
-    };
-    let costs = func.spill_costs();
-    let copies = func.copies();
-    let mut chosen: HashMap<NodeId, NodeId> = HashMap::new();
-
-    for is_fp in [false, true] {
-        let nodes: Vec<NodeId> = (regs.len()..func.merged.len())
-            .filter(|n| func.find(*n) == *n)
-            .filter(|n| func.is_fp(*n) == is_fp)
-            .collect();
-        chosen.extend(graph.colour(regs.range(is_fp), &nodes, &costs, &copies));
-    }
-
-    // What can be made again isn't worth saving a register for unless it's used
-    // often, since that has to be stored and loaded.
-    let is_cheap =
-        |node: NodeId| is_remakeable(node) && costs[node] < MIN_SAVED_COST;
-    let saved: BTreeSet<NodeId> = chosen
-        .iter()
-        .filter(|(node, _)| **node >= regs.len() && !is_cheap(**node))
-        .map(|(_, reg)| *reg)
-        .collect();
-    chosen.retain(|node, reg| {
-        !is_cheap(*node) || !regs.is_callee_saved(*reg) || saved.contains(reg)
-    });
-
-    let shared = func.share_slots(&graph, &chosen);
-    let mut slots: HashMap<NodeId, usize> = HashMap::new();
-
-    (0..func.pseudos.len())
-        .map(|idx| {
-            let node = func.find(regs.len() + idx);
+    let locations = (regs.len()..nr_nodes)
+        .map(|node| {
+            let node = func.find(node);
             match chosen.get(&node) {
                 Some(reg) => Location::Reg(regs.reg(*reg).unwrap()),
-                None => {
-                    let next = slots.len();
-                    let slot = *slots.entry(shared[node]).or_insert(next);
-                    Location::Stack(slot)
-                }
+                None if func.is_remakeable[node] => Location::Remade,
+                None => Location::Stack(slots[&node]),
             }
         })
-        .collect()
+        .collect();
+    Allocation {
+        locations,
+        nr_slots: slots.values().max().map_or(0, |slot| slot + 1),
+    }
 }
 
 impl<R: Copy + PartialEq> Function<'_, R> {
-    fn is_fp(&self, node: NodeId) -> bool {
-        match self.pseudos.get(node.wrapping_sub(self.regs.len())) {
-            Some(pseudo) => pseudo.is_fp,
-            None => node >= self.regs.int.len(),
+    // Finds which registers to use for as many of the nodes as possible.
+    fn choose_registers(&mut self) -> HashMap<NodeId, NodeId> {
+        let regs = self.regs;
+        let is_fp = self.is_fp.clone();
+        let is_same_kind = |a: NodeId, b: NodeId| is_fp[a] == is_fp[b];
+        let is_safe = |graph: &Graph, keep: NodeId, merge: NodeId| {
+            let nr_colours = regs.range(is_fp[keep]).len();
+            graph.briggs_test(keep, merge, nr_colours)
+                || (keep < regs.len()
+                    && graph.george_test(keep, merge, nr_colours))
+        };
+        let mut graph = self.interference(is_same_kind);
+        while self.coalesce(&mut graph, is_safe) {
+            graph = self.interference(is_same_kind);
         }
+
+        let costs = self.spill_costs();
+        let copies = self.copies();
+        let mut chosen: HashMap<NodeId, NodeId> = HashMap::new();
+        for kind in [false, true] {
+            let nodes: Vec<NodeId> = (regs.len()..self.merged.len())
+                .filter(|n| self.find(*n) == *n && is_fp[*n] == kind)
+                .collect();
+            chosen.extend(graph.colour(
+                regs.range(kind),
+                &nodes,
+                &costs,
+                &copies,
+            ));
+        }
+
+        // What can be made again isn't worth saving a register for unless it's used
+        // often, since that has to be stored and loaded.
+        let is_cheap = |node: NodeId| {
+            self.is_remakeable[node] && costs[node] < MIN_SAVED_COST
+        };
+        let saved: BTreeSet<NodeId> = chosen
+            .iter()
+            .filter(|(node, _)| **node >= regs.len() && !is_cheap(**node))
+            .map(|(_, reg)| *reg)
+            .collect();
+        chosen.retain(|node, reg| {
+            !is_cheap(*node)
+                || !regs.is_callee_saved(*reg)
+                || saved.contains(reg)
+        });
+        chosen
+    }
+
+    // Finds which slots on the stack to use for the nodes which didn't get a register,
+    // in the same way, but starting with those which are used the most.
+    fn choose_slots(
+        &mut self,
+        chosen: &HashMap<NodeId, NodeId>,
+    ) -> HashMap<NodeId, usize> {
+        let is_on_stack: Vec<bool> = (0..self.merged.len())
+            .map(|node| !chosen.contains_key(&self.find(node)))
+            .collect();
+        let are_on_stack =
+            |a: NodeId, b: NodeId| is_on_stack[a] && is_on_stack[b];
+        // There can be as many slots as it takes, so any copy can be merged.
+        let mut graph = self.interference(are_on_stack);
+        self.coalesce(&mut graph, |_, a, b| are_on_stack(a, b));
+
+        let costs = self.spill_costs();
+        let copies = self.copies();
+        let mut nodes: Vec<NodeId> = (0..self.merged.len())
+            .filter(|node| self.find(*node) == *node)
+            .filter(|node| is_on_stack[*node] && !self.is_remakeable[*node])
+            .collect();
+        nodes.sort_by_key(|node| Reverse(costs[*node]));
+
+        let mut slots: HashMap<NodeId, usize> = HashMap::new();
+        for node in nodes {
+            let slot = graph.first_free(node, 0.., &copies[node], &slots);
+            slots.insert(node, slot.unwrap());
+        }
+        slots
     }
 
     fn find(&self, mut node: NodeId) -> NodeId {
@@ -233,12 +291,12 @@ impl<R: Copy + PartialEq> Function<'_, R> {
         live.ends
     }
 
-    fn interference(&self) -> Graph {
-        let is_fp: Vec<bool> =
-            (0..self.merged.len()).map(|n| self.is_fp(n)).collect();
+    // Finds which nodes are needed at the same time as each other, out of the pairs
+    // which it matters for.
+    fn interference(&self, matters: impl Fn(NodeId, NodeId) -> bool) -> Graph {
         let mut edges: Vec<Vec<NodeId>> = vec![Vec::new(); self.merged.len()];
         let mut add_edge = |a: NodeId, b: NodeId| {
-            if a != b && is_fp[a] == is_fp[b] {
+            if a != b && matters(a, b) {
                 edges[a].push(b);
                 edges[b].push(a);
             }
@@ -273,8 +331,12 @@ impl<R: Copy + PartialEq> Function<'_, R> {
         }
     }
 
-    // Merges as many copies as possible, returning whether there were any.
-    fn coalesce(&mut self, graph: &mut Graph) -> bool {
+    // Merges as many copies as are safe to, returning whether there were any.
+    fn coalesce(
+        &mut self,
+        graph: &mut Graph,
+        is_safe: impl Fn(&Graph, NodeId, NodeId) -> bool,
+    ) -> bool {
         let mut changed = false;
 
         for idx in 0..self.ops.len() {
@@ -287,17 +349,14 @@ impl<R: Copy + PartialEq> Function<'_, R> {
                 continue;
             }
 
-            let nr_colours = self.regs.range(self.is_fp(src)).len();
             let keep_src = src < self.regs.len()
                 || (dst >= self.regs.len()
                     && graph.edges[src].len() > graph.edges[dst].len());
             let (keep, merge) = if keep_src { (src, dst) } else { (dst, src) };
 
-            if graph.briggs_test(src, dst, nr_colours)
-                || (keep < self.regs.len()
-                    && graph.george_test(keep, merge, nr_colours))
-            {
+            if is_safe(graph, keep, merge) {
                 self.merged[merge] = keep;
+                self.is_remakeable[keep] = false;
                 graph.merge(keep, merge);
                 changed = true;
             }
@@ -313,52 +372,6 @@ impl<R: Copy + PartialEq> Function<'_, R> {
         }
 
         changed
-    }
-
-    // Finds which of the nodes on the stack can share a place there, so that a copy
-    // from one to the other does nothing. They can if one is a copy of the other and
-    // neither is needed while any of the others which it shares with are. Gives the
-    // node which each shares the place of, or itself.
-    fn share_slots(
-        &self,
-        graph: &Graph,
-        chosen: &HashMap<NodeId, NodeId>,
-    ) -> Vec<NodeId> {
-        let mut shared: Vec<NodeId> = (0..self.merged.len()).collect();
-        let mut members: HashMap<NodeId, Vec<NodeId>> = HashMap::new();
-        let is_spilled = |node: NodeId| {
-            node >= self.regs.len() && !chosen.contains_key(&node)
-        };
-
-        for op in &self.ops {
-            let Some((src, dst)) = op.copy else {
-                continue;
-            };
-            let (src, dst) = (self.find(src), self.find(dst));
-            if !is_spilled(src) || !is_spilled(dst) {
-                continue;
-            }
-            let (a, b) = (shared[src], shared[dst]);
-            if a == b {
-                continue;
-            }
-            let group =
-                |node| members.get(&node).cloned().unwrap_or(vec![node]);
-            let (group_a, group_b) = (group(a), group(b));
-            let apart = group_a
-                .iter()
-                .all(|x| group_b.iter().all(|y| !graph.edges[*x].contains(y)));
-            if !apart {
-                continue;
-            }
-            for node in &group_b {
-                shared[*node] = a;
-            }
-            members.remove(&b);
-            members.insert(a, [group_a, group_b].concat());
-        }
-
-        shared
     }
 
     // What each node is copied to or from.
@@ -501,22 +514,34 @@ impl Graph {
             regs.clone().map(|reg| (reg, reg)).collect();
 
         for node in order.into_iter().rev() {
-            let used: Vec<NodeId> = self.edges[node]
-                .iter()
-                .filter_map(|neighbour| chosen.get(neighbour).copied())
-                .collect();
-            // If it's copied to or from something, that does nothing if they're in
-            // the same register.
-            let reg = copies[node]
-                .iter()
-                .filter_map(|other| chosen.get(other).copied())
-                .chain(regs.clone())
-                .find(|reg| !used.contains(reg));
+            let reg =
+                self.first_free(node, regs.clone(), &copies[node], &chosen);
             if let Some(reg) = reg {
                 chosen.insert(node, reg);
             }
         }
 
         chosen
+    }
+
+    // Finds the first place which has nothing in it that's needed at the same time as
+    // a node. The places of what it's copied to or from are tried before any others,
+    // since the copies then do nothing.
+    fn first_free(
+        &self,
+        node: NodeId,
+        places: impl Iterator<Item = usize>,
+        copies: &[NodeId],
+        chosen: &HashMap<NodeId, usize>,
+    ) -> Option<usize> {
+        let used: Vec<usize> = self.edges[node]
+            .iter()
+            .filter_map(|neighbour| chosen.get(neighbour).copied())
+            .collect();
+        copies
+            .iter()
+            .filter_map(|other| chosen.get(other).copied())
+            .chain(places)
+            .find(|place| !used.contains(place))
     }
 }
