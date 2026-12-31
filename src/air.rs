@@ -31,6 +31,7 @@ pub mod block_order;
 mod cfg;
 mod generate;
 pub mod inline;
+pub mod maths;
 pub mod optimise;
 pub mod rotate;
 pub mod ssa;
@@ -96,6 +97,8 @@ pub enum UnaryOp {
     Truncate,
     Complement,
     Negate,
+    // Clears the sign of a floating point number.
+    Absolute,
     Not,
 }
 

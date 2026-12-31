@@ -1176,6 +1176,10 @@ impl<'a> MirGenerator<'a> {
             UnaryOp::FpToInt => self.fp_to_int(&ty, src, dst),
             UnaryOp::FpToFp => self.fp_to_fp(src, dst),
             UnaryOp::IntToFp => self.int_to_fp(src, dst),
+            UnaryOp::Absolute => {
+                let value = self.value(src);
+                self.emit_to(dst, |dst| Op::FpAbs(dst, value, size_of(&ty)));
+            }
             UnaryOp::Not => unreachable!(),
         }
     }

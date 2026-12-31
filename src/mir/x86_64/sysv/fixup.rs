@@ -262,7 +262,8 @@ impl Fixup<'_> {
 
     fn fp_arithmetic(&mut self, op: Binary, src: OperandId, dst: OperandId) {
         // This would need a memory operand to be 16 byte aligned.
-        let is_needed = op == Binary::XorFp && self.operands.is_memory(src);
+        let is_needed = matches!(op, Binary::XorFp | Binary::AndFp)
+            && self.operands.is_memory(src);
         let src = self.load_if(is_needed, src, Xmm14);
         let reg = self.load_if(self.operands.is_memory(dst), dst, Xmm15);
         self.binary(op, src, reg);
@@ -445,6 +446,7 @@ impl Fixup<'_> {
                 | Binary::MulFp
                 | Binary::DivFp
                 | Binary::XorFp
+                | Binary::AndFp
                 | Binary::CmpFp => self.fp_arithmetic(op, src, dst),
             },
             Op::Cmov(cond, src, dst) => {

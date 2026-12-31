@@ -30,7 +30,7 @@ use std::process::Command;
 
 use crate::abi::set_abi;
 use crate::air::optimise::{Optimisations, optimise};
-use crate::air::{self, block_order, inline, rotate, ssa};
+use crate::air::{self, block_order, inline, maths, rotate, ssa};
 use crate::errors::Error;
 use crate::expr::Folder;
 use crate::jumps::check_jumps;
@@ -105,6 +105,8 @@ Options:
   -O1                Enable the optimisations below, other than
                      --inline-longer-functions
   -O2                Enable all of the optimisations below
+  --use-maths-instructions
+                     Use an instruction instead of calling fabs
   --inline-functions Put short functions where they're called, unless -g is
                      used
   --inline-longer-functions
@@ -466,6 +468,9 @@ fn codegen(files: &[PathBuf], config: &Config) {
         let preprocessor = config.debug.then_some(&source.preprocessor);
         let inlines = config.optimise.inlines();
         let mut ir = air::generate(&stage, preprocessor, inlines);
+        if config.optimise.use_maths_instructions {
+            maths::run(&mut ir);
+        }
         if inlines {
             inline::run(
                 &mut ir,

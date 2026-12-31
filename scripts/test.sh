@@ -55,7 +55,7 @@ check_programs() {
 # Each optimisation has to work without the others.
 check_each_optimisation() {
     local option
-    for option in --inline-functions --inline-longer-functions --rotate-loops --fold-constants \
+    for option in --use-maths-instructions --inline-functions --inline-longer-functions --rotate-loops --fold-constants \
         --simplify-arithmetic \
         --eliminate-unreachable-code --split-structs \
         --eliminate-common-subexpressions \

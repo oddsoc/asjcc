@@ -67,7 +67,8 @@ macro_rules! optimisations {
 }
 
 optimisations! {
-    // This is done before the others, by air::inline.
+    // These are done before the others, by air::maths and air::inline.
+    use_maths_instructions,
     inline_functions,
     inline_longer_functions,
     rotate_loops,

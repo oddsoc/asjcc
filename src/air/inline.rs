@@ -70,7 +70,7 @@ impl Function {
     }
 }
 
-fn called_name(air: &AirArena, func: AirId) -> Option<&str> {
+pub fn called_name(air: &AirArena, func: AirId) -> Option<&str> {
     match &air[func] {
         Air::Operand(Operand::Sym(ty, name)) if is_function_type(ty) => {
             Some(name)

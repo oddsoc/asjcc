@@ -222,6 +222,7 @@ gdb ./prog
 | `-O0` | Don't optimise, which is the default. |
 | `-O1` | Enable the optimisations below, other than `--inline-longer-functions`, which makes programs larger and slower to compile. |
 | `-O2` | Enable all of the optimisations below. |
+| `--use-maths-instructions` | Use an instruction instead of calling `fabs` or `fabsf`. |
 | `--inline-functions` | Put short functions where they're called, and remove any `static` ones which aren't needed. This does nothing with `-g`. |
 | `--inline-longer-functions` | Do the same for longer functions if they're called in a loop, and put copies of functions which call themselves in themselves. |
 | `--rotate-loops` | Test whether a loop carries on at the end of it, so there's one jump each time round and not two. |

@@ -727,6 +727,10 @@ Better knowledge of what pointers point at would help several passes at once.
 
 SQLite has been the main way of measuring, as it's a large program with many kinds of code. An optimisation is also kept if it clearly helps some other kind of program, even if SQLite doesn't get any faster. Loops over arrays are the main example: SQLite has few of them, and other programs do little else.
 
+### Maths functions
+
+`src/air/maths.rs` uses an instruction in place of calls to `fabs` and `fabsf`. It goes before inlining, since a function which only has an instruction in it is more likely to be short enough. If the program defines a function with one of those names, or declares it with other types, the call is left alone. `fabsl` still makes a call.
+
 ### Inlining
 
 `src/air/inline.rs` (`--inline-functions`) puts a copy of a function where it's called. The copy has variables and labels of its own. The arguments are copied to its parameters, and each `return` becomes a copy to the result and a jump to the end. As SSA form hasn't been built yet, it doesn't matter that these can be set more than once, and there are no phis to look after. The later passes remove the copies.
