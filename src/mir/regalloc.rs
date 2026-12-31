@@ -24,6 +24,7 @@
 // Chooses which registers values are kept in, whatever the registers are.
 
 use std::collections::{BTreeSet, HashMap};
+use std::ops::Range;
 
 use crate::bitset::BitSet;
 use crate::flow::{self, Block, Flow};
@@ -53,8 +54,13 @@ impl<R: Copy + PartialEq> Registers<R> {
         self.int.len() + self.fp.len()
     }
 
-    fn count(&self, is_fp: bool) -> usize {
-        if is_fp { self.fp.len() } else { self.int.len() }
+    // The nodes of one kind of register.
+    fn range(&self, is_fp: bool) -> Range<NodeId> {
+        if is_fp {
+            self.int.len()..self.len()
+        } else {
+            0..self.int.len()
+        }
     }
 
     fn reg(&self, node: NodeId) -> Option<R> {
@@ -149,20 +155,15 @@ pub fn allocate<R: Copy + PartialEq>(
             && nr_merged[node] == 1
     };
     let costs = func.spill_costs();
+    let copies = func.copies();
     let mut chosen: HashMap<NodeId, NodeId> = HashMap::new();
 
     for is_fp in [false, true] {
-        let nodes: Vec<NodeId> = (0..func.merged.len())
+        let nodes: Vec<NodeId> = (regs.len()..func.merged.len())
             .filter(|n| func.find(*n) == *n)
             .filter(|n| func.is_fp(*n) == is_fp)
             .collect();
-        let colours = graph.colour(regs, &nodes, &costs);
-        let by_colour: HashMap<usize, NodeId> = nodes
-            .iter()
-            .filter(|node| **node < regs.len())
-            .filter_map(|node| Some((*colours.get(node)?, *node)))
-            .collect();
-        chosen.extend(colours.iter().map(|(n, c)| (*n, by_colour[c])));
+        chosen.extend(graph.colour(regs.range(is_fp), &nodes, &costs, &copies));
     }
 
     // What can be made again isn't worth saving a register for unless it's used
@@ -286,7 +287,7 @@ impl<R: Copy + PartialEq> Function<'_, R> {
                 continue;
             }
 
-            let nr_colours = self.regs.count(self.is_fp(src));
+            let nr_colours = self.regs.range(self.is_fp(src)).len();
             let keep_src = src < self.regs.len()
                 || (dst >= self.regs.len()
                     && graph.edges[src].len() > graph.edges[dst].len());
@@ -358,6 +359,17 @@ impl<R: Copy + PartialEq> Function<'_, R> {
         }
 
         shared
+    }
+
+    // What each node is copied to or from.
+    fn copies(&self) -> Vec<Vec<NodeId>> {
+        let mut copies = vec![Vec::new(); self.merged.len()];
+        for (src, dst) in self.ops.iter().filter_map(|op| op.copy) {
+            let (src, dst) = (self.find(src), self.find(dst));
+            copies[src].push(dst);
+            copies[dst].push(src);
+        }
+        copies
     }
 
     // How often each node is likely to be used, if every loop goes round a few
@@ -437,14 +449,13 @@ impl Graph {
     }
 
     // Picks a register for as many nodes as possible.
-    fn colour<R: Copy + PartialEq>(
+    fn colour(
         &self,
-        regs: &Registers<R>,
+        regs: Range<NodeId>,
         nodes: &[NodeId],
         costs: &[usize],
-    ) -> HashMap<NodeId, usize> {
-        let nr_colours =
-            nodes.iter().filter(|node| **node < regs.len()).count();
+        copies: &[Vec<NodeId>],
+    ) -> HashMap<NodeId, NodeId> {
         let mut degrees: HashMap<NodeId, usize> = nodes
             .iter()
             .map(|node| (*node, self.edges[*node].len()))
@@ -453,7 +464,7 @@ impl Graph {
         let mut easy: Vec<NodeId> = nodes
             .iter()
             .copied()
-            .filter(|node| degrees[node] < nr_colours)
+            .filter(|node| degrees[node] < regs.len())
             .collect();
         let mut order = Vec::with_capacity(nodes.len());
 
@@ -464,7 +475,6 @@ impl Graph {
                 remaining
                     .iter()
                     .copied()
-                    .filter(|node| *node >= regs.len())
                     .min_by(|a, b| {
                         let a_cost = costs[*a] as f64 / degrees[a] as f64;
                         let b_cost = costs[*b] as f64 / degrees[b] as f64;
@@ -477,35 +487,36 @@ impl Graph {
             order.push(node);
 
             for neighbour in &self.edges[node] {
-                let degree = degrees.get_mut(neighbour).unwrap();
+                let Some(degree) = degrees.get_mut(neighbour) else {
+                    continue;
+                };
                 *degree -= 1;
-                if *degree + 1 == nr_colours && remaining.contains(neighbour) {
+                if *degree + 1 == regs.len() && remaining.contains(neighbour) {
                     easy.push(*neighbour);
                 }
             }
         }
 
-        let mut colours: HashMap<NodeId, usize> = HashMap::new();
+        let mut chosen: HashMap<NodeId, NodeId> =
+            regs.clone().map(|reg| (reg, reg)).collect();
 
         for node in order.into_iter().rev() {
-            let used: Vec<usize> = self.edges[node]
+            let used: Vec<NodeId> = self.edges[node]
                 .iter()
-                .filter_map(|neighbour| colours.get(neighbour).copied())
+                .filter_map(|neighbour| chosen.get(neighbour).copied())
                 .collect();
-            let mut free = (0..nr_colours).filter(|c| !used.contains(c));
-
-            // Keep apart the registers which would have to be saved, so that
-            // the others get used first.
-            let colour = if regs.is_callee_saved(node) {
-                free.next_back()
-            } else {
-                free.next()
-            };
-            if let Some(colour) = colour {
-                colours.insert(node, colour);
+            // If it's copied to or from something, that does nothing if they're in
+            // the same register.
+            let reg = copies[node]
+                .iter()
+                .filter_map(|other| chosen.get(other).copied())
+                .chain(regs.clone())
+                .find(|reg| !used.contains(reg));
+            if let Some(reg) = reg {
+                chosen.insert(node, reg);
             }
         }
 
-        colours
+        chosen
     }
 }

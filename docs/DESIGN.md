@@ -1184,7 +1184,9 @@ Counting each use by how often its block is guessed to run was tried too, worked
 
 Then they're put back in reverse order, and each is given a register that none of its neighbours has. If there isn't one, it goes on the stack. Something which looked too hard may still be lucky, as its neighbours can have shared registers.
 
-Registers that would have to be saved are chosen last, so a small function usually doesn't save any.
+If a node is copied to or from one which already has a register, that's the first to be tried, since the copy then does nothing. Merging the two would have done the same, but wasn't sure to be safe. SQLite ran a quarter fewer copies between registers with this on x86-64, and a third fewer on RISC-V. It was 0.9% faster on x86-64.
+
+Otherwise, registers that would have to be saved are chosen last, so a small function usually doesn't save any.
 
 ### One pass
 
