@@ -28,6 +28,26 @@ use crate::flow::{self, Flow};
 
 pub use crate::flow::{Block, immediate_dominators};
 
+// Functions which can return again after something else is called. Some have names
+// which start with underscores as well.
+const RETURNS_TWICE: [&str; 5] =
+    ["setjmp", "sigsetjmp", "savectx", "vfork", "getcontext"];
+
+pub fn returns_twice(air: &AirArena, func: AirId) -> bool {
+    matches!(&air[func],
+        Air::Operand(Operand::Sym(_, name))
+            if RETURNS_TWICE.contains(&name.trim_start_matches('_')))
+}
+
+// Whether a function calls one of those, so that it can go back to there from any
+// call after it. Blocks don't show this.
+pub fn can_go_back(air: &AirArena, body: &[AirId]) -> bool {
+    air.ops(body).any(|op| match op {
+        Op::Call { func, .. } => returns_twice(air, *func),
+        _ => false,
+    })
+}
+
 pub fn jump_targets(air: &AirArena, id: AirId) -> Vec<usize> {
     let labels = air.op(id).map(|op| op.jump_labels()).unwrap_or_default();
     labels.into_iter().filter_map(|id| air.label(id)).collect()

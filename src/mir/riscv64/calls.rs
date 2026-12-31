@@ -26,8 +26,10 @@
 use super::lower::{MirGenerator, Place, is_in_memory};
 use super::mir::*;
 use crate::abi::abi;
+use crate::air::cfg::returns_twice;
 use crate::air::{self, Air, AirId};
 use crate::mir::lower::Lower;
+use crate::mir::switches::new_label;
 use crate::types::{
     BitField, TypeKind, TypeRef, alignment_of, as_base_type, has_pointer,
     is_fp_type, is_function_type, is_in_parts, is_scalar_type, is_signed,
@@ -571,6 +573,11 @@ impl MirGenerator<'_> {
             && (assigner.stack != 0 || nr_named.is_some()))
         .then(|| assigner.stack.next_multiple_of(16));
         self.emit(Op::Call(callee, used, stack_args));
+        if returns_twice(self.air, func) {
+            let label = new_label(&mut self.next_label);
+            self.emit_label(label);
+            self.func.returned_to.push(label);
+        }
 
         if result.is_none()
             && let Some(dst) = dst

@@ -28,7 +28,7 @@ use crate::symtab::*;
 use crate::types::*;
 
 pub mod block_order;
-mod cfg;
+pub mod cfg;
 mod generate;
 pub mod inline;
 pub mod maths;

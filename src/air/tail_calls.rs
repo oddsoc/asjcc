@@ -130,7 +130,8 @@ fn is_last(
 pub fn run(stage: &mut AirStage, is_purecap: bool) {
     ssa::remove_phis(stage);
     stage.air.update_functions(|air, _, body| {
-        if shares_stack(air, body) {
+        // Going back to one of its own calls needs the frame too.
+        if shares_stack(air, body) || cfg::can_go_back(air, body) {
             return;
         }
         let labels: HashMap<usize, usize> = body

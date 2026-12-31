@@ -367,6 +367,9 @@ pub struct Function {
     // Where the values which didn't get a register are, from rbp. Nothing else
     // can change them, as their addresses are never taken.
     pub spill_slots: HashSet<i32>,
+    // Labels after calls to setjmp and others like it, which any call after them could
+    // go back to.
+    pub returned_to: Vec<usize>,
     pub pseudos: Vec<Pseudo>,
     pub operands: Operands,
     pub code: Vec<Inst>,

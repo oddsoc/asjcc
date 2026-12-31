@@ -190,6 +190,9 @@ fn find_remakeable(func: &Function) -> HashMap<usize, Op> {
 pub fn allocate(func: &mut Function) -> Vec<Place> {
     let mut remakeable = find_remakeable(func);
     let code = func.code.iter().map(|inst| match inst {
+        Inst::Op(op @ Op::Call(..)) if !func.returned_to.is_empty() => {
+            (op_info(op), Flow::Jump(func.returned_to.clone(), true))
+        }
         Inst::Op(op) => (op_info(op), flow_of(inst)),
         _ => (OpInfo::default(), flow_of(inst)),
     });

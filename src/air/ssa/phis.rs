@@ -351,8 +351,12 @@ fn remove_from_function(
     let live = find_live(air, body, &vars, &blocks);
     let mut names = Names::new(vars.len(), in_phis);
     names.find_conflicts(air, params, body, &vars, &blocks, &live);
-    for (dst, src) in pairs {
-        names.merge(dst, src);
+    // If this goes back to an earlier call, what was needed then has to be as it was,
+    // so nothing else can have its name. The register allocator can still merge them.
+    if !cfg::can_go_back(air, body) {
+        for (dst, src) in pairs {
+            names.merge(dst, src);
+        }
     }
 
     let mut remover = PhiRemover { air, vars, names };

@@ -258,6 +258,9 @@ pub fn allocate(func: &mut Function, may_free_rbp: bool) {
                 Op::JmpIndirect(_, labels) => Flow::Jump(labels.clone(), false),
                 Op::Jcc(_, label) => Flow::Jump(vec![*label], true),
                 Op::TailCall(..) | Op::Ret(_) => Flow::Jump(Vec::new(), false),
+                Op::Call(..) if !func.returned_to.is_empty() => {
+                    Flow::Jump(func.returned_to.clone(), true)
+                }
                 _ => Flow::Next,
             };
             (func.op_info(op), next)

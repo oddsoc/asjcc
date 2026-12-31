@@ -1032,6 +1032,7 @@ By then the frame has gone, so nothing in it can be needed. A call is left alone
 - an argument isn't a scalar, or there might not be a register for it. The limits are the same for every target, other than variadic calls with capabilities, which always use the stack.
 - the result isn't what this function returns, or has a different type.
 - it's to something like `abort`, where a debugger is likely to be asked how it got there.
+- the function calls `setjmp` or something like it, as `longjmp` would then go back to a frame which has gone.
 
 A pointer to the function has to be in a register which undoing the frame doesn't change, so it's copied to `r11`, or to `t1` on RISC-V.
 
@@ -1162,6 +1163,8 @@ Linear scan is the usual alternative. It's faster and shorter, and needs no grap
 Real registers and pseudo registers are both nodes. Two nodes have an edge between them if they're needed at the same time, and can't share a register. Integer and floating point nodes never have edges between them, so the two kinds are coloured separately.
 
 Instructions that insist on certain registers don't need any special handling. A call writes every register that it's allowed to overwrite, so anything needed after the call has an edge to all of those and ends up somewhere safe. A division on x86-64 reads and writes `rax` and `rdx`, with the same effect.
+
+`setjmp` can return again, after something called later on calls `longjmp`. Any variable which hasn't changed in between has to be as it was, even if it's no longer needed by the code which made that call, so nothing else can have been put in its place. In a function which calls `setjmp`, or one of a few others like it, the backend says that whatever comes after any call could be what comes after `setjmp` instead. What's needed there is then needed at each call too. Blocks of AIR don't show this, so in those functions [leaving SSA form](#leaving-ssa-form) doesn't merge anything, and leaves it all to the allocator.
 
 ### Merging copies
 

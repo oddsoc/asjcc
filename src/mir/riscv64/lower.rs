@@ -113,7 +113,7 @@ pub struct MirGenerator<'a> {
     // The function being made.
     pub func: Function,
     pub state: FunctionState,
-    next_label: usize,
+    pub next_label: usize,
     tables: Tables,
     debug: Option<DebugInfo>,
 }

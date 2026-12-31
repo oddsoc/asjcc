@@ -432,6 +432,9 @@ pub struct Function {
     pub word: usize,
     // The registers to put back at the end, and where they're kept.
     pub saved: Vec<(Reg, i64)>,
+    // Labels after calls to setjmp and others like it, which any call after them could
+    // go back to.
+    pub returned_to: Vec<usize>,
 }
 
 pub type Object = data::Object<Function>;

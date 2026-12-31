@@ -27,6 +27,7 @@ use super::lower::MirGenerator;
 use super::mir::Register::*;
 use super::mir::*;
 use crate::abi::{STACK_ALIGNMENT, abi};
+use crate::air::cfg::returns_twice;
 use crate::air::{self, Air, AirId};
 use crate::mir::lower::Lower;
 use crate::mir::switches::new_label;
@@ -378,6 +379,11 @@ impl MirGenerator<'_> {
 
         if stack_end > 0 {
             self.emit(Op::PopBytes(stack_end));
+        }
+        if returns_twice(self.air, func) {
+            let label = new_label(&mut self.next_label);
+            self.emit_label(label);
+            self.func.returned_to.push(label);
         }
 
         let nr_x87 = nr_returned_x87(ty);
