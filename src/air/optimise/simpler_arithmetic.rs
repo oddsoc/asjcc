@@ -28,12 +28,18 @@ use super::{Vars, is_interchangeable, is_volatile_access};
 use crate::air::*;
 use crate::ast::BinaryOp;
 
+// The furthest which a constant can be from the rest of an address, in bytes. On CHERI
+// a pointer can't be used again if it's gone too far outside what it points into.
+const MAX_OFFSET: u64 = 2047;
+
 struct Simplifier<'a> {
     air: &'a mut AirArena,
     body: Vec<AirId>,
     vars: &'a Vars,
     // The instruction which sets each value.
     set_by: Vec<Option<AirId>>,
+    // Which values are only used to find something in an array.
+    is_index: Vec<bool>,
 }
 
 impl Simplifier<'_> {
@@ -234,6 +240,82 @@ impl Simplifier<'_> {
         true
     }
 
+    // Adds the constant part of an index last, since that can be done as part of using
+    // the address. What's before it might then be the same for other elements.
+    fn split_index(
+        &mut self,
+        lhs: AirId,
+        rhs: AirId,
+        scale: usize,
+        dst: AirId,
+    ) -> bool {
+        let is_index = |id: AirId| {
+            self.vars
+                .value(id)
+                .is_some_and(|var| self.is_index.get(var) == Some(&true))
+        };
+        // Adding to an int is only the same afterwards if it can't wrap round.
+        let (sum, extends) = match self.setter(rhs) {
+            Some(Op::Unary {
+                op: UnaryOp::SignExt,
+                src,
+                ..
+            }) => (src, true),
+            _ => (rhs, false),
+        };
+        let Some(Op::Binary {
+            op,
+            ty,
+            lhs: index,
+            rhs: constant,
+            ..
+        }) = self.setter(sum)
+        else {
+            return false;
+        };
+        let can_wrap = size_of(&ty) != 8
+            && !(extends && size_of(&ty) == 4 && is_signed(&ty));
+        if is_fp_type(&ty) || can_wrap || !is_index(rhs) || !is_index(sum) {
+            return false;
+        }
+        let Some(constant) = int_constant(self.air, constant) else {
+            return false;
+        };
+        let constant = match op {
+            BinaryOp::Add => constant as i64,
+            BinaryOp::Subtract => (constant as i64).wrapping_neg(),
+            _ => return false,
+        };
+        let Some(off) = constant
+            .checked_mul(scale as i64)
+            .filter(|off| off.unsigned_abs() <= MAX_OFFSET)
+        else {
+            return false;
+        };
+
+        let index = if extends {
+            let long = self.air.new_var_like(rhs, "index");
+            self.emit(Op::Unary {
+                op: UnaryOp::SignExt,
+                src: index,
+                dst: long,
+            });
+            long
+        } else {
+            index
+        };
+        let elem = self.air.new_var_like(dst, "elem");
+        self.emit(Op::AddPtr {
+            lhs,
+            rhs: index,
+            scale,
+            dst: elem,
+        });
+        let add = self.air.new_offset(elem, off, dst);
+        self.body.push(add);
+        true
+    }
+
     // Does the same as an instruction in a simpler way, if there is one.
     fn replace(&mut self, id: AirId) -> bool {
         let op = self
@@ -252,6 +334,12 @@ impl Simplifier<'_> {
                 rhs,
                 dst,
             }) => (op, ty, lhs, rhs, dst),
+            Some(Op::AddPtr {
+                lhs,
+                rhs,
+                scale,
+                dst,
+            }) => return self.split_index(lhs, rhs, scale, dst),
             _ => return false,
         };
         if is_fp_type(&ty) || !matches!(size_of(&ty), 4 | 8) {
@@ -283,6 +371,35 @@ impl Simplifier<'_> {
     }
 }
 
+// Finds which values are only used as an index, or are extended for that.
+fn find_indices(air: &AirArena, body: &[AirId], vars: &Vars) -> Vec<bool> {
+    let mut is_index = vec![true; vars.len()];
+    let mut extended = Vec::new();
+    for op in air.ops(body) {
+        let others = match op {
+            Op::AddPtr { lhs, .. } => vec![*lhs],
+            Op::Unary {
+                op: UnaryOp::SignExt,
+                src,
+                dst,
+            } => {
+                extended.push((*src, *dst));
+                Vec::new()
+            }
+            op => op.sources(),
+        };
+        for var in others.into_iter().filter_map(|id| vars.get(id)) {
+            is_index[var] = false;
+        }
+    }
+    for (src, dst) in extended {
+        if let (Some(src), Some(dst)) = (vars.get(src), vars.get(dst)) {
+            is_index[src] &= is_index[dst];
+        }
+    }
+    is_index
+}
+
 // This makes new variables if it changes anything.
 pub(super) fn run(
     air: &mut AirArena,
@@ -291,6 +408,7 @@ pub(super) fn run(
 ) -> bool {
     let mut simplifier = Simplifier {
         set_by: vars.setters(air, body),
+        is_index: find_indices(air, body, vars),
         vars,
         air,
         body: Vec::with_capacity(body.len()),

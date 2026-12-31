@@ -820,6 +820,12 @@ A constant on the left of something like `2 + x` is moved to the right, so that 
 
 Two operations which undo each other, such as `~~x`, become a copy. `!!x` is the same as `x != 0`, and `!(x < y)` is the same as `x >= y`, so each only takes one comparison. For floating point that's only done with `==` and `!=`, since `x < y` and `x >= y` are both false if either is a NaN.
 
+The constant in an index such as `a[i - 1]` is added after the rest, as if it were `(a + i) - 1`. An instruction which uses the address can do that by itself, and `a[i]` and `a[i + 1]` then have a part which is the same and only has to be worked out once. There are limits:
+
+- An `unsigned int` could wrap round, and then `i + 1` as an index isn't the same as adding 1 afterwards. An `int` can't, and a 64-bit index wraps in the same way as the address.
+- If the sum is used for anything else it has to be worked out anyway, so `a[++i]` stays as it is.
+- The constant is at most 2047 bytes. The address without it could be outside the array, and on CHERI it can't be far outside.
+
 Floating point is otherwise left alone. `x + 0.0` isn't always `x`, since it turns negative zero into zero.
 
 Dividing by any other positive constant becomes a multiplication by its reciprocal, scaled up by a power of two, and then a shift down. The multiplier is rounded up, and has enough bits that the error never reaches the result. A remainder takes away the quotient times the divisor from the original number. This is in `simpler_arithmetic/division.rs`, and follows the method published by Granlund and Montgomery:
