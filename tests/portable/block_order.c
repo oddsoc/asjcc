@@ -118,6 +118,41 @@ int last_negative(const int *values, int n) {
     return found;
 }
 
+/* These have jumps to other jumps, and some which never get anywhere. */
+int jumps(int x, int stop) {
+    int total = 0;
+    if (x == 12345)
+        for (;;) {}
+    if (x == 12346) {
+    here:
+        goto there;
+    there:
+        goto here;
+    }
+    for (int i = 0; i < 20; i++) {
+        if (i == stop)
+            break;
+        if (i & 1) {
+            if (x > 5)
+                continue;
+            else
+                goto next;
+        }
+        switch (i) {
+        case 2: continue;
+        case 4: goto next;
+        case 6: goto done;
+        default: break;
+        }
+        total += i;
+        continue;
+    next:
+        total += 100;
+    }
+done:
+    return total;
+}
+
 int main(void) {
     struct node c = {0, 30}, b = {&c, 20}, a = {&b, 10};
     struct node bad = {&a, -5}, stop = {&a, 1000};
@@ -151,6 +186,8 @@ int main(void) {
         return 12;
     if (is_null(&x, &x) != 2 || is_null(0, &x) != 1 || is_null(&x, 0) != 0)
         return 13;
+    if (jumps(6, 30) != 100 || jumps(1, 30) != 400 || jumps(1, 3) != 100)
+        return 15;
     if (last_negative(values, 6) != 3 || last_negative(values, 1) != -1)
         return 14;
     return 0;

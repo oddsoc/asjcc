@@ -31,7 +31,7 @@
 // that can add are put in a good place too.
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::air::cfg::{self, Block};
 use crate::air::ssa;
@@ -484,9 +484,94 @@ fn reorder(
         .collect()
 }
 
+// The place in some code after any labels and line numbers.
+fn skip_meta(air: &AirArena, body: &[AirId], pos: usize) -> usize {
+    let is_meta = |id: &&AirId| matches!(air[**id], Air::Meta(_));
+    pos + body[pos..].iter().take_while(is_meta).count()
+}
+
+// Where each label leads to, if all that's there is a jump to somewhere else.
+fn find_destinations(air: &AirArena, body: &[AirId]) -> HashMap<usize, AirId> {
+    let mut next = HashMap::new();
+    for (pos, id) in body.iter().enumerate() {
+        if let Some(label) = air.label(*id)
+            && let Some(op) = body.get(skip_meta(air, body, pos))
+            && let Some(Op::Jump(to)) = air.op(*op)
+        {
+            next.insert(label, *to);
+        }
+    }
+
+    let last = |first: AirId| {
+        let mut seen = HashSet::new();
+        let mut to = first;
+        while let Some(after) = air.label(to).and_then(|to| next.get(&to)) {
+            // An empty loop never gets anywhere.
+            if !seen.insert(to) {
+                return first;
+            }
+            to = *after;
+        }
+        to
+    };
+    next.iter().map(|(label, to)| (*label, last(*to))).collect()
+}
+
+// Makes everything jump straight to where it ends up, without going through blocks
+// which only jump somewhere else.
+fn shorten_jumps(air: &mut AirArena, body: &mut Vec<AirId>) {
+    let destinations = find_destinations(air, body);
+    for id in body.iter() {
+        let new_labels: Vec<Option<AirId>> = cfg::jump_targets(air, *id)
+            .iter()
+            .map(|label| destinations.get(label).copied())
+            .collect();
+        let Some(op) = air.op_mut(*id) else {
+            continue;
+        };
+        for (label, new_label) in
+            op.jump_labels_mut().into_iter().zip(new_labels)
+        {
+            *label = new_label.unwrap_or(*label);
+        }
+    }
+
+    cfg::remove_unreachable_blocks(air, body);
+    cfg::remove_useless_labels(air, body);
+    turn_round_jumps(air, body);
+    cfg::remove_useless_labels(air, body);
+}
+
+// Makes a conditional jump which only goes past another one do that jump instead.
+fn turn_round_jumps(air: &mut AirArena, body: &mut Vec<AirId>) {
+    let mut removed = HashSet::new();
+    for pos in 0..body.len() {
+        let Some(Op::JumpIf { expr, when, label }) = air.op(body[pos]) else {
+            continue;
+        };
+        let (expr, when, past) = (*expr, !*when, air.label(*label));
+        let next = skip_meta(air, body, pos + 1);
+        let is_reached = body[pos + 1..next]
+            .iter()
+            .any(|id| air.label(*id).is_some());
+        let Some(Op::Jump(label)) = body.get(next).and_then(|id| air.op(*id))
+        else {
+            continue;
+        };
+        let label = *label;
+        let after = next + 1..skip_meta(air, body, next + 1);
+        if !is_reached && body[after].iter().any(|id| air.label(*id) == past) {
+            body[pos] = air.new_op(Op::JumpIf { expr, when, label });
+            removed.insert(body[next]);
+        }
+    }
+    body.retain(|id| !removed.contains(id));
+}
+
 pub fn run(stage: &mut AirStage) {
     ssa::remove_phis(stage);
     stage.air.update_functions(|air, _, body| {
+        shorten_jumps(air, body);
         let blocks = cfg::build(air, body);
         // Nothing could go after a block which runs off the end of the function.
         // Functions always end with a return, so this is only to make sure.

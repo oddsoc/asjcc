@@ -1024,6 +1024,8 @@ A few things stop it from making the code worse:
 - Moving a block away from the one before it means jumping there and then back. That costs more than the jump it saves unless the block runs less than about 30% of the time, so the way into a block from the one before it counts for two and a half times as much. A block which returns doesn't need to jump back, and doesn't get this.
 - When nothing is known, the order stays as it was, which is the order of the source.
 
+Before any of that, a jump to a block which only jumps somewhere else goes straight there, and a conditional jump over an unconditional one is turned round so that one is enough. `if (x) break;` makes both of these.
+
 It's done after the phis have been removed, unlike the other passes. Taking them out can add blocks of copies on the way from one block to another, and those go at the end of the function, which needs two jumps on the way through. This puts them where they're needed.
 
 With it, SQLite is 1% to 2% faster and 1% larger, and has 2% fewer unconditional jumps. Taking out the guesses, one kind at a time or all at once, made no difference that could be measured, so it isn't clear which part of this helps most. They're kept because they're cheap and other programs may depend more on them. Turning off the same thing in `gcc -O2` makes its SQLite 5% to 6% slower, but its code has fewer other costs for this to be a part of. A guess that a block which makes a call is unlikely was tried too, as Ball and Larus suggest, and made no difference, so it was left out.
