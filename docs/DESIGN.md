@@ -1660,8 +1660,7 @@ What the generated code can't do:
 What the optimiser and backends could do better, roughly in order of how much it would be likely to help:
 
 - Use what was last stored in one round of a loop in the next, instead of loading it again. That's safe even if another pointer could overlap it, unlike a [running total](#running-totals).
-- Fold constants into an index, so that `a[i - 1]` is a single load. Now it takes three instructions to make the address.
-- Use the instruction for `sqrt`. Tidy up arithmetic on values which are on the stack, which can store and load the same value several times.
+- Tidy up arithmetic on values which are on the stack, which can store and load the same value several times.
 - Unroll loops and use vector instructions. This halves the time for multiplying matrices, and is a lot of work.
 - Know more about which pointers can be equal, and look for common subexpressions in more than one block. Turning either of these off in gcc made SQLite about 1% slower at most, so they matter less than they might seem to.
 - Move values in and out of registers part of the way through a function.
