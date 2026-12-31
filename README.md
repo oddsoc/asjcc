@@ -237,6 +237,7 @@ gdb ./prog
 | `--keep-running-totals` | Keep what a loop changes in memory in a register until the loop ends. |
 | `--eliminate-dead-stores` | Remove instructions whose results are never used. |
 | `--step-addresses` | Move a pointer on each time round a loop, rather than multiplying to find where it should be. |
+| `--combine-range-checks` | Find whether a number is in a range with one comparison instead of two. |
 | `--use-conditional-moves` | Choose between two values without a branch, on x86-64. |
 | `--reorder-blocks` | Put what's likely to run next after each branch, and what's unlikely to run at all at the end of the function. This does nothing with `-g`. |
 | `--shorten-instructions` | Use smaller x86-64 instructions which do the same thing. |

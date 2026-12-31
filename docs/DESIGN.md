@@ -709,7 +709,7 @@ The optimiser works on AIR in SSA form and leaves it in SSA form. It's off by de
 9. [running totals](#running-totals) (`--keep-running-totals`)
 10. [dead stores](#dead-stores) (`--eliminate-dead-stores`)
 
-When there's nothing left for those to do, [addresses are stepped](#stepped-addresses) (`--step-addresses`), and if that changes anything they all go again. Last of all, short branches become [conditional moves](#conditional-moves) (`--use-conditional-moves`). Once the phis have been taken out, the blocks are [put in order](#ordering-blocks) (`--reorder-blocks`). The x86-64 backend also has [shorter instructions](#shorter-instructions) (`--shorten-instructions`).
+When there's nothing left for those to do, [addresses are stepped](#stepped-addresses) (`--step-addresses`), and if that changes anything they all go again. Last of all, [range checks are combined](#range-checks) (`--combine-range-checks`), and short branches become [conditional moves](#conditional-moves) (`--use-conditional-moves`). Once the phis have been taken out, the blocks are [put in order](#ordering-blocks) (`--reorder-blocks`). The x86-64 backend also has [shorter instructions](#shorter-instructions) (`--shorten-instructions`).
 
 They feed each other. Copy propagation puts a constant into a comparison, folding decides a jump with it, the code that can't be reached goes away, and then the stores it was reading are dead.
 
@@ -971,6 +971,12 @@ It also has to be one which is used every time round. On CHERI, a pointer that g
 The counter stays even if nothing but the test uses it. Comparing the pointer with where it will end up would save an instruction and a register.
 
 This goes after the others because it hides which variable a pointer is to, and running totals need to know that.
+
+### Range checks
+
+`c >= '0' && c <= '9'` has two comparisons and two branches. `src/air/optimise/range_checks.rs` makes it `(unsigned)c - '0' <= 9`, as anything less than `'0'` wraps round to a large number. It looks for a block which ends with one comparison, where one way leads to a block that only has the other, and both go to the same place if the number is outside the range. The phis there have to get the same values from both. `c < '0' || c > '9'` ends up as the same blocks, with the ways out swapped.
+
+This hides what's known about the number from [known branches](#known-branches), so it waits until those have finished.
 
 ### Conditional moves
 

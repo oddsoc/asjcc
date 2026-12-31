@@ -228,7 +228,19 @@ impl Chooser<'_> {
         })
     }
 
-    fn is_integer(&self, id: AirId, wanted: u64) -> bool {
+    // Whether something is an integer constant, or is set to one by any of these.
+    fn is_integer(&self, id: AirId, wanted: u64, ops: &[AirId]) -> bool {
+        let copied = self.vars.value(id).and_then(|var| {
+            ops.iter().find_map(|op| match self.code.air.op(*op) {
+                Some(Op::Copy { src, dst })
+                    if self.vars.value(*dst) == Some(var) =>
+                {
+                    Some(*src)
+                }
+                _ => None,
+            })
+        });
+        let id = copied.unwrap_or(id);
         matches!(&self.code.air[id],
             Air::Operand(Operand::Integer { value, .. }) if *value == wanted)
     }
@@ -285,7 +297,7 @@ impl Chooser<'_> {
         let from = self.code.label_block(branch);
         let to = self.code.label_block(meet);
         self.code.contents[branch].pop();
-        self.code.contents[branch].extend(ops);
+        self.code.contents[branch].extend(&ops);
 
         let old_labels = sides.map(|side| self.code.label(side.from));
         for (phi, [on_true, on_false]) in values {
@@ -297,8 +309,8 @@ impl Chooser<'_> {
             let ty = ty.clone();
             let value = self.code.air.new_var_like(dst, "tmp");
             // A comparison is already one or zero.
-            let is_test = self.is_integer(on_true, 1)
-                && self.is_integer(on_false, 0)
+            let is_test = self.is_integer(on_true, 1, &ops)
+                && self.is_integer(on_false, 0, &ops)
                 && size_of(&self.code.air.operand_type(dst)) == 4;
             let choice = if is_test {
                 Op::Binary {

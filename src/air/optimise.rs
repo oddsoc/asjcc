@@ -29,6 +29,7 @@ mod dead_stores;
 mod known_branches;
 mod loop_invariants;
 mod loops;
+mod range_checks;
 mod running_totals;
 mod simpler_arithmetic;
 mod split_structs;
@@ -82,6 +83,7 @@ optimisations! {
     move_loop_invariants,
     keep_running_totals,
     step_addresses,
+    combine_range_checks,
     use_conditional_moves,
     // This is done after the others, by air::block_order.
     reorder_blocks,
@@ -361,21 +363,25 @@ fn optimise_function(
 
     // The passes which know about branches can't see through these, so they're left
     // until there's nothing else to do. All that's needed then is tidying up.
+    let mut changed = false;
+    if options.combine_range_checks && range_checks::run(air, body, &vars) {
+        vars = Vars::new(air, params, body);
+        changed = true;
+    }
     if options.use_conditional_moves {
-        let mut changed = false;
         while conditional_moves::run(air, body, &vars) {
             vars = Vars::new(air, params, body);
             changed = true;
         }
-        if changed && options.propagate_copies {
-            copy_propagation::run(air, body, &vars);
-        }
-        if changed && options.eliminate_dead_stores {
-            dead_stores::run(air, body, &vars);
-        }
-        if changed && options.eliminate_unreachable_code {
-            unreachable_code::run(air, body);
-        }
+    }
+    if changed && options.propagate_copies {
+        copy_propagation::run(air, body, &vars);
+    }
+    if changed && options.eliminate_dead_stores {
+        dead_stores::run(air, body, &vars);
+    }
+    if changed && options.eliminate_unreachable_code {
+        unreachable_code::run(air, body);
     }
 
     debug_assert!(ssa::is_valid(air, params, body));

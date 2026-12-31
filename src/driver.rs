@@ -132,6 +132,8 @@ Options:
                      the loop ends
   --step-addresses   Move a pointer on each time round a loop, rather than
                      multiplying to find where it should be
+  --combine-range-checks
+                     Find whether a number is in a range with one comparison
   --use-conditional-moves
                      Choose between two values without a branch
   --eliminate-dead-stores
