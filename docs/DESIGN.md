@@ -1336,14 +1336,14 @@ With `--shorten-instructions`, `shorten.rs` goes over the finished code of each 
 
 - Comparing a register with zero becomes `test`, which sets the same flags. If the register has just been set by `and`, `or` or `xor`, which set them too, it isn't needed at all. Adding, subtracting and shifting also change the flags for a carry and an overflow, so after those it's only left out if all that's needed is whether the result is zero. That's about 2,300 fewer in SQLite.
 - Setting a register to zero becomes `xor`. If the flags are needed afterwards, which `xor` would change, it goes before what set them, as long as that and anything in between leave the register alone. Otherwise, if `setcc` is about to write the low byte, that goes first and is then zero extended. Only a few are left as moves, out of about 7,800 in SQLite.
-- Loading a small value and then extending it in the same register becomes one instruction.
+- Loading a small value and then extending it becomes one instruction. `extend_loads` does most of these before registers are chosen, so that the two values don't need one each, and copies the low part of the result if the value is needed at its own size too. The rest are found afterwards, when both are in the same register. SQLite has about 1,100 fewer instructions from doing it early, and any difference to its speed was too small to be sure of.
 - Writing the low 32 bits of a register clears the rest, so constants and zero extension only use 64 bits if they have to.
 
 With `--load-whole-registers`, a load of one or two bytes into a register is zero extended to 32 bits, which is a byte longer. Writing only the low byte or two of a register keeps the rest, so the processor has to wait for whatever last wrote it. That was where the most time went in `sqlite3BtreeIndexMoveto`, after loading a byte into `r15b` which had just been used for something else. There were about 2,200 of those loads in SQLite and gcc makes none. Leaving them out made SQLite about 1% faster.
 
 `xor` overwrites the flags, but `mov` doesn't, so it's only used if nothing reads them before they're next set. Nothing uses flags from before a label or a jump.
 
-This has to come last, since it needs to know which register everything is in. It isn't in `fixup`, which only does what's needed for the code to be valid.
+Other than `extend_loads`, this has to come last, since it needs to know which register everything is in. It isn't in `fixup`, which only does what's needed for the code to be valid.
 
 ### Assembly
 
@@ -1627,8 +1627,8 @@ These are from `scripts/bench_sqlite.sh` in December 2026, on one machine. The t
 | `clang -O0` | 1.7 | 1,027 KB | 0.49 |
 | `clang -O2` | 20.7 | 1,098 KB | 0.22 |
 | `asjcc` | 1.8 | 782 KB | 0.38 |
-| `asjcc -O1` | 4.9 | 724 KB | 0.26 |
-| `asjcc -O2` | 6.4 | 831 KB | 0.25 |
+| `asjcc -O1` | 4.9 | 721 KB | 0.26 |
+| `asjcc -O2` | 6.4 | 828 KB | 0.25 |
 
 The times are for the processor, and compiling includes running the assembler. With `-O0`, gcc and clang keep every variable in memory, while asjcc always allocates registers, which probably explains most of the difference between them. The [limits](#known-limits) below are the likely reasons for being behind them with `-O2`.
 

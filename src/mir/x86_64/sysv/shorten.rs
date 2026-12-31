@@ -232,6 +232,79 @@ fn register(operands: &Operands, id: OperandId) -> Option<Register> {
     }
 }
 
+// Extends small values while loading them, if that's done straight afterwards. This
+// is before registers are chosen, so that the two values don't need one each.
+pub fn extend_loads(func: &mut Function) {
+    let regs = func.registers();
+    let mut nr_reads = vec![0; func.pseudos.len()];
+    let first = regs.pseudo_node(0);
+    for inst in &func.code {
+        if let Inst::Op(op) = inst {
+            for node in func.op_info(op).reads {
+                if node >= first {
+                    nr_reads[node - first] += 1;
+                }
+            }
+        }
+    }
+
+    let code = std::mem::take(&mut func.code);
+    let mut rest = &code[..];
+    while let [inst, after @ ..] = rest {
+        rest = after;
+        let Some((load, dst, loaded)) = after
+            .first()
+            .and_then(|next| extending_load(&func.operands, inst, next))
+        else {
+            func.code.push(inst.clone());
+            continue;
+        };
+
+        rest = &after[1..];
+        func.code.push(Inst::Op(load));
+        // The value from before it was extended could be needed as well.
+        if let Operand::Pseudo(id) = func.operands[loaded]
+            && nr_reads[id] > 1
+        {
+            let place = func.operands[dst].clone();
+            let low = func.operands.add(place, func.operands.size(loaded));
+            func.code
+                .push(Inst::Op(Op::Binary(Binary::Mov, low, loaded)));
+        }
+    }
+}
+
+// A load which does the same as another and an extension after it, with what it sets
+// and what the other one set.
+fn extending_load(
+    operands: &Operands,
+    load: &Inst,
+    next: &Inst,
+) -> Option<(Op, OperandId, OperandId)> {
+    let Inst::Op(Op::Binary(Binary::Mov, src, loaded)) = load else {
+        return None;
+    };
+    let Inst::Op(Op::Binary(
+        extend @ (Binary::Movzx | Binary::Movsx),
+        extended,
+        dst,
+    )) = next
+    else {
+        return None;
+    };
+
+    let is_same = operands[*extended] == operands[*loaded]
+        && operands.size(*extended) == operands.size(*src);
+    let are_pseudos = [loaded, dst]
+        .iter()
+        .all(|id| matches!(operands[**id], Operand::Pseudo(_)));
+    (is_same && are_pseudos && operands.is_memory(*src)).then_some((
+        Op::Binary(*extend, *src, *dst),
+        *dst,
+        *loaded,
+    ))
+}
+
 // Extends a value while loading it, if that's done straight afterwards to the
 // register it was loaded into.
 fn load_and_extend(operands: &Operands, op: &Op, next: &Inst) -> Option<Op> {

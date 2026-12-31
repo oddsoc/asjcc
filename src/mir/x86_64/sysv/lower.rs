@@ -30,6 +30,7 @@ use super::mir::Register::*;
 use super::mir::*;
 use super::regalloc::allocate;
 use super::reloads::reuse_reloads;
+use super::shorten::extend_loads;
 use crate::abi::STACK_ALIGNMENT;
 use crate::air::optimise::Optimisations;
 use crate::air::ssa;
@@ -1196,6 +1197,9 @@ impl<'a> Lower<'a> for MirGenerator<'a> {
         let mut func = std::mem::take(&mut self.func);
         let has_cfi = self.debug.is_some();
         let may_free_rbp = self.options.free_frame_pointer && !has_cfi;
+        if self.options.shorten_instructions {
+            extend_loads(&mut func);
+        }
         allocate(&mut func, may_free_rbp);
         fixup(&mut func, has_cfi, self.options.omit_frame_pointer);
         if self.options.reuse_reloads {

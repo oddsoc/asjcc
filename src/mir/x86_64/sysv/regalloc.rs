@@ -89,7 +89,7 @@ fn names_rbp(operands: &Operands) -> bool {
 }
 
 impl Function {
-    fn registers(&self) -> &'static Registers<Register> {
+    pub fn registers(&self) -> &'static Registers<Register> {
         if self.frame_from_rsp {
             &REGISTERS_AND_RBP
         } else {
@@ -131,7 +131,7 @@ impl Function {
         self.address(operand, info);
     }
 
-    fn op_info(&self, op: &Op) -> OpInfo {
+    pub fn op_info(&self, op: &Op) -> OpInfo {
         let regs = self.registers();
         let mut info = OpInfo::default();
         match op {
