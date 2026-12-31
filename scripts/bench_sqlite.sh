@@ -2,14 +2,15 @@
 
 # Compiles SQLite and runs some queries with it, checking that they give the
 # same results as when it's compiled with gcc. The best time of several runs is
-# shown, in seconds.
+# shown, in seconds. gcc and clang are shown too, but clang can be missing.
 #
 # Usage: scripts/bench_sqlite.sh [<compiler> ...]
 #
 # This tests a release build if no compilers are given. Give more than one to
 # compare them. RUNS is how many times to run each, which is 3 by default.
 #
-# gcc -O2 takes a while, so what gcc compiles is kept for next time.
+# gcc and clang take a while with -O2, so what they compile is kept for next
+# time.
 
 cd "$(dirname "$0")/.." || exit 1
 
@@ -59,13 +60,14 @@ compile() {
         >"$program.time.new" && mv "$program.time.new" "$program.time"
 }
 
-# Does the same with gcc, if anything has changed since the last time.
+# Does the same with gcc or clang, if anything has changed since the last time.
 compile_reference() {
-    local program=$DIR/$1
+    local cc=$1 level=$2
+    local program=$DIR/$cc$level
 
     if [ ! -s "$program.time" ] || [ $SOURCE -nt "$program.time" ] \
-        || [ $DIR/gcc.version -nt "$program.time" ]; then
-        RUNS=1 compile "$1" gcc -w "$2"
+        || [ "$DIR/$cc.version" -nt "$program.time" ]; then
+        RUNS=1 compile "$cc$level" "$cc" -w "$level"
     fi
 }
 
@@ -103,13 +105,20 @@ measure() {
 
 set -o pipefail
 prepare_source >$SOURCE.new && update $SOURCE.new $SOURCE || exit 1
-gcc --version >$DIR/gcc.version.new || exit 1
-update $DIR/gcc.version.new $DIR/gcc.version
+
+references=(gcc)
+if command -v clang >/dev/null; then
+    references+=(clang)
+fi
 
 printf '%-40s %8s %9s %8s  %s\n' compiler compile size run results
-for level in -O0 -O2; do
-    compile_reference gcc$level $level
-    measure "gcc $level" gcc$level || exit 1
+for cc in "${references[@]}"; do
+    "$cc" --version >"$DIR/$cc.version.new" || exit 1
+    update "$DIR/$cc.version.new" "$DIR/$cc.version"
+    for level in -O0 -O2; do
+        compile_reference "$cc" $level
+        measure "$cc $level" "$cc$level" || exit 1
+    done
 done
 
 idx=0
