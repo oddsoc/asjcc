@@ -1298,7 +1298,7 @@ About one load in six goes, which made SQLite 1.4% faster and 0.6% smaller. Almo
 
 With `--shorten-instructions`, `shorten.rs` goes over the finished code of each function and swaps some instructions for shorter ones:
 
-- Comparing a register with zero becomes `test`, which sets the same flags.
+- Comparing a register with zero becomes `test`, which sets the same flags. If the register has just been set by `and`, `or` or `xor`, which set them too, it isn't needed at all. Adding, subtracting and shifting also change the flags for a carry and an overflow, so after those it's only left out if all that's needed is whether the result is zero. That's about 2,300 fewer in SQLite.
 - Setting a register to zero becomes `xor`. If the flags are needed afterwards, which `xor` would change, it goes before what set them, as long as that and anything in between leave the register alone. Otherwise, if `setcc` is about to write the low byte, that goes first and is then zero extended. Only a few are left as moves, out of about 7,800 in SQLite.
 - Loading a small value and then extending it in the same register becomes one instruction.
 - Writing the low 32 bits of a register clears the rest, so constants and zero extension only use 64 bits if they have to.

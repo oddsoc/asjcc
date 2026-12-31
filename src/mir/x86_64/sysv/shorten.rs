@@ -73,6 +73,73 @@ fn uses_flags(code: &[Inst]) -> bool {
     false
 }
 
+// Whether the flags at the start of some code are only used to find out if something
+// is zero.
+fn only_tests_zero(code: &[Inst]) -> bool {
+    for inst in code {
+        let op = match inst {
+            Inst::Label(_) => return true,
+            Inst::Op(op) => op,
+            _ => continue,
+        };
+        match (op, flags(op)) {
+            (Op::Jcc(cond, _) | Op::Setcc(cond, _) | Op::Cmov(cond, ..), _) => {
+                if !matches!(cond, CondCode::Eq | CondCode::NotEq) {
+                    return false;
+                }
+            }
+            (_, Flags::Lost) => return true,
+            _ => {}
+        }
+    }
+    true
+}
+
+// Whether an instruction only compares a register with zero, when what was just done
+// to the register has already set the flags for that.
+fn is_already_tested(func: &Function, op: &Op, rest: &[Inst]) -> bool {
+    let operands = &func.operands;
+    let tested = match op {
+        Op::Binary(Binary::Cmp, src, dst)
+            if operands[*src] == Operand::Imm(0) =>
+        {
+            *dst
+        }
+        Op::Binary(Binary::Test, src, dst)
+            if operands[*src] == operands[*dst] =>
+        {
+            *dst
+        }
+        _ => return false,
+    };
+    let last = func.code.iter().rev().find_map(|inst| match inst {
+        Inst::Label(_) => Some(None),
+        Inst::Op(op) => Some(Some(op)),
+        _ => None,
+    });
+    let Some(Some(Op::Binary(last, src, dst))) = last else {
+        return false;
+    };
+
+    let is_same = register(operands, tested).is_some()
+        && register(operands, tested) == register(operands, *dst)
+        && operands.size(tested) == operands.size(*dst);
+    is_same
+        && match last {
+            Binary::And | Binary::Or | Binary::Xor => true,
+            // These say if there was a carry or an overflow as well.
+            Binary::Add | Binary::Sub => only_tests_zero(rest),
+            // Shifting by zero leaves the flags alone.
+            Binary::Shl | Binary::Shr | Binary::Sar => {
+                let bits = operands.size(*dst).max(4) as u64 * 8;
+                matches!(operands[*src], Operand::Imm(count)
+                    if count & (bits - 1) != 0)
+                    && only_tests_zero(rest)
+            }
+            _ => false,
+        }
+}
+
 fn zero(operands: &mut Operands, reg: Register) -> Op {
     let low = operands.reg(reg, 4);
     Op::Binary(Binary::Xor, low, low)
@@ -271,7 +338,8 @@ fn shorten_function(func: &mut Function) {
             rest = &rest[1..];
         }
         let op = extended.as_ref().unwrap_or(op);
-        if zero_early(func, op, &mut rest) {
+        if is_already_tested(func, op, rest) || zero_early(func, op, &mut rest)
+        {
             continue;
         }
         let shorter = shorten_op(&mut func.operands, op, rest);
