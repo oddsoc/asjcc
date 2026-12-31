@@ -143,13 +143,20 @@ Options:
                      Don't keep a pointer to the frame in functions which have
                      nothing on the stack, unless -g is used
   --free-frame-pointer
-                     Find what's on the stack from rsp, so that rbp can hold a
-                     value, unless -g is used
+                     Find what's on the stack from the stack pointer, so that
+                     the frame pointer isn't needed, unless -g is used
   --reuse-reloads    Don't load a value from the stack into a register which
                      still has it
   --load-whole-registers
                      Load one or two bytes into all of a register, so as not to
                      wait for what's in the rest of it
+  --make-constants   Make floating point constants from integers, instead of
+                     loading them, where it's quicker
+  --clear-with-memset
+                     Call memset to clear large variables
+  --share-addresses  Don't make the same address or constant more than once
+  --share-loads      Don't load the same variable again if it can't have
+                     changed
   -o <output>        Write output to <output>
   -l <library>       Link against <library>
   -D <name>[=value]  Define a macro

@@ -293,6 +293,7 @@ fn fmt_op(op: &Op) -> String {
             let name = if is_purecap { "lgy" } else { "lla" };
             format!("{name} {dst}, {address}")
         }
+        Op::CodePointer(dst) => format!("auipc {dst}, 0"),
         Op::ThreadOffset(dst, symbol) => {
             let c = if is_purecap { "c" } else { "" };
             format!("{c}la.tls.ie {dst}, {}", symbol_name(symbol))
@@ -317,6 +318,11 @@ fn fmt_op(op: &Op) -> String {
         }
         Op::FpNeg(dst, src, size) => {
             format!("fneg.{} {dst}, {src}", fp_suffix(*size))
+        }
+        Op::FpConst(dst, bits, size) => {
+            let suffix = if *size == 4 { "w" } else { "d" };
+            let scratch = ADDRESS_SCRATCH;
+            format!("li {scratch}, {bits}\nfmv.{suffix}.x {dst}, {scratch}")
         }
         Op::FpFromBits(dst, src, size) => {
             let suffix = if *size == 4 { "w" } else { "d" };

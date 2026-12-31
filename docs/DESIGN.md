@@ -1315,6 +1315,7 @@ It's in `src/mir/riscv64/` and `src/asm/riscv64/mod.rs`:
 | `lower.rs` | chooses them |
 | `calls.rs` | passes arguments and results |
 | `bounds.rs` | finds out which bounds capabilities need |
+| `shared_addresses.rs` | avoids making the same address or constant twice |
 | `regalloc.rs` | describes the registers to the shared allocator |
 | `frame.rs` | the stack frame, and anything the allocator put on the stack |
 | `abi.rs` | sizes and formats |
@@ -1354,7 +1355,21 @@ There aren't any flags. A comparison produces a condition and two registers, whi
 
 A load can add a 12-bit constant to a register and that's all. `Address` is a base and an offset, where the base is a register or a symbol. An index has to be added separately.
 
-Offsets aren't checked when instructions are being chosen, because where things are on the stack isn't settled. `frame.rs` splits up any that don't fit.
+Offsets from the frame pointer aren't checked when instructions are being chosen, because where things are on the stack isn't settled. `frame.rs` splits up any that don't fit. With `--share-addresses`, other large offsets are split into a multiple of 2048 and what's left, so that members of a struct which are near each other can use the same address.
+
+### Sharing addresses and constants
+
+The address of a global takes two instructions, and with CHERI one of those is a load. A large constant takes two or more. The optimiser doesn't see any of these, since they're only part of using a variable, so `shared_addresses.rs` looks for them after instructions have been chosen. It moves them out of loops, and then uses the first of each kind in the blocks it dominates. A small constant is left alone, as making it again is as quick as copying it, and moving those out of loops took registers from other things and made programs slower.
+
+This would be a bad trade if it filled the stack with addresses. So anything which only takes a constant, a symbol or the frame pointer to make isn't put on the stack when there's no register for it. Its place is `Remade`, and `frame.rs` makes it again wherever it's used. One that isn't used much doesn't get a register which the function would have to save for it, either.
+
+`--share-loads` does something similar for variables. While instructions are being chosen, `loaded` has the registers which already hold part of a variable. It's emptied by a label, a call, a store or anything atomic. The optimiser does this for loads through pointers, but reading a global is an operand and not a load.
+
+### Constants and clearing memory
+
+With `--make-constants`, a `float` is made from an integer and moved across, rather than being loaded. A `double` is too if its lower half is zero and pointers are capabilities, as loading it would take two loads.
+
+An initialiser stores zeros one word at a time. With `--clear-with-memset`, more than 16 of those in a row for something in the frame become a call to `memset`.
 
 ### Atomic instructions
 
@@ -1400,6 +1415,8 @@ Space for outgoing arguments is part of the frame, and is as big as the largest 
     values without a register, saved registers
     outgoing arguments                         <- sp
 ```
+
+With `--free-frame-pointer`, everything is found from `sp` instead of `s0` if the frame is small enough for the offsets to fit and nothing moves `sp`. The return address is then only saved if there's a call. It's worth more here than on x86-64, as saving `s0` takes two more instructions in every function. `s0` still isn't used for anything else.
 
 A function which doesn't call anything or use the stack has no frame at all. That's easier here than on x86-64, because a call doesn't push anything.
 
@@ -1476,7 +1493,7 @@ Copying a capability in two halves with integer loads would lose the tag. Anythi
 
 - Moving a pointer is `ymv` and `yadd` instead of `mv` and `add`, so MIR has separate instructions for pointers: `PtrAdd`, `PtrAddImm` and `PtrSetAddress`. The assembly printer turns them into ordinary ones for the plain RISC-V target.
 - An offset can only be left for a later load to add if it's small. The backend doesn't put off adding a large one.
-- There are no jump tables. An entry would have to be a capability, 16 bytes long and filled in when the program starts, so a `switch` is always compared.
+- An address in a jump table would have to be a capability, 16 bytes long and filled in when the program starts. Each entry is how far the label is from the table instead, in 4 bytes. That's added to the table's address, and `auipc` gives a capability for the code to put the result in.
 - Read-only data containing pointers can't be in `.rodata`, for the same reason. It goes in `.data.rel.ro`, which becomes read-only after startup.
 - Variadic arguments always go on the stack, never in registers.
 - To compare two registers for equality, the one with the higher number goes first. The other order is reserved.

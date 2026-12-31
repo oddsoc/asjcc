@@ -26,7 +26,9 @@ use std::collections::{HashMap, HashSet};
 use super::bounds::{find_contained, largest_object};
 use super::frame;
 use super::mir::*;
+use super::shared_addresses::share_addresses;
 use crate::abi::{STACK_ALIGNMENT, abi};
+use crate::air::optimise::Optimisations;
 use crate::air::ssa;
 use crate::air::{
     self, Air, AirArena, AirId, AirStage, AtomicOp, MemoryOrder, UnaryOp,
@@ -42,12 +44,15 @@ use crate::target::Output;
 use crate::types::{
     TypeKind, TypeRef, alignment_of, as_base_type, char_type, fits_in_register,
     has_pointer, int_type, is_char_type, is_float_type, is_fp_type,
-    is_long_double_type, is_scalar_type, is_signed, long_type, pointer_type,
-    short_type, signed_char_type, size_of,
+    is_long_double_type, is_scalar_type, is_signed, is_volatile, long_type,
+    pointer_type, short_type, signed_char_type, size_of,
 };
 
 // Copies which would need more instructions than this call memcpy.
 const MAX_COPIES: usize = 16;
+
+// Instructions have room for any offset below this.
+const NEAR: i64 = 2048;
 
 // The return address and the caller's frame pointer are kept at the top of the
 // frame, followed by what the stack pointer was when it's aligned. This is how
@@ -65,6 +70,12 @@ pub enum Place {
 // How two registers have to compare for something to be true.
 type Test = (Cond, Reg, Reg);
 
+// A register which something was loaded into, and the type that it had.
+struct Loaded {
+    reg: Reg,
+    ty: TypeRef,
+}
+
 // What's kept while generating a function.
 #[derive(Default)]
 pub struct FunctionState {
@@ -72,6 +83,9 @@ pub struct FunctionState {
     variables: Variables,
     // Pointers to variables which can't be used to go outside them.
     contained: HashSet<String>,
+    // The registers which have what's in part of an object, given its offset, until
+    // something could change it.
+    loaded: HashMap<(String, usize), Loaded>,
     // What the foldable variables point at, once they've been set.
     pointees: HashMap<String, Address>,
     // Where the first of the extra arguments of a variadic function is, from the
@@ -91,6 +105,7 @@ pub struct MirGenerator<'a> {
     pub is_purecap: bool,
     // Whether the code has to work in a shared library.
     is_library: bool,
+    options: &'a Optimisations,
     // The size of a pointer, and so how much of an integer register is used.
     pub word: usize,
     pub air: &'a AirArena,
@@ -115,6 +130,12 @@ pub fn extend(value: u64, ty: &TypeRef) -> i64 {
 
 impl<'a> MirGenerator<'a> {
     pub fn emit(&mut self, op: Op) {
+        if matches!(
+            op,
+            Op::Store { .. } | Op::Call(..) | Op::Atomic(..) | Op::Fence(..)
+        ) {
+            self.state.loaded.clear();
+        }
         self.func.code.push(Inst::Op(op));
     }
 
@@ -289,6 +310,12 @@ impl<'a> MirGenerator<'a> {
         }
     }
 
+    // Where a variable is, if that doesn't need any instructions.
+    fn known_place(&mut self, id: AirId) -> Option<Place> {
+        let is_variable = pseudo_name(self.air, id).is_some();
+        is_variable.then(|| self.place(id))
+    }
+
     // Where something is which can't be in a register.
     pub fn address_of(&mut self, id: AirId) -> Address {
         match self.place(id) {
@@ -297,7 +324,28 @@ impl<'a> MirGenerator<'a> {
         }
     }
 
+    // Splits an offset which is too large for an instruction, so that others which
+    // are close to it can use the same address. That's never before the object, or
+    // it might not be possible to make a capability for it.
+    fn near(&mut self, address: Address) -> Address {
+        let Base::Reg(base) = address.base else {
+            return address;
+        };
+        if !self.options.share_addresses
+            || base == FP
+            || address.off < 0
+            || fits_imm(address.off)
+        {
+            return address;
+        }
+        let near = self.int_pseudo();
+        let off = address.off % NEAR;
+        self.ptr_add_imm(near, base, address.off - off);
+        Address::new(near, off)
+    }
+
     pub fn load(&mut self, dst: Reg, address: Address, ty: &TypeRef) {
+        let address = self.near(address);
         self.emit(Op::Load {
             dst,
             address,
@@ -307,6 +355,7 @@ impl<'a> MirGenerator<'a> {
     }
 
     pub fn load_bytes(&mut self, dst: Reg, address: Address, size: usize) {
+        let address = self.near(address);
         self.emit(Op::Load {
             dst,
             address,
@@ -316,6 +365,7 @@ impl<'a> MirGenerator<'a> {
     }
 
     pub fn store(&mut self, src: Reg, address: Address, size: usize) {
+        let address = self.near(address);
         self.emit(Op::Store { src, address, size });
     }
 
@@ -331,18 +381,71 @@ impl<'a> MirGenerator<'a> {
                 Some(value) if value.is_zero() => {
                     return self.fp_zero(size_of(&ty));
                 }
+                Some(Init::Number { size, bits })
+                    if self.is_quick_to_make(size, bits) =>
+                {
+                    let bits = if size == 4 {
+                        bits as i32 as i64
+                    } else {
+                        bits as i64
+                    };
+                    let reg = self.pseudo(size, true);
+                    self.emit(Op::FpConst(reg, bits, size));
+                    return reg;
+                }
                 _ => {}
             }
         }
 
-        match self.place(id) {
-            Place::Reg(reg) => reg,
-            Place::Memory(address) => {
-                let reg = self.pseudo_for(&ty);
-                self.load(reg, address, &ty);
-                reg
-            }
+        if let Some(Place::Reg(reg)) = self.known_place(id) {
+            return reg;
         }
+        self.load_part(id, 0, &ty, &ty)
+    }
+
+    // Loads part of an object into a register which isn't changed, unless there's
+    // already one with it. The first type is the one which the object has there.
+    fn load_part(
+        &mut self,
+        id: AirId,
+        off: usize,
+        part_ty: &TypeRef,
+        ty: &TypeRef,
+    ) -> Reg {
+        let name = match &self.air[id] {
+            Air::Operand(
+                air::Operand::Pseudo { name, .. } | air::Operand::Sym(_, name),
+            ) if self.options.share_loads
+                && !is_volatile(part_ty)
+                && !is_volatile(&self.operand_type(id)) =>
+            {
+                Some((name.clone(), off))
+            }
+            _ => None,
+        };
+        if let Some(name) = &name
+            && let Some(loaded) = self.state.loaded.get(name)
+            && is_loaded_as(&loaded.ty, ty)
+        {
+            return loaded.reg;
+        }
+
+        let address = self.address_of(id).plus(off);
+        let reg = self.pseudo_for(ty);
+        self.load(reg, address, ty);
+        if let Some(name) = name {
+            let ty = ty.clone();
+            self.state.loaded.insert(name, Loaded { reg, ty });
+        }
+        reg
+    }
+
+    // Whether to make a floating point number from an integer, instead of loading it.
+    // That takes two loads if the address has to be loaded as well.
+    fn is_quick_to_make(&self, size: usize, bits: u128) -> bool {
+        self.options.make_constants
+            && (size == 4
+                || size == 8 && self.is_purecap && bits.trailing_zeros() >= 32)
     }
 
     fn fp_zero(&mut self, size: usize) -> Reg {
@@ -961,16 +1064,8 @@ impl<'a> MirGenerator<'a> {
         default: AirId,
     ) {
         let value = self.value_as(expr, ty);
-        // An address in a table would have to be a capability.
-        let has_tables = !self.is_purecap;
-        let steps = switches::plan(
-            self.air,
-            ty,
-            cases,
-            default,
-            has_tables,
-            &mut self.next_label,
-        );
+        let steps =
+            switches::plan(self.air, ty, cases, default, &mut self.next_label);
 
         for step in steps {
             match step {
@@ -1018,13 +1113,30 @@ impl<'a> MirGenerator<'a> {
         let last = self.load_imm(labels.len() as i64 - 1);
         self.branch((Cond::LessUnsigned, last, offset), next);
 
-        let inits = labels.iter().copied().map(Init::Label).collect();
+        // An address in the table would have to be a capability, and only the program
+        // can make those, so it has how far away each label is instead.
+        let (init, entry_size): (fn(usize) -> Init, usize) = if self.is_purecap
+        {
+            (Init::LabelOffset, 4)
+        } else {
+            (Init::Label, 8)
+        };
+        let inits = labels.iter().copied().map(init).collect();
         let name = self.tables.add_jumps(inits);
-        let table = self.address_reg(Address::symbol(name));
-        let [scaled, entry, target] = [(); 3].map(|_| self.int_pseudo());
-        self.alu(AluOp::ShiftLeft, scaled, offset, 3);
+        let address = self.symbol(&name);
+        let table = self.address_reg(address);
+        let [scaled, entry, mut target] = [(); 3].map(|_| self.int_pseudo());
+        let shift = entry_size.trailing_zeros() as i64;
+        self.alu(AluOp::ShiftLeft, scaled, offset, shift);
         self.ptr_add(entry, table, scaled);
-        self.load_bytes(target, Address::new(entry, 0), 8);
+        self.load_bytes(target, Address::new(entry, 0), entry_size);
+        if self.is_purecap {
+            let [code, address, label] = [(); 3].map(|_| self.int_pseudo());
+            self.alu(AluOp::Add, address, table, target);
+            self.emit(Op::CodePointer(code));
+            self.emit(Op::PtrSetAddress(label, code, address));
+            target = label;
+        }
 
         labels.sort();
         labels.dedup();
@@ -1159,6 +1271,7 @@ impl<'a> Lower<'a> for MirGenerator<'a> {
     }
 
     fn emit_label(&mut self, label: usize) {
+        self.state.loaded.clear();
         self.func.code.push(Inst::Label(label));
     }
 
@@ -1261,9 +1374,15 @@ impl<'a> Lower<'a> for MirGenerator<'a> {
                 let address = self.address_of(*dst).plus(*off);
                 self.copy_to(ty, address, *src);
             }
-            air::Op::CopyFromOffset { src, off, dst, .. } => {
-                let address = self.address_of(*src).plus(*off);
-                self.copy_from(*dst, address);
+            air::Op::CopyFromOffset { ty, src, off, dst } => {
+                if is_in_memory(ty) {
+                    let address = self.address_of(*src).plus(*off);
+                    self.copy_from(*dst, address);
+                } else {
+                    let to = self.operand_type(*dst);
+                    let value = self.load_part(*src, *off, ty, &to);
+                    self.set(*dst, value);
+                }
             }
             air::Op::Load { src, dst, .. } => {
                 let address = self.pointee(*src);
@@ -1401,8 +1520,62 @@ impl<'a> Lower<'a> for MirGenerator<'a> {
                 *off = sign * func.outgoing as i64;
             }
         }
-        frame::finish(&mut func);
+        if self.options.clear_with_memset {
+            clear_with_memset(&mut func.code);
+        }
+        if self.options.share_addresses {
+            share_addresses(&mut func);
+        }
+        // Something of variable size moves the stack pointer.
+        let may_free_fp = self.options.free_frame_pointer
+            && self.state.stack_copies.is_empty();
+        frame::finish(&mut func, may_free_fp);
         func
+    }
+}
+
+// Clears anything large in the frame by calling memset, instead of a word at a time.
+fn clear_with_memset(code: &mut Vec<Inst>) {
+    // Where a store of zero to the frame starts, and its size.
+    let cleared = |inst: &Inst| match inst {
+        Inst::Op(Op::Store {
+            src: ZERO,
+            address:
+                Address {
+                    base: Base::Reg(FP),
+                    off,
+                },
+            size,
+        }) => Some((*off, *size)),
+        _ => None,
+    };
+
+    let mut old_code = std::mem::take(code).into_iter().peekable();
+    while let Some(inst) = old_code.next() {
+        let mut stores = vec![inst];
+        if let Some((start, size)) = cleared(&stores[0]) {
+            let mut end = start + size as i64;
+            while let Some(next) = old_code.next_if(|next| {
+                cleared(next).is_some_and(|(off, _)| off == end)
+            }) {
+                end += cleared(&next).unwrap().1 as i64;
+                stores.push(next);
+            }
+            if stores.len() > MAX_COPIES {
+                let args: Vec<Reg> = (0..3).map(int_arg).collect();
+                code.extend(
+                    [
+                        Op::PtrAddImm(args[0], FP, start),
+                        Op::LoadImm(args[1], 0),
+                        Op::LoadImm(args[2], end - start),
+                        Op::Call(Callee::Sym("memset".to_string()), args, None),
+                    ]
+                    .map(Inst::Op),
+                );
+                continue;
+            }
+        }
+        code.append(&mut stores);
     }
 }
 
@@ -1437,16 +1610,28 @@ fn is_extended_as(from: &TypeRef, to: &TypeRef) -> bool {
     }
 }
 
+// Whether loading something as either type leaves the same in a register.
+fn is_loaded_as(from: &TypeRef, to: &TypeRef) -> bool {
+    size_of(from) == size_of(to)
+        && is_fp_type(from) == is_fp_type(to)
+        && (size_of(from) >= 4 || is_signed(from) == is_signed(to))
+}
+
 // Whether values of a type are always kept in memory.
 pub fn is_in_memory(ty: &TypeRef) -> bool {
     !is_scalar_type(ty) || is_long_double_type(ty)
 }
 
-pub fn lower(mut stage: AirStage, output: Output) -> Program {
+pub fn lower(
+    mut stage: AirStage,
+    options: &Optimisations,
+    output: Output,
+) -> Program {
     ssa::remove_phis(&mut stage);
     let mut generator = MirGenerator {
         is_purecap: is_purecap(),
         is_library: output.is_replaceable(),
+        options,
         word: abi().pointer_size,
         air: &stage.air,
         func: Function::default(),

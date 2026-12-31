@@ -21,6 +21,8 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
+use std::collections::HashMap;
+
 use super::mir::Reg::*;
 use super::mir::*;
 use crate::air::AtomicOp;
@@ -130,31 +132,73 @@ fn op_info(op: &Op) -> OpInfo {
     info
 }
 
+pub fn flow_of(inst: &Inst) -> Flow {
+    match inst {
+        Inst::Label(label) => Flow::Label(*label),
+        Inst::Op(op) => match op {
+            Op::Jump(label) => Flow::Jump(vec![*label], false),
+            Op::JumpReg(_, labels) => Flow::Jump(labels.clone(), false),
+            Op::Branch { label, .. } => Flow::Jump(vec![*label], true),
+            Op::Return(_) => Flow::Jump(Vec::new(), false),
+            _ => Flow::Next,
+        },
+    }
+}
+
 // Where a value is once registers have been chosen.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum Place {
     Reg(Reg),
     // At an offset from the frame pointer.
     Stack(i64),
+    // Nowhere. This makes it again each time it's needed, once it has somewhere to
+    // put it.
+    Remade(Op),
+}
+
+// Finds the instructions which can be done again wherever what they make is needed.
+fn find_remakeable(func: &Function) -> HashMap<usize, Op> {
+    let mut nr_writes = vec![0; func.pseudos.len()];
+    let mut remakeable = HashMap::new();
+    for inst in &func.code {
+        let Inst::Op(op) = inst else {
+            continue;
+        };
+        op.clone().visit_regs(|reg, access| {
+            if let (Reg::Pseudo(id), Access::Write) = (reg, access) {
+                nr_writes[*id] += 1;
+            }
+        });
+        if let Op::LoadImm(Reg::Pseudo(dst), _)
+        | Op::FpConst(Reg::Pseudo(dst), ..)
+        | Op::SymAddress(Reg::Pseudo(dst), _)
+        | Op::PtrAddImm(Reg::Pseudo(dst), FP, _) = op
+        {
+            remakeable.insert(*dst, op.clone());
+        }
+    }
+    remakeable.retain(|id, _| nr_writes[*id] == 1);
+    remakeable
 }
 
 // Chooses where to keep each pseudo register, making room on the stack for any
 // which need it and for the registers which have to be saved.
 pub fn allocate(func: &mut Function) -> Vec<Place> {
+    let mut remakeable = find_remakeable(func);
     let code = func.code.iter().map(|inst| match inst {
-        Inst::Label(label) => (OpInfo::default(), Flow::Label(*label)),
-        Inst::Op(op) => {
-            let next = match op {
-                Op::Jump(label) => Flow::Jump(vec![*label], false),
-                Op::JumpReg(_, labels) => Flow::Jump(labels.clone(), false),
-                Op::Branch { label, .. } => Flow::Jump(vec![*label], true),
-                Op::Return(_) => Flow::Jump(Vec::new(), false),
-                _ => Flow::Next,
-            };
-            (op_info(op), next)
-        }
+        Inst::Label(_) => (OpInfo::default(), flow_of(inst)),
+        Inst::Op(op) => (op_info(op), flow_of(inst)),
     });
-    let locations = regalloc::allocate(&REGISTERS, code, &func.pseudos);
+    let locations = regalloc::allocate(&REGISTERS, code, &func.pseudos, |id| {
+        remakeable.contains_key(&id)
+    });
+
+    let mut nr_sharing: HashMap<usize, usize> = HashMap::new();
+    for location in &locations {
+        if let Location::Stack(slot) = location {
+            *nr_sharing.entry(*slot).or_default() += 1;
+        }
+    }
 
     let mut stack = func.stack.next_multiple_of(func.word);
     let mut slots: Vec<Option<i64>> = vec![None; func.pseudos.len()];
@@ -166,7 +210,8 @@ pub fn allocate(func: &mut Function) -> Vec<Place> {
 
     let places = locations
         .into_iter()
-        .map(|location| match location {
+        .enumerate()
+        .map(|(id, location)| match location {
             Location::Reg(reg) => {
                 if (REGISTERS.is_callee_saved)(reg)
                     && !func.saved.iter().any(|(saved, _)| *saved == reg)
@@ -176,6 +221,12 @@ pub fn allocate(func: &mut Function) -> Vec<Place> {
                 Place::Reg(reg)
             }
             Location::Stack(slot) => {
+                // It might also be a copy of something else.
+                if nr_sharing[&slot] == 1
+                    && let Some(op) = remakeable.remove(&id)
+                {
+                    return Place::Remade(op);
+                }
                 Place::Stack(*slots[slot].get_or_insert_with(&mut new_slot))
             }
         })

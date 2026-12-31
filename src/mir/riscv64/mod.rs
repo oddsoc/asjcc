@@ -28,5 +28,6 @@ mod frame;
 pub mod lower;
 pub mod mir;
 mod regalloc;
+mod shared_addresses;
 
 pub use abi::{CHERIBSD, L64PC128D, LP64D};

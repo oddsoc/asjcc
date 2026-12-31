@@ -288,7 +288,7 @@ impl Target {
             Self::Riscv64Linux
             | Self::Riscv64Purecap
             | Self::Riscv64Cheribsd => {
-                Box::new(riscv64::lower::lower(stage, output))
+                Box::new(riscv64::lower::lower(stage, options, output))
             }
         }
     }

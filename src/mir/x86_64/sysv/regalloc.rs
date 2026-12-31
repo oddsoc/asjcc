@@ -255,7 +255,7 @@ pub fn allocate(func: &mut Function, may_free_rbp: bool) {
         }
         _ => (OpInfo::default(), Flow::Next),
     });
-    let locations = regalloc::allocate(regs, code, &func.pseudos);
+    let locations = regalloc::allocate(regs, code, &func.pseudos, |_| false);
 
     let rbp = func.operands.frame();
     let mut slots: HashMap<usize, i32> = HashMap::new();

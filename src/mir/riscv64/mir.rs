@@ -82,13 +82,13 @@ pub fn fp_arg(idx: usize) -> Reg {
     Reg::F(10 + idx as u8)
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Base {
     Reg(Reg),
     Sym(String),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Address {
     pub base: Base,
     pub off: i64,
@@ -117,7 +117,7 @@ impl Address {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AluOp {
     Add,
     Sub,
@@ -140,7 +140,7 @@ pub enum AluOp {
 }
 
 // What an instruction gets its second operand from.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Source {
     Reg(Reg),
     Imm(i64),
@@ -159,7 +159,7 @@ impl From<i64> for Source {
 }
 
 // The comparisons put their result in an integer register.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FpOp {
     Add,
     Sub,
@@ -171,7 +171,7 @@ pub enum FpOp {
 }
 
 // When to branch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Cond {
     Equal,
     NotEqual,
@@ -194,18 +194,20 @@ impl Cond {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Callee {
     Sym(String),
     Reg(Reg),
 }
 
 // The destination always comes first. The sizes are in bytes.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Op {
     LoadImm(Reg, i64),
     Move(Reg, Reg),
     FpMove(Reg, Reg, usize),
+    // A floating point number, from its bits as an integer.
+    FpConst(Reg, i64, usize),
     // These move bits between the two kinds of register.
     FpFromBits(Reg, Reg, usize),
     FpToBits(Reg, Reg, usize),
@@ -242,6 +244,8 @@ pub enum Op {
     // The size is that of the destination, and the source has the other one.
     FpToFp(Reg, Reg, usize),
     SymAddress(Reg, Address),
+    // A capability for the code which is running.
+    CodePointer(Reg),
     // Pointers are capabilities if the target has them, which only these can
     // move: by a register, or by a constant.
     PtrAdd(Reg, Reg, Reg),
@@ -310,7 +314,9 @@ impl Op {
 
         match self {
             Self::LoadImm(dst, _)
+            | Self::FpConst(dst, ..)
             | Self::SymAddress(dst, _)
+            | Self::CodePointer(dst)
             | Self::ThreadOffset(dst, _)
             | Self::ThreadPointer(dst, _)
             | Self::LibraryThreadPointer(dst, _) => visit(dst, Write),

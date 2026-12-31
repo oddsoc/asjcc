@@ -26,25 +26,39 @@
 // The frame pointer is just below the arguments on the stack, and any registers
 // which were saved next to them. It's rounded down if the frame needs to be
 // aligned to more than the stack is.
+//
+// There's no need for it if the size of the frame is known and small. Everything is
+// then found from the stack pointer, and the return address is only saved if there's
+// a call.
 
 use super::mir::*;
 use super::regalloc::{Place, allocate};
+use crate::abi::STACK_ALIGNMENT;
 
 struct Rewriter {
     places: Vec<Place>,
     pseudos: Vec<Pseudo>,
     code: Vec<Inst>,
     word: usize,
+    // How far the frame pointer would be above the stack pointer, if it isn't kept.
+    freed: Option<i64>,
 }
 
-pub fn finish(func: &mut Function) {
+pub fn finish(func: &mut Function, may_free_fp: bool) {
     let places = allocate(func);
+    let size = func.stack + func.outgoing;
+    let is_freed = may_free_fp
+        && func.alignment <= STACK_ALIGNMENT
+        && fits_imm((size + func.reserved + STACK_ALIGNMENT) as i64)
+        && func.code.iter().all(only_offsets_fp);
+    let has_call = has_call(func);
     let old_code = std::mem::take(&mut func.code);
     let mut rewriter = Rewriter {
         places,
         pseudos: std::mem::take(&mut func.pseudos),
         code: Vec::with_capacity(old_code.len()),
         word: func.word,
+        freed: is_freed.then(|| size.next_multiple_of(STACK_ALIGNMENT) as i64),
     };
 
     let mut body = Vec::with_capacity(old_code.len());
@@ -62,13 +76,17 @@ pub fn finish(func: &mut Function) {
         rewriter.push(Op::Move(ARGS_PTR, STACK_ARGS_PTR));
     }
     let needs_frame = needs_frame(func, &body);
-    if needs_frame {
+    if needs_frame && is_freed {
+        rewriter.small_prologue(func, has_call);
+    } else if needs_frame {
         rewriter.prologue(func);
     }
     for inst in body {
         match inst {
             Inst::Op(Op::Return(regs)) => {
-                if needs_frame {
+                if needs_frame && is_freed {
+                    rewriter.small_epilogue(func, has_call);
+                } else if needs_frame {
                     rewriter.epilogue(func);
                 }
                 rewriter.code.push(Inst::Op(Op::Return(regs)));
@@ -84,6 +102,31 @@ pub fn finish(func: &mut Function) {
         }
     }
     func.code = rewriter.code;
+}
+
+// Whether an instruction doesn't use the frame pointer, or only to find something at
+// an offset from it.
+fn only_offsets_fp(inst: &Inst) -> bool {
+    let Inst::Op(op) = inst else {
+        return true;
+    };
+    let mut nr_uses = 0;
+    op.clone()
+        .visit_regs(|reg, _| nr_uses += (*reg == FP) as usize);
+    let nr_offset = match op {
+        Op::Load { address, .. } | Op::Store { address, .. } => {
+            (address.base == Base::Reg(FP)) as usize
+        }
+        Op::PtrAddImm(_, base, _) => (*base == FP) as usize,
+        _ => 0,
+    };
+    nr_uses == nr_offset
+}
+
+fn has_call(func: &Function) -> bool {
+    func.code
+        .iter()
+        .any(|inst| matches!(inst, Inst::Op(Op::Call(..))))
 }
 
 fn needs_frame(func: &Function, body: &[Inst]) -> bool {
@@ -104,6 +147,20 @@ impl Rewriter {
     // Adds an instruction, using others to make any offset which it doesn't have
     // room for.
     fn push(&mut self, mut op: Op) {
+        if let Some(distance) = self.freed {
+            match &mut op {
+                Op::Load { address, .. } | Op::Store { address, .. }
+                    if address.base == Base::Reg(FP) =>
+                {
+                    *address = Address::new(SP, address.off + distance);
+                }
+                Op::PtrAddImm(_, base, off) if *base == FP => {
+                    *base = SP;
+                    *off += distance;
+                }
+                _ => {}
+            }
+        }
         match &mut op {
             Op::Move(dst, src) | Op::FpMove(dst, src, _) if dst == src => {
                 return;
@@ -156,7 +213,7 @@ impl Rewriter {
         match reg {
             Reg::Pseudo(id) => match self.places[id] {
                 Place::Stack(off) => Some((off, self.pseudos[id].size)),
-                Place::Reg(_) => None,
+                Place::Reg(_) | Place::Remade(_) => None,
             },
             _ => None,
         }
@@ -166,15 +223,55 @@ impl Rewriter {
         match reg {
             Reg::Pseudo(id) => match self.places[id] {
                 Place::Reg(reg) => reg,
-                Place::Stack(_) => unreachable!(),
+                Place::Stack(_) | Place::Remade(_) => unreachable!(),
             },
             _ => reg,
         }
     }
 
+    // Makes something again which isn't kept anywhere, in another register.
+    fn remake(&mut self, dst: Reg, id: usize) {
+        let Place::Remade(mut op) = self.places[id].clone() else {
+            unreachable!()
+        };
+        op.visit_regs(|reg, access| {
+            if access == Access::Write {
+                *reg = dst;
+            }
+        });
+        self.push(op);
+    }
+
+    fn is_remade(&self, reg: Reg) -> Option<usize> {
+        match reg {
+            Reg::Pseudo(id) => {
+                matches!(self.places[id], Place::Remade(_)).then_some(id)
+            }
+            _ => None,
+        }
+    }
+
     fn op(&mut self, mut op: Op) {
+        let mut is_unneeded = false;
+        op.visit_regs(|reg, access| {
+            is_unneeded |=
+                access == Access::Write && self.is_remade(*reg).is_some();
+        });
+        if is_unneeded {
+            return;
+        }
+        if let Op::Move(dst, src) | Op::FpMove(dst, src, _) = op
+            && self.slot(dst).is_none()
+            && let Some(id) = self.is_remade(src)
+        {
+            self.remake(self.chosen(dst), id);
+            return;
+        }
+
         // One of these which uses the stack is just a load or a store.
-        if let Op::Move(dst, src) | Op::FpMove(dst, src, _) = op {
+        if let Op::Move(dst, src) | Op::FpMove(dst, src, _) = op
+            && self.is_remade(src).is_none()
+        {
             match (self.slot(dst), self.slot(src)) {
                 (Some(dst), Some(src)) if dst.0 == src.0 => return,
                 (None, Some((off, size))) => {
@@ -198,14 +295,16 @@ impl Rewriter {
             };
             let Pseudo { size, is_fp } = self.pseudos[id];
             let scratch = if is_fp { FP_SCRATCH } else { INT_SCRATCH };
-            let new = match (self.places[id], access) {
-                (Place::Reg(new), _) => new,
-                (Place::Stack(off), Access::Read) => {
+            let new = match (&self.places[id], access) {
+                (Place::Reg(new), _) => *new,
+                (Place::Stack(_) | Place::Remade(_), Access::Read) => {
                     nr_read += 1;
-                    loads.push((scratch[nr_read - 1], off, size));
+                    loads.push((scratch[nr_read - 1], id));
                     scratch[nr_read - 1]
                 }
+                (Place::Remade(_), Access::Write) => unreachable!(),
                 (Place::Stack(off), Access::Write) => {
+                    let off = *off;
                     result = Some((scratch[0], off, size));
                     scratch[0]
                 }
@@ -213,8 +312,11 @@ impl Rewriter {
             *reg = new;
         });
 
-        for (reg, off, size) in loads {
-            self.load(reg, off, size);
+        for (reg, id) in loads {
+            match self.slot(Reg::Pseudo(id)) {
+                Some((off, size)) => self.load(reg, off, size),
+                None => self.remake(reg, id),
+            }
         }
         self.push(op);
         if let Some((reg, off, size)) = result {
@@ -228,6 +330,28 @@ impl Rewriter {
         } else {
             self.word
         }
+    }
+
+    fn small_prologue(&mut self, func: &Function, has_call: bool) {
+        let distance = self.freed.unwrap();
+        self.add(SP, SP, -(distance + func.reserved as i64));
+        if has_call {
+            self.store(RA, -(self.word as i64), self.word);
+        }
+        for (reg, off) in &func.saved {
+            self.store(*reg, *off, self.saved_size(*reg));
+        }
+    }
+
+    fn small_epilogue(&mut self, func: &Function, has_call: bool) {
+        for (reg, off) in &func.saved {
+            self.load(*reg, *off, self.saved_size(*reg));
+        }
+        if has_call {
+            self.load(RA, -(self.word as i64), self.word);
+        }
+        let distance = self.freed.unwrap();
+        self.add(SP, SP, distance + func.reserved as i64);
     }
 
     fn prologue(&mut self, func: &Function) {

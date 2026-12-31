@@ -63,7 +63,8 @@ check_each_optimisation() {
         --keep-running-totals --eliminate-dead-stores --step-addresses \
         --use-conditional-moves --reorder-blocks \
         --shorten-instructions --omit-frame-pointer --reuse-reloads \
-        --load-whole-registers --free-frame-pointer; do
+        --load-whole-registers --free-frame-pointer --make-constants \
+        --clear-with-memset --share-addresses --share-loads; do
         check tests/portable/values.c $option
     done
 }

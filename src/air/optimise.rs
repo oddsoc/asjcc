@@ -90,6 +90,10 @@ optimisations! {
     free_frame_pointer,
     reuse_reloads,
     load_whole_registers,
+    make_constants,
+    clear_with_memset,
+    share_addresses,
+    share_loads,
 }
 
 impl Optimisations {

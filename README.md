@@ -239,9 +239,13 @@ gdb ./prog
 | `--use-conditional-moves` | Choose between two values without a branch, on x86-64. |
 | `--reorder-blocks` | Put what's likely to run next after each branch, and what's unlikely to run at all at the end of the function. This does nothing with `-g`. |
 | `--shorten-instructions` | Use smaller x86-64 instructions which do the same thing. |
-| `--free-frame-pointer` | Find what's on the stack from `rsp` on x86-64, so that `rbp` can hold a value. This does nothing with `-g`. |
+| `--free-frame-pointer` | Find what's on the stack from the stack pointer, so the frame pointer isn't needed. On x86-64, `rbp` can then hold a value. This does nothing with `-g`. |
 | `--reuse-reloads` | Don't load a value from the stack into a register which still has it, on x86-64. |
 | `--load-whole-registers` | Load one or two bytes into all of a register on x86-64, so as not to wait for what's in the rest of it. |
+| `--make-constants` | Make floating point constants from integers on RISC-V, instead of loading them, where it's quicker. |
+| `--clear-with-memset` | Call `memset` to clear large variables on RISC-V, instead of storing one word at a time. |
+| `--share-addresses` | Don't make the same address or constant more than once on RISC-V, and make them before a loop instead of in it. |
+| `--share-loads` | Don't load the same variable again on RISC-V if it can't have changed. |
 | `--omit-frame-pointer` | Don't set up `rbp` in x86-64 functions which have nothing on the stack. This does nothing with `-g`. |
 | `--help` | Print usage information and exit. |
 

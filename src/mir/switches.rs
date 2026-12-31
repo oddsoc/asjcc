@@ -49,7 +49,6 @@ pub fn plan(
     ty: &TypeRef,
     cases: &[(u64, AirId)],
     default: AirId,
-    has_tables: bool,
     next_label: &mut usize,
 ) -> Vec<Step> {
     let label = |id: AirId| air.label(id).unwrap();
@@ -61,11 +60,7 @@ pub fn plan(
     let bias = (is_signed(ty) as u64) << 63;
     cases.sort_by_key(|(value, _)| value ^ bias);
 
-    let groups = if has_tables {
-        group_cases(&cases)
-    } else {
-        cases.chunks(1).collect()
-    };
+    let groups = group_cases(&cases);
     let mut planner = Planner {
         default: label(default),
         next_label,

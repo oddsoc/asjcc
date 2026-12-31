@@ -33,6 +33,9 @@ use crate::flow::{self, Block, Flow};
 const LOOP_WEIGHT: usize = 8;
 const MAX_WEIGHT: usize = 1 << 15;
 
+// How much something which can be made again has to be used to be kept over a call.
+const MIN_SAVED_COST: usize = 5;
+
 // Something which can hold a value: the registers come first, followed by the
 // pseudo registers of the function.
 pub type NodeId = usize;
@@ -121,6 +124,7 @@ pub fn allocate<R: Copy + PartialEq>(
     regs: &Registers<R>,
     code: impl Iterator<Item = (OpInfo, Flow)>,
     pseudos: &[Pseudo],
+    is_remakeable: impl Fn(usize) -> bool,
 ) -> Vec<Location<R>> {
     let (ops, flow): (Vec<OpInfo>, Vec<Flow>) = code.unzip();
     let mut func = Function {
@@ -136,6 +140,14 @@ pub fn allocate<R: Copy + PartialEq>(
         graph = func.interference();
     }
 
+    let mut nr_merged = vec![0; func.merged.len()];
+    for node in 0..func.merged.len() {
+        nr_merged[func.find(node)] += 1;
+    }
+    let is_remakeable = |node: NodeId| {
+        node.checked_sub(regs.len()).is_some_and(&is_remakeable)
+            && nr_merged[node] == 1
+    };
     let costs = func.spill_costs();
     let mut chosen: HashMap<NodeId, NodeId> = HashMap::new();
 
@@ -152,6 +164,19 @@ pub fn allocate<R: Copy + PartialEq>(
             .collect();
         chosen.extend(colours.iter().map(|(n, c)| (*n, by_colour[c])));
     }
+
+    // What can be made again isn't worth saving a register for unless it's used
+    // often, since that has to be stored and loaded.
+    let is_cheap =
+        |node: NodeId| is_remakeable(node) && costs[node] < MIN_SAVED_COST;
+    let saved: BTreeSet<NodeId> = chosen
+        .iter()
+        .filter(|(node, _)| **node >= regs.len() && !is_cheap(**node))
+        .map(|(_, reg)| *reg)
+        .collect();
+    chosen.retain(|node, reg| {
+        !is_cheap(*node) || !regs.is_callee_saved(*reg) || saved.contains(reg)
+    });
 
     let shared = func.share_slots(&graph, &chosen);
     let mut slots: HashMap<NodeId, usize> = HashMap::new();

@@ -42,7 +42,7 @@ pub use generate::{generate, length_name};
 pub struct AirId(pub usize);
 
 // What can be done to a capability by an instruction.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CapabilityOp {
     GetTag,
     GetBase,
@@ -73,7 +73,7 @@ pub enum MemoryOrder {
     SeqCst = 5,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AtomicOp {
     Load,
     Store,

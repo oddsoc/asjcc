@@ -176,7 +176,7 @@ pub fn immediate_dominators(blocks: &[Block]) -> Vec<usize> {
 }
 
 // Whether a block is always run before another one, or is the same one.
-fn dominates(idoms: &[usize], block: usize, mut other: usize) -> bool {
+pub fn dominates(idoms: &[usize], block: usize, mut other: usize) -> bool {
     while other != block && other != idoms[other] {
         other = idoms[other];
     }

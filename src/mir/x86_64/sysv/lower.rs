@@ -720,14 +720,8 @@ impl MirGenerator<'_> {
         default: AirId,
     ) {
         let value = self.operand(expr);
-        let steps = switches::plan(
-            self.air,
-            ty,
-            cases,
-            default,
-            true,
-            &mut self.next_label,
-        );
+        let steps =
+            switches::plan(self.air, ty, cases, default, &mut self.next_label);
 
         for step in steps {
             match step {
