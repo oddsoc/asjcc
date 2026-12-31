@@ -556,6 +556,9 @@ impl MirGenerator<'_> {
                 self.long_double_to_int(v0, v1, size)
             }
             UnaryOp::FpToInt => self.emit_binary(Binary::CvtFpToInt, v0, v1),
+            UnaryOp::SquareRoot => {
+                self.emit_binary(Binary::SqrtFp, v0, v1);
+            }
             UnaryOp::Absolute => {
                 let bits = u64::MAX >> (64 - size * 8) >> 1;
                 let bits = bits as u128;

@@ -310,6 +310,7 @@ pub enum Binary {
     DivFp,
     XorFp,
     AndFp,
+    SqrtFp,
     CmpFp,
 }
 

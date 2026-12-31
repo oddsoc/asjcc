@@ -28,6 +28,7 @@ use std::collections::HashSet;
 
 use crate::air::inline::called_name;
 use crate::air::*;
+use crate::ast::BinaryOp;
 
 // The instruction which does the same as a function, and the type of its argument
 // and its result.
@@ -35,6 +36,8 @@ fn instruction(name: &str) -> Option<(UnaryOp, TypeRef)> {
     Some(match name {
         "fabs" => (UnaryOp::Absolute, double_type()),
         "fabsf" => (UnaryOp::Absolute, float_type()),
+        "sqrt" => (UnaryOp::SquareRoot, double_type()),
+        "sqrtf" => (UnaryOp::SquareRoot, float_type()),
         _ => return None,
     })
 }
@@ -43,6 +46,7 @@ struct Replacer<'a> {
     air: &'a mut AirArena,
     // A program's own versions of these could do something else.
     defined: &'a HashSet<String>,
+    sets_errno: bool,
 }
 
 impl Replacer<'_> {
@@ -77,12 +81,46 @@ impl Replacer<'_> {
         }
 
         let dst = *dst;
-        body.push(self.air.new_op(Op::Unary { op, src, dst }));
+        let result = self.air.new_op(Op::Unary { op, src, dst });
+        if op != UnaryOp::SquareRoot || !self.sets_errno {
+            body.push(result);
+            return true;
+        }
+
+        // Only the function can set errno. This also calls it for a NaN, which
+        // doesn't matter.
+        let zero = if is_float_type(&instruction_ty) {
+            Operand::Float(0.0)
+        } else {
+            Operand::Double(0.0)
+        };
+        let rhs = self.air.new_operand(zero);
+        let has_root = self.air.new_var(&int_type(true), "has_root");
+        let (call, end) = (self.air.new_label(), self.air.new_label());
+        body.extend([
+            self.air.new_op(Op::Binary {
+                op: BinaryOp::GreaterOrEq,
+                ty: instruction_ty,
+                lhs: src,
+                rhs,
+                dst: has_root,
+            }),
+            self.air.new_op(Op::JumpIf {
+                expr: has_root,
+                when: false,
+                label: call,
+            }),
+            result,
+            self.air.new_op(Op::Jump(end)),
+            call,
+            id,
+            end,
+        ]);
         true
     }
 }
 
-pub fn run(stage: &mut AirStage) {
+pub fn run(stage: &mut AirStage, sets_errno: bool) {
     let air = &mut stage.air;
     let defined: HashSet<String> = air
         .top_level
@@ -94,6 +132,7 @@ pub fn run(stage: &mut AirStage) {
         let mut replacer = Replacer {
             air,
             defined: &defined,
+            sets_errno,
         };
         for id in std::mem::take(body) {
             if !replacer.replace(id, body) {

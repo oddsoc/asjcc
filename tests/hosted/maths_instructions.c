@@ -1,5 +1,6 @@
 /* Uses the functions in <math.h> which can be instructions instead of calls. Returns
  * the number of the failed check. */
+#include <errno.h>
 #include <math.h>
 #include <string.h>
 
@@ -13,6 +14,16 @@ static unsigned bitsf(float x) {
     unsigned result;
     memcpy(&result, &x, sizeof result);
     return result;
+}
+
+static double length(double x, double y) { return sqrt(x * x + y * y); }
+
+static float lengthf(float x, float y) { return sqrtf(x * x + y * y); }
+
+static double roots(const double *values, int n) {
+    double total = 0;
+    for (int i = 0; i < n; i++) total += sqrt(values[i]) * values[i];
+    return total;
 }
 
 static double distance(double a, double b) { return fabs(a - b); }
@@ -42,5 +53,26 @@ int main(void) {
     x = fabs(x);
     if (x != 2.5) return 9;
     fabs(x);
-    return 0;
+
+    double squares[] = {1, 4, 9, 16};
+    if (length(3, 4) != 5 || lengthf(6, 8) != 10) return 10;
+    if (sqrt(6.25) != 2.5 || sqrtf(0.25f) != 0.5f) return 11;
+    if (roots(squares, 4) != 1 + 8 + 27 + 64) return 12;
+    if (bits(sqrt(zero)) != bits(-0.0) || sqrt(infinity) != infinity) return 13;
+    x = sqrt(x + 4);
+    if (x * x < 6.49 || x * x > 6.51) return 14;
+    if (sqrt(x) != sqrt((double)x) || sqrtl(2.25L) != 1.5L) return 15;
+
+    errno = 0;
+    if (sqrt(4 * x) < 0 || sqrtf(-f) < 0 || errno != 0) return 16;
+    double root = sqrt(-x);
+    if (root == root) return 17;
+    if ((math_errhandling & MATH_ERRNO) && errno != EDOM) return 18;
+    errno = 0;
+    float rootf = sqrtf(f);
+    if (rootf == rootf) return 19;
+    if ((math_errhandling & MATH_ERRNO) && errno != EDOM) return 20;
+    errno = 0;
+    root = sqrt(nan);
+    return root == root || errno != 0 ? 21 : 0;
 }

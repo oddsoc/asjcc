@@ -106,7 +106,7 @@ Options:
                      --inline-longer-functions
   -O2                Enable all of the optimisations below
   --use-maths-instructions
-                     Use an instruction instead of calling fabs
+                     Use an instruction instead of calling fabs or sqrt
   --inline-functions Put short functions where they're called, unless -g is
                      used
   --inline-longer-functions
@@ -469,7 +469,7 @@ fn codegen(files: &[PathBuf], config: &Config) {
         let inlines = config.optimise.inlines();
         let mut ir = air::generate(&stage, preprocessor, inlines);
         if config.optimise.use_maths_instructions {
-            maths::run(&mut ir);
+            maths::run(&mut ir, config.target.maths_sets_errno());
         }
         if inlines {
             inline::run(

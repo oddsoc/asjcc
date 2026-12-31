@@ -146,6 +146,7 @@ impl Function {
                         | Binary::Movzx
                         | Binary::CvtFpToInt
                         | Binary::CvtFpToFp
+                        | Binary::SqrtFp
                         | Binary::CvtIntToFp
                 );
                 if !is_move {

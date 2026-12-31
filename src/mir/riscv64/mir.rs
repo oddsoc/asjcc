@@ -239,6 +239,7 @@ pub enum Op {
     },
     FpNeg(Reg, Reg, usize),
     FpAbs(Reg, Reg, usize),
+    FpSqrt(Reg, Reg, usize),
     IntToFp {
         dst: Reg,
         src: Reg,
@@ -338,6 +339,7 @@ impl Op {
             | Self::FpToBits(dst, src, _)
             | Self::FpNeg(dst, src, _)
             | Self::FpAbs(dst, src, _)
+            | Self::FpSqrt(dst, src, _)
             | Self::FpToFp(dst, src, _)
             | Self::IntToFp { dst, src, .. }
             | Self::FpToInt { dst, src, .. }

@@ -126,6 +126,7 @@ fn binary_name(op: Binary, src: usize, dst: usize) -> String {
         Binary::MulFp => format!("muls{fp}"),
         Binary::DivFp => format!("divs{fp}"),
         Binary::XorFp => format!("xorp{fp}"),
+        Binary::SqrtFp => format!("sqrts{fp}"),
         Binary::AndFp => format!("andp{fp}"),
         Binary::CmpFp => format!("ucomis{fp}"),
     }

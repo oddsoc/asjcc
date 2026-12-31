@@ -729,7 +729,9 @@ SQLite has been the main way of measuring, as it's a large program with many kin
 
 ### Maths functions
 
-`src/air/maths.rs` uses an instruction in place of calls to `fabs` and `fabsf`. It goes before inlining, since a function which only has an instruction in it is more likely to be short enough. If the program defines a function with one of those names, or declares it with other types, the call is left alone. `fabsl` still makes a call.
+`src/air/maths.rs` uses an instruction in place of calls to `fabs`, `sqrt` and the versions of them for `float`. It goes before inlining, since a function which only has an instruction in it is more likely to be short enough. If the program defines a function with one of those names, or declares it with other types, the call is left alone. Those for `long double` are still calls.
+
+Giving `sqrt` a number below zero sets `errno`, other than on FreeBSD. The instruction doesn't, so it's only used if the number is at least zero, and the function is called if not. The call is hardly ever made, but it still means that values which are needed afterwards can't be in the registers that a call could change. gcc does the same without `-fno-math-errno`.
 
 ### Inlining
 

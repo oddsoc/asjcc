@@ -1180,6 +1180,10 @@ impl<'a> MirGenerator<'a> {
                 let value = self.value(src);
                 self.emit_to(dst, |dst| Op::FpAbs(dst, value, size_of(&ty)));
             }
+            UnaryOp::SquareRoot => {
+                let value = self.value(src);
+                self.emit_to(dst, |dst| Op::FpSqrt(dst, value, size_of(&ty)));
+            }
             UnaryOp::Not => unreachable!(),
         }
     }

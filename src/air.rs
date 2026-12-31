@@ -99,6 +99,8 @@ pub enum UnaryOp {
     Negate,
     // Clears the sign of a floating point number.
     Absolute,
+    // This is a NaN for anything below zero.
+    SquareRoot,
     Not,
 }
 

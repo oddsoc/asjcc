@@ -181,6 +181,12 @@ impl Target {
         }
     }
 
+    // Whether the functions in <math.h> set errno when they're given something
+    // which doesn't have a result. FreeBSD's never do.
+    pub fn maths_sets_errno(self) -> bool {
+        self != Self::Riscv64Cheribsd
+    }
+
     // Whether code can be made for shared libraries, and for programs which can be
     // loaded anywhere. For CheriBSD all of it can, as symbols are always found
     // through the table of capabilities.

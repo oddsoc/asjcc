@@ -322,6 +322,9 @@ fn fmt_op(op: &Op) -> String {
         Op::FpAbs(dst, src, size) => {
             format!("fabs.{} {dst}, {src}", fp_suffix(*size))
         }
+        Op::FpSqrt(dst, src, size) => {
+            format!("fsqrt.{} {dst}, {src}", fp_suffix(*size))
+        }
         Op::FpConst(dst, bits, size) => {
             let suffix = if *size == 4 { "w" } else { "d" };
             let scratch = ADDRESS_SCRATCH;

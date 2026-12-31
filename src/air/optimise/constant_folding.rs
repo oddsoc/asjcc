@@ -189,6 +189,9 @@ fn fold_unary(
     let fold_fp = |value: f64| match op {
         UnaryOp::FpToInt => fp_to_int(value, size_of(&dst_ty)),
         UnaryOp::FpToFp => Some(Const::fp(&dst_ty, value)),
+        UnaryOp::SquareRoot if value >= 0.0 => {
+            Some(Const::fp(&dst_ty, value.sqrt()))
+        }
         UnaryOp::Absolute => Some(Const::fp(&dst_ty, value.abs())),
         _ => None,
     };

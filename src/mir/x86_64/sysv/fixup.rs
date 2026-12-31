@@ -241,12 +241,14 @@ impl Fixup<'_> {
             return;
         }
 
-        let (scratch, mov) =
-            if matches!(op, Binary::CvtFpToFp | Binary::CvtIntToFp) {
-                (Xmm15, Binary::MovFp)
-            } else {
-                (R11, Binary::Mov)
-            };
+        let (scratch, mov) = if matches!(
+            op,
+            Binary::CvtFpToFp | Binary::CvtIntToFp | Binary::SqrtFp
+        ) {
+            (Xmm15, Binary::MovFp)
+        } else {
+            (R11, Binary::Mov)
+        };
         let dst_size = self.operands.size(dst);
         let reg = self.operands.reg(scratch, dst_size);
         self.binary(op, src, reg);
@@ -408,9 +410,10 @@ impl Fixup<'_> {
             Op::Binary(op, src, dst) => match op {
                 Binary::Mov | Binary::MovFp => self.copy(op, src, dst),
                 Binary::Movzx => self.movzx(src, dst),
-                Binary::Movsx | Binary::CvtFpToInt | Binary::CvtFpToFp => {
-                    self.write_reg(op, src, dst)
-                }
+                Binary::Movsx
+                | Binary::CvtFpToInt
+                | Binary::CvtFpToFp
+                | Binary::SqrtFp => self.write_reg(op, src, dst),
                 Binary::Lea => {
                     let src = self.address(src, R10);
                     self.write_reg(op, src, dst);
