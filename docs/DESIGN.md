@@ -1622,26 +1622,28 @@ These are from `scripts/bench_sqlite.sh` in December 2026, on one machine. The t
 
 | Compiler | Compiling | Size | Running |
 | --- | --- | --- | --- |
-| `gcc -O0` | 4.2 | 1,141 KB | 0.83 |
-| `gcc -O2` | 30.8 | 1,035 KB | 0.25 |
-| `asjcc` | 2.0 | 782 KB | 0.42 |
-| `asjcc -O1` | 5.4 | 741 KB | 0.34 |
-| `asjcc -O2` | 7.0 | 853 KB | 0.33 |
+| `gcc -O0` | 3.7 | 1,141 KB | 0.83 |
+| `gcc -O2` | 26.4 | 1,035 KB | 0.21 |
+| `clang -O0` | 1.7 | 1,027 KB | 0.49 |
+| `clang -O2` | 20.7 | 1,098 KB | 0.22 |
+| `asjcc` | 1.8 | 782 KB | 0.38 |
+| `asjcc -O1` | 4.9 | 724 KB | 0.26 |
+| `asjcc -O2` | 6.4 | 831 KB | 0.25 |
 
-The times are for the processor, and compiling includes running the assembler. `gcc -O0` keeps every variable in memory, while asjcc always allocates registers, which probably explains most of the difference between them. The [limits](#known-limits) below are the likely reasons for being behind `gcc -O2`.
+The times are for the processor, and compiling includes running the assembler. With `-O0`, gcc and clang keep every variable in memory, while asjcc always allocates registers, which probably explains most of the difference between them. The [limits](#known-limits) below are the likely reasons for being behind them with `-O2`.
 
-Without the assembler, `asjcc -S` takes 1.7 seconds, or 6.8 with `-O2`. Running the first stages by themselves shows where it goes:
+Without the assembler, `asjcc -S` takes 1.6 seconds, or 6.1 with `-O2`. Running the first stages by themselves shows where it goes:
 
 | Stage | Seconds |
 | --- | --- |
-| Preprocessing | 0.08 |
+| Preprocessing | 0.07 |
 | Tokenising | 0.01 |
 | Parsing | 0.15 |
-| Checking and folding | 0.14 |
-| Everything from AIR to assembly | 1.36 |
-| Optimising with `-O2` | about 5, including work on the larger code it gives |
+| Checking and folding | 0.13 |
+| Everything from AIR to assembly | 1.21 |
+| Optimising with `-O2` | about 4.5, including work on the larger code it gives |
 
-This copy of SQLite has already been preprocessed, so that stage has less to do than usual. Memory reaches about 270 MB.
+This copy of SQLite has already been preprocessed, so that stage has less to do than usual. Memory reaches about 250 MB, or 290 MB with `-O2`.
 
 ## Known limits
 
