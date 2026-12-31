@@ -700,14 +700,15 @@ The optimiser works on AIR in SSA form and leaves it in SSA form. It's off by de
 
 1. [constant folding](#constant-folding) (`--fold-constants`)
 2. [simpler arithmetic](#simpler-arithmetic) (`--simplify-arithmetic`)
-3. [unreachable code](#unreachable-code) (`--eliminate-unreachable-code`)
-4. [splitting structs](#splitting-structs) (`--split-structs`)
-5. [common subexpressions](#common-subexpressions) (`--eliminate-common-subexpressions`)
-6. [copy propagation](#copy-propagation) (`--propagate-copies`)
-7. [known branches](#known-branches) (`--follow-known-branches`)
-8. [loop invariants](#loop-invariants) (`--move-loop-invariants`)
-9. [running totals](#running-totals) (`--keep-running-totals`)
-10. [dead stores](#dead-stores) (`--eliminate-dead-stores`)
+3. [small copies](#small-copies) (`--expand-copies`)
+4. [unreachable code](#unreachable-code) (`--eliminate-unreachable-code`)
+5. [splitting structs](#splitting-structs) (`--split-structs`)
+6. [common subexpressions](#common-subexpressions) (`--eliminate-common-subexpressions`)
+7. [copy propagation](#copy-propagation) (`--propagate-copies`)
+8. [known branches](#known-branches) (`--follow-known-branches`)
+9. [loop invariants](#loop-invariants) (`--move-loop-invariants`)
+10. [running totals](#running-totals) (`--keep-running-totals`)
+11. [dead stores](#dead-stores) (`--eliminate-dead-stores`)
 
 When there's nothing left for those to do, [addresses are stepped](#stepped-addresses) (`--step-addresses`), and if that changes anything they all go again. Last of all, [range checks are combined](#range-checks) (`--combine-range-checks`), and short branches become [conditional moves](#conditional-moves) (`--use-conditional-moves`). Once the phis have been taken out, [tail calls](#tail-calls) are found (`--use-tail-calls`) and the blocks are [put in order](#ordering-blocks) (`--reorder-blocks`). The x86-64 backend also has [shorter instructions](#shorter-instructions) (`--shorten-instructions`).
 
@@ -715,7 +716,7 @@ They feed each other. Copy propagation puts a constant into a comparison, foldin
 
 Going round until nothing changes means that the order hardly affects the result, only how many rounds it takes. It also means that the last round always does nothing. Larger compilers run a fixed list of passes, some of them several times, which is faster and harder to get right. Each pass here has to be sure to stop: two which undid each other's work would go on forever.
 
-After the third step there's a check on which variables still have their address taken. If the last use of `&x` has gone, `x` no longer has to be in memory, so SSA form is built again and `x` is split into values like any other variable.
+After the fourth step there's a check on which variables still have their address taken. If the last use of `&x` has gone, `x` no longer has to be in memory, so SSA form is built again and `x` is split into values like any other variable.
 
 ### What it doesn't know
 
@@ -846,6 +847,12 @@ So `x / 7` for an `int` is a multiplication, a shift, and one more shift and a s
 ```
 
 Dividing by zero, by a negative number, or by more than half of the largest unsigned number is left alone.
+
+### Small copies
+
+`memcpy(&x, p, 8)` is the usual way to read a number which might not be aligned. A call takes far longer than the load which it's for, and loses whatever is in the registers which a call can change. So `src/air/optimise/block_copies.rs` replaces `memcpy`, `memmove` and `memset` with loads and stores, if the size is constant and takes at most four of each. `memmove` does all of its loads first, as the two places could overlap. The value given to `memset` has to be constant too.
+
+This is only for x86-64, which doesn't mind if an address isn't aligned. On RISC-V that might not work, and nothing in the AIR says how well a pointer is aligned. With capabilities, a copy of a pointer also has to be made with a capability load, or it can't be used.
 
 ### Unreachable code
 

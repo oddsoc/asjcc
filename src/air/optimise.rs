@@ -21,6 +21,7 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
+mod block_copies;
 mod common_subexpressions;
 mod conditional_moves;
 mod constant_folding;
@@ -76,6 +77,7 @@ optimisations! {
     rotate_loops,
     fold_constants,
     simplify_arithmetic,
+    expand_copies,
     eliminate_unreachable_code,
     split_structs,
     eliminate_common_subexpressions,
@@ -310,8 +312,11 @@ fn optimise_function(
         if options.fold_constants {
             changed |= constant_folding::run(air, body);
         }
-        let has_new_vars = options.simplify_arithmetic
+        let mut has_new_vars = options.simplify_arithmetic
             && simpler_arithmetic::run(air, body, &vars);
+        if options.expand_copies {
+            has_new_vars |= block_copies::run(air, body);
+        }
         changed |= has_new_vars;
         if options.eliminate_unreachable_code {
             changed |= unreachable_code::run(air, body);

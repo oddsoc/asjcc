@@ -117,6 +117,7 @@ Options:
   --simplify-arithmetic
                      Avoid multiplying and dividing by constants, where
                      possible
+  --expand-copies    Copy or set a few bytes without calling memcpy or memset
   --eliminate-unreachable-code
                      Remove code which can never run
   --split-structs    Keep the members of a struct in registers, where possible
@@ -301,6 +302,9 @@ pub fn parse_args(args: &[String]) -> (Vec<PathBuf>, Config) {
     }
     if !config.target.has_conditional_moves() {
         config.optimise.use_conditional_moves = false;
+    }
+    if !config.target.allows_unaligned() {
+        config.optimise.expand_copies = false;
     }
 
     if config.output_dir.is_none()

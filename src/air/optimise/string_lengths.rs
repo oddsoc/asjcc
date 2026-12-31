@@ -29,7 +29,7 @@ use crate::air::inline::called_name;
 use crate::air::*;
 
 // Whether the program has its own version of a function, which could do something else.
-fn is_defined(air: &AirArena, name: &str) -> bool {
+pub(super) fn is_defined(air: &AirArena, name: &str) -> bool {
     air.top_level
         .iter()
         .filter_map(|id| air.function(*id))

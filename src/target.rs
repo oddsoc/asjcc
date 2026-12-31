@@ -181,6 +181,11 @@ impl Target {
         }
     }
 
+    // Whether something can be loaded or stored at any address, and quickly.
+    pub fn allows_unaligned(self) -> bool {
+        self == Self::X86_64Linux
+    }
+
     // Whether pointers are capabilities.
     pub fn is_purecap(self) -> bool {
         matches!(self, Self::Riscv64Purecap | Self::Riscv64Cheribsd)

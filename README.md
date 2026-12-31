@@ -228,6 +228,7 @@ gdb ./prog
 | `--rotate-loops` | Test whether a loop carries on at the end of it, so there's one jump each time round and not two. |
 | `--fold-constants` | Evaluate constant expressions at compile time. |
 | `--simplify-arithmetic` | Use shifts and masks for powers of two, multiply instead of dividing by other constants, and remove arithmetic which does nothing. |
+| `--expand-copies` | Copy or set a few bytes on x86-64 without calling `memcpy`, `memmove` or `memset`. |
 | `--eliminate-unreachable-code` | Remove code which can never run, along with useless jumps and labels. |
 | `--split-structs` | Keep the members of a struct, or the parts of a complex number, in registers instead of in memory. |
 | `--eliminate-common-subexpressions` | Work out a value once if it's needed again soon after. |
