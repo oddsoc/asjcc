@@ -306,8 +306,8 @@ fn optimise_function(
         if options.fold_constants {
             changed |= constant_folding::run(air, body);
         }
-        let has_new_vars =
-            options.simplify_arithmetic && simpler_arithmetic::run(air, body);
+        let has_new_vars = options.simplify_arithmetic
+            && simpler_arithmetic::run(air, body, &vars);
         changed |= has_new_vars;
         if options.eliminate_unreachable_code {
             changed |= unreachable_code::run(air, body);

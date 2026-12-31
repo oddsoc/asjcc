@@ -816,7 +816,9 @@ That's five instructions, and still much quicker than dividing.
 
 A constant on the left of something like `2 + x` is moved to the right, so that the passes and backends only have one case to look for.
 
-Floating point is left alone. `x + 0.0` isn't always `x`, since it turns negative zero into zero.
+Two operations which undo each other, such as `~~x`, become a copy. `!!x` is the same as `x != 0`, and `!(x < y)` is the same as `x >= y`, so each only takes one comparison. For floating point that's only done with `==` and `!=`, since `x < y` and `x >= y` are both false if either is a NaN.
+
+Floating point is otherwise left alone. `x + 0.0` isn't always `x`, since it turns negative zero into zero.
 
 Dividing by any other positive constant becomes a multiplication by its reciprocal, scaled up by a power of two, and then a shift down. The multiplier is rounded up, and has enough bits that the error never reaches the result. A remainder takes away the quotient times the divisor from the original number. This is in `simpler_arithmetic/division.rs`, and follows the method published by Granlund and Montgomery:
 

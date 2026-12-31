@@ -24,13 +24,16 @@
 mod division;
 
 use super::constant_folding::int_constant;
-use super::is_volatile_access;
+use super::{Vars, is_interchangeable, is_volatile_access};
 use crate::air::*;
 use crate::ast::BinaryOp;
 
 struct Simplifier<'a> {
     air: &'a mut AirArena,
     body: Vec<AirId>,
+    vars: &'a Vars,
+    // The instruction which sets each value.
+    set_by: Vec<Option<AirId>>,
 }
 
 impl Simplifier<'_> {
@@ -159,21 +162,97 @@ impl Simplifier<'_> {
         true
     }
 
+    // What sets a value, if that only uses things which can't have changed since.
+    fn setter(&self, id: AirId) -> Option<Op> {
+        let op = self.air.op(self.set_by[self.vars.value(id)?]?)?;
+        let is_fixed = |id: &AirId| {
+            self.vars.value(*id).is_some()
+                || matches!(
+                    &self.air[*id],
+                    Air::Operand(
+                        Operand::Integer { .. }
+                            | Operand::Float(_)
+                            | Operand::Double(_)
+                    )
+                )
+        };
+        op.sources().iter().all(is_fixed).then(|| op.clone())
+    }
+
+    // Does the same as an instruction and the one which sets its operand, if they
+    // undo each other or can be done together.
+    fn replace_unary(&mut self, op: UnaryOp, src: AirId, dst: AirId) -> bool {
+        match (op, self.setter(src)) {
+            (
+                UnaryOp::Complement | UnaryOp::Negate,
+                Some(Op::Unary {
+                    op: first,
+                    src: value,
+                    ..
+                }),
+            ) if op == first => {
+                let types =
+                    [value, src, dst].map(|id| self.air.operand_type(id));
+                if is_fp_type(&types[0])
+                    || !is_interchangeable(&types[0], &types[1])
+                    || !is_interchangeable(&types[0], &types[2])
+                {
+                    return false;
+                }
+                self.emit(Op::Copy { src: value, dst });
+            }
+            (
+                UnaryOp::Not,
+                Some(Op::Unary {
+                    op: UnaryOp::Not,
+                    src: value,
+                    ..
+                }),
+            ) => {
+                let ty = self.air.operand_type(value);
+                if is_fp_type(&ty) || is_in_parts(&ty) {
+                    return false;
+                }
+                self.with_constant(BinaryOp::NotEq, &ty, value, 0, dst);
+            }
+            (
+                UnaryOp::Not,
+                Some(Op::Binary {
+                    op, ty, lhs, rhs, ..
+                }),
+            ) => {
+                let Some(opposite) = op
+                    .opposite()
+                    .filter(|_| op.is_equality() || !is_fp_type(&ty))
+                else {
+                    return false;
+                };
+                self.emit_binary(opposite, &ty, lhs, rhs, dst);
+            }
+            _ => return false,
+        }
+        true
+    }
+
     // Does the same as an instruction in a simpler way, if there is one.
     fn replace(&mut self, id: AirId) -> bool {
-        let Some(Op::Binary {
-            op,
-            ty,
-            lhs,
-            rhs,
-            dst,
-        }) = self
+        let op = self
             .air
             .op(id)
             .filter(|op| !is_volatile_access(self.air, op))
-            .cloned()
-        else {
-            return false;
+            .cloned();
+        let (op, ty, lhs, rhs, dst) = match op {
+            Some(Op::Unary { op, src, dst }) => {
+                return self.replace_unary(op, src, dst);
+            }
+            Some(Op::Binary {
+                op,
+                ty,
+                lhs,
+                rhs,
+                dst,
+            }) => (op, ty, lhs, rhs, dst),
+            _ => return false,
         };
         if is_fp_type(&ty) || !matches!(size_of(&ty), 4 | 8) {
             return false;
@@ -205,8 +284,14 @@ impl Simplifier<'_> {
 }
 
 // This makes new variables if it changes anything.
-pub fn run(air: &mut AirArena, body: &mut Vec<AirId>) -> bool {
+pub(super) fn run(
+    air: &mut AirArena,
+    body: &mut Vec<AirId>,
+    vars: &Vars,
+) -> bool {
     let mut simplifier = Simplifier {
+        set_by: vars.setters(air, body),
+        vars,
         air,
         body: Vec::with_capacity(body.len()),
     };

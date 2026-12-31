@@ -202,6 +202,20 @@ impl BinaryOp {
                 Self::Less | Self::LessOrEq | Self::Greater | Self::GreaterOrEq
             )
     }
+
+    // The comparison which is true when this one isn't, unless one of the numbers
+    // is a NaN. If it's for equality, that makes no difference.
+    pub fn opposite(self) -> Option<Self> {
+        Some(match self {
+            Self::Equal => Self::NotEq,
+            Self::NotEq => Self::Equal,
+            Self::Less => Self::GreaterOrEq,
+            Self::LessOrEq => Self::Greater,
+            Self::Greater => Self::LessOrEq,
+            Self::GreaterOrEq => Self::Less,
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
