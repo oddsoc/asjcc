@@ -61,7 +61,7 @@ check_each_optimisation() {
         --eliminate-common-subexpressions \
         --propagate-copies --follow-known-branches --move-loop-invariants \
         --keep-running-totals --eliminate-dead-stores --step-addresses \
-        --combine-range-checks --use-conditional-moves --reorder-blocks \
+        --combine-range-checks --use-conditional-moves --use-tail-calls --reorder-blocks \
         --shorten-instructions --omit-frame-pointer --reuse-reloads \
         --load-whole-registers --free-frame-pointer --make-constants \
         --clear-with-memset --share-addresses --share-loads; do

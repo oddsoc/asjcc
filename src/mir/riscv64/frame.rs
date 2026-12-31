@@ -87,13 +87,13 @@ pub fn finish(func: &mut Function, has_cfi: bool, may_free_fp: bool) {
     }
     for inst in body {
         match inst {
-            Inst::Op(Op::Return(regs)) => {
+            Inst::Op(op @ (Op::TailCall(..) | Op::Return(_))) => {
                 if needs_frame && is_freed {
                     rewriter.small_epilogue(func, has_call);
                 } else if needs_frame {
                     rewriter.epilogue(func);
                 }
-                rewriter.code.push(Inst::Op(Op::Return(regs)));
+                rewriter.code.push(Inst::Op(op));
                 rewriter.cfi(Cfi::Recall);
             }
             Inst::Label(label) => {

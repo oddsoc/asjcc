@@ -337,6 +337,8 @@ pub enum Op {
     Fpu(FpuOp),
     // The function, and the registers which hold its arguments.
     Call(OperandId, Vec<Register>),
+    // Jumps to a function after undoing the frame, with the same operands.
+    TailCall(OperandId, Vec<Register>),
     // The registers which hold the result.
     Ret(Vec<Register>),
     PushBytes(usize),

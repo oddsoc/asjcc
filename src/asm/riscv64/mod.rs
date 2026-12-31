@@ -428,6 +428,10 @@ fn fmt_op(op: &Op) -> String {
                 }
             }
         }
+        Op::TailCall(Callee::Sym(symbol), _) => {
+            format!("tail {}", callee_name(symbol))
+        }
+        Op::TailCall(Callee::Reg(reg), _) => format!("jr {reg}"),
         Op::Atomic(op, size) => fmt_atomic(*op, *size),
         Op::Fence(before, after) => format!("fence {before}, {after}"),
         Op::Jump(label) => format!("j .L{label}"),
@@ -471,9 +475,10 @@ fn write_callee_names(out: &mut String, objects: &[Object<Function>]) {
         })
         .flatten()
         .filter_map(|inst| match inst {
-            Inst::Op(Op::Call(Callee::Sym(symbol), ..)) => {
-                Some(symbol.as_ref())
-            }
+            Inst::Op(
+                Op::Call(Callee::Sym(symbol), ..)
+                | Op::TailCall(Callee::Sym(symbol), _),
+            ) => Some(symbol.as_ref()),
             _ => None,
         })
         .filter(|symbol: &&str| !symbol.is_ascii())

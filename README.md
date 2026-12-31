@@ -239,6 +239,7 @@ gdb ./prog
 | `--step-addresses` | Move a pointer on each time round a loop, rather than multiplying to find where it should be. |
 | `--combine-range-checks` | Find whether a number is in a range with one comparison instead of two. |
 | `--use-conditional-moves` | Choose between two values without a branch, on x86-64. |
+| `--use-tail-calls` | Jump to a function which is called just before returning, so that it returns straight to the caller. This does nothing with `-g`. |
 | `--reorder-blocks` | Put what's likely to run next after each branch, and what's unlikely to run at all at the end of the function. This does nothing with `-g`. |
 | `--shorten-instructions` | Use smaller x86-64 instructions which do the same thing. |
 | `--free-frame-pointer` | Find what's on the stack from the stack pointer, so the frame pointer isn't needed. On x86-64, `rbp` can then hold a value. This does nothing with `-g`. |

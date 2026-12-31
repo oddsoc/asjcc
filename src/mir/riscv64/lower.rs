@@ -1510,6 +1510,11 @@ impl<'a> Lower<'a> for MirGenerator<'a> {
                 nr_named,
                 dst,
             } => self.call(ty, *func, args, *nr_named, *dst),
+            air::Op::TailCall {
+                func,
+                args,
+                nr_named,
+            } => self.tail_call(*func, args, *nr_named),
             air::Op::Return(ty, value) => self.return_stmt(ty, *value),
             // These were removed before starting.
             // There's no instruction for this without an extension.

@@ -469,7 +469,7 @@ impl Fixup<'_> {
                 let target = self.address(target, R10);
                 self.emit(Op::JmpIndirect(target, labels));
             }
-            Op::Ret(_) => {
+            Op::TailCall(..) | Op::Ret(_) => {
                 self.epilogue();
                 self.emit(op);
                 self.cfi(Cfi::Recall);

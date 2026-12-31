@@ -86,7 +86,8 @@ optimisations! {
     step_addresses,
     combine_range_checks,
     use_conditional_moves,
-    // This is done after the others, by air::block_order.
+    // These are done after the others, by air::tail_calls and air::block_order.
+    use_tail_calls,
     reorder_blocks,
     eliminate_dead_stores,
     shorten_instructions,

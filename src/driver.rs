@@ -30,7 +30,7 @@ use std::process::Command;
 
 use crate::abi::set_abi;
 use crate::air::optimise::{Optimisations, optimise};
-use crate::air::{self, block_order, inline, maths, rotate, ssa};
+use crate::air::{self, block_order, inline, maths, rotate, ssa, tail_calls};
 use crate::errors::Error;
 use crate::expr::Folder;
 use crate::jumps::check_jumps;
@@ -138,6 +138,8 @@ Options:
                      Choose between two values without a branch
   --eliminate-dead-stores
                      Remove writes which are never read
+  --use-tail-calls   Jump to a function which is called last, so that it
+                     returns straight to the caller, unless -g is used
   --reorder-blocks   Put the code which is likely to run next after each
                      branch, and what's unlikely to run at the end, unless -g
                      is used
@@ -292,6 +294,8 @@ pub fn parse_args(args: &[String]) -> (Vec<PathBuf>, Config) {
         config.optimise.inline_longer_functions = false;
         // Moving blocks would leave its scopes in the wrong places.
         config.optimise.reorder_blocks = false;
+        // The functions which make them would be missing from a backtrace.
+        config.optimise.use_tail_calls = false;
         // It finds the frame from the frame pointer.
         config.optimise.omit_frame_pointer = false;
     }
@@ -485,6 +489,9 @@ fn codegen(files: &[PathBuf], config: &Config) {
         }
         ssa::build(&mut ir);
         optimise(&mut ir, &config.optimise);
+        if config.optimise.use_tail_calls {
+            tail_calls::run(&mut ir, config.target.is_purecap());
+        }
         if config.optimise.reorder_blocks {
             block_order::run(&mut ir);
         }

@@ -51,7 +51,7 @@ struct Piece {
 }
 
 impl Piece {
-    // Results are only ever in registers.
+    // Results are only ever in registers, as are the arguments of a tail call.
     fn reg(&self) -> Reg {
         match self.location {
             Location::Reg(reg) => reg,
@@ -510,15 +510,7 @@ impl MirGenerator<'_> {
             }
         }
 
-        // Either the name of a function, or a register which points to one.
-        let callee = match &self.air[func] {
-            Air::Operand(air::Operand::Sym(ty, name))
-                if is_function_type(ty) =>
-            {
-                Callee::Sym(name.clone())
-            }
-            _ => Callee::Reg(self.value(func)),
-        };
+        let callee = self.callee(func);
 
         self.func.outgoing =
             self.func.outgoing.max(assigner.stack.next_multiple_of(16));
@@ -588,6 +580,51 @@ impl MirGenerator<'_> {
                 self.receive(dst, ty, &piece, piece.reg());
             }
         }
+    }
+
+    // Either the name of a function, or a register which points to one.
+    fn callee(&mut self, func: AirId) -> Callee {
+        match &self.air[func] {
+            Air::Operand(air::Operand::Sym(ty, name))
+                if is_function_type(ty) =>
+            {
+                Callee::Sym(name.clone())
+            }
+            _ => Callee::Reg(self.value(func)),
+        }
+    }
+
+    // The arguments are all scalars, and there are enough registers for them.
+    pub fn tail_call(
+        &mut self,
+        func: AirId,
+        args: &[AirId],
+        nr_named: Option<usize>,
+    ) {
+        let mut callee = self.callee(func);
+        let mut assigner = self.assigner();
+        let mut moves = Vec::new();
+        for (idx, arg) in args.iter().enumerate() {
+            let ty = self.operand_type(*arg);
+            let is_named = nr_named.is_none_or(|nr| idx < nr);
+            let Passing::Pieces(pieces) = assigner.assign(&ty, is_named) else {
+                unreachable!()
+            };
+            let value = self.value(*arg);
+            moves.extend(
+                pieces.iter().map(|piece| (piece.reg(), value, ty.clone())),
+            );
+        }
+        let mut used = Vec::new();
+        for (reg, value, ty) in moves {
+            self.pass_scalar(reg, value, &ty);
+            used.push(reg);
+        }
+        if let Callee::Reg(reg) = callee {
+            self.emit(Op::Move(TAIL_CALLEE, reg));
+            callee = Callee::Reg(TAIL_CALLEE);
+        }
+        self.emit(Op::TailCall(callee, used));
     }
 
     pub fn return_stmt(&mut self, ty: &TypeRef, value: Option<AirId>) {

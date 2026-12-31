@@ -123,6 +123,9 @@ fn op_info(op: &Op) -> OpInfo {
             info.reads = REGISTERS.nodes(&regs);
             info.writes = REGISTERS.nodes(&ATOMIC_REGS);
         }
+        Op::TailCall(_, args) => {
+            info.reads.extend(REGISTERS.nodes(args));
+        }
         Op::Return(results) => {
             info.reads = REGISTERS.nodes(results);
         }
@@ -140,7 +143,7 @@ pub fn flow_of(inst: &Inst) -> Flow {
             Op::Jump(label) => Flow::Jump(vec![*label], false),
             Op::JumpReg(_, labels) => Flow::Jump(labels.clone(), false),
             Op::Branch { label, .. } => Flow::Jump(vec![*label], true),
-            Op::Return(_) => Flow::Jump(Vec::new(), false),
+            Op::TailCall(..) | Op::Return(_) => Flow::Jump(Vec::new(), false),
             _ => Flow::Next,
         },
     }

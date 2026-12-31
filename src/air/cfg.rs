@@ -38,9 +38,12 @@ pub fn build(air: &AirArena, body: &[AirId]) -> Vec<Block> {
         .iter()
         .map(|id| match &air[*id] {
             Air::Meta(Meta::Label(idx)) => Flow::Label(*idx),
-            Air::Op(Op::Jump(_) | Op::Switch { .. } | Op::Return(..)) => {
-                Flow::Jump(jump_targets(air, *id), false)
-            }
+            Air::Op(
+                Op::Jump(_)
+                | Op::Switch { .. }
+                | Op::TailCall { .. }
+                | Op::Return(..),
+            ) => Flow::Jump(jump_targets(air, *id), false),
             Air::Op(Op::JumpIf { .. }) => {
                 Flow::Jump(jump_targets(air, *id), true)
             }

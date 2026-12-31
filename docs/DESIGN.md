@@ -709,7 +709,7 @@ The optimiser works on AIR in SSA form and leaves it in SSA form. It's off by de
 9. [running totals](#running-totals) (`--keep-running-totals`)
 10. [dead stores](#dead-stores) (`--eliminate-dead-stores`)
 
-When there's nothing left for those to do, [addresses are stepped](#stepped-addresses) (`--step-addresses`), and if that changes anything they all go again. Last of all, [range checks are combined](#range-checks) (`--combine-range-checks`), and short branches become [conditional moves](#conditional-moves) (`--use-conditional-moves`). Once the phis have been taken out, the blocks are [put in order](#ordering-blocks) (`--reorder-blocks`). The x86-64 backend also has [shorter instructions](#shorter-instructions) (`--shorten-instructions`).
+When there's nothing left for those to do, [addresses are stepped](#stepped-addresses) (`--step-addresses`), and if that changes anything they all go again. Last of all, [range checks are combined](#range-checks) (`--combine-range-checks`), and short branches become [conditional moves](#conditional-moves) (`--use-conditional-moves`). Once the phis have been taken out, [tail calls](#tail-calls) are found (`--use-tail-calls`) and the blocks are [put in order](#ordering-blocks) (`--reorder-blocks`). The x86-64 backend also has [shorter instructions](#shorter-instructions) (`--shorten-instructions`).
 
 They feed each other. Copy propagation puts a constant into a comparison, folding decides a jump with it, the code that can't be reached goes away, and then the stores it was reading are dead.
 
@@ -1014,6 +1014,21 @@ It made no difference to SQLite, where most branches choose what to do and not o
 This comes last because the other passes learn a lot from branches, and nothing from a `Select`. Some tidying up is done afterwards, but not all of the passes again. When it did repeat them, SQLite took about a quarter longer to compile and was no faster.
 
 It's only for x86-64. RISC-V has an extension for this, which isn't part of what asjcc compiles for.
+
+### Tail calls
+
+When the last thing a function does is to call another, `src/air/tail_calls.rs` turns the call into a `TailCall`. The backend undoes the frame and then jumps, so the other function returns straight to whoever called this one. That saves a return and usually the whole frame, as a function which only makes tail calls doesn't need to keep its return address. It also means that functions which end by calling each other don't use up the stack.
+
+By then the frame has gone, so nothing in it can be needed. A call is left alone if:
+
+- anything in the function takes the address of a local variable, or it has a variable-length array or a `va_list`. Nothing works out whether the other function could get that address.
+- an argument isn't a scalar, or there might not be a register for it. The limits are the same for every target, other than variadic calls with capabilities, which always use the stack.
+- the result isn't what this function returns, or has a different type.
+- it's to something like `abort`, where a debugger is likely to be asked how it got there.
+
+A pointer to the function has to be in a register which undoing the frame doesn't change, so it's copied to `r11`, or to `t1` on RISC-V.
+
+This is done after the phis have been removed, since what follows a call is often a copy and a jump to a shared `return`. With `-g` it isn't done at all, so that backtraces are complete.
 
 ### Ordering blocks
 

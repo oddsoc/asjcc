@@ -80,6 +80,13 @@ const NO_RETURN: [&str; 8] = [
     "__stack_chk_fail",
 ];
 
+// Whether something is one of those functions.
+pub fn never_returns(air: &AirArena, func: AirId) -> bool {
+    matches!(&air[func],
+        Air::Operand(Operand::Sym(_, name))
+            if NO_RETURN.contains(&name.as_str()))
+}
+
 // Combines two guesses of the chance of the same thing, which were made in
 // different ways, as GCC does. Two which agree make it more certain.
 fn combine(p: f64, q: f64) -> f64 {
@@ -148,15 +155,13 @@ impl<'a> Guesser<'a> {
     }
 
     fn returns(&self, idx: usize) -> bool {
-        matches!(self.last(idx), Some(Op::Return(..)))
+        matches!(self.last(idx), Some(Op::TailCall { .. } | Op::Return(..)))
     }
 
     fn find_never_returns(&mut self) {
         let calls_no_return = |idx: usize| {
             self.ops(idx).any(|op| match op {
-                Op::Call { func, .. } => matches!(&self.air[*func],
-                    Air::Operand(Operand::Sym(_, name))
-                        if NO_RETURN.contains(&name.as_str())),
+                Op::Call { func, .. } => never_returns(self.air, *func),
                 _ => false,
             })
         };
@@ -336,7 +341,12 @@ fn frequencies(
 fn falls_through(air: &AirArena, body: &[AirId], block: &Block) -> bool {
     !matches!(
         air.op(body[block.ops.end - 1]),
-        Some(Op::Jump(_) | Op::Switch { .. } | Op::Return(..))
+        Some(
+            Op::Jump(_)
+                | Op::Switch { .. }
+                | Op::TailCall { .. }
+                | Op::Return(..)
+        )
     )
 }
 
@@ -467,7 +477,7 @@ fn reorder(
                     contents[idx].push(jump);
                 }
             }
-            Some(Op::Switch { .. } | Op::Return(..)) => {}
+            Some(Op::Switch { .. } | Op::TailCall { .. } | Op::Return(..)) => {}
             _ => {
                 if let Some(fall) = fall.filter(|fall| Some(*fall) != next) {
                     let fall_label = label_of(air, &mut contents, fall);

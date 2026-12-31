@@ -275,6 +275,66 @@ impl MirGenerator<'_> {
         self.copy(&ty, v0, v1);
     }
 
+    // Either the name of a function, or a register which points to one.
+    fn callee(&mut self, func: AirId) -> OperandId {
+        match &self.air[func] {
+            Air::Operand(air::Operand::Sym(ty, name))
+                if is_function_type(ty) =>
+            {
+                self.direct_symbol(name, 8)
+            }
+            _ => {
+                let callee = self.operand(func);
+                self.address_in_reg(callee)
+            }
+        }
+    }
+
+    fn pass_in_regs(
+        &mut self,
+        args: Vec<(Register, AirId, usize)>,
+    ) -> Vec<Register> {
+        let mut used = Vec::new();
+        for (reg, arg, idx) in args {
+            let ty = self.operand_type(arg);
+            let v0 = self.operand(arg);
+            self.load_eightbyte(&ty, v0, idx, reg);
+            used.push(reg);
+        }
+        used
+    }
+
+    // Variadic functions are also told how many vector registers are used.
+    fn pass_nr_vectors(&mut self, used: &mut Vec<Register>) {
+        let nr_fp = used.iter().filter(|reg| reg.is_xmm()).count();
+        let nr_fp = self.imm(nr_fp as u64, 4);
+        let eax = self.reg(Rax, 4);
+        self.mov(nr_fp, eax);
+        used.push(Rax);
+    }
+
+    pub fn tail_call(
+        &mut self,
+        func: AirId,
+        args: &[AirId],
+        is_variadic: bool,
+    ) {
+        let locs = self.assign_args(args, 0);
+        assert!(locs.stack.is_empty(), "the stack is used by a tail call");
+        let mut callee = self.callee(func);
+        let mut used = self.pass_in_regs(locs.regs);
+        if is_variadic {
+            self.pass_nr_vectors(&mut used);
+        }
+        // Any other register could be changed by undoing the frame.
+        if !matches!(self.func.operands[callee], Operand::Sym(..)) {
+            let r11 = self.reg(R11, 8);
+            self.mov(callee, r11);
+            callee = r11;
+        }
+        self.emit(Op::TailCall(callee, used));
+    }
+
     pub fn call(
         &mut self,
         ty: &TypeRef,
@@ -290,27 +350,8 @@ impl MirGenerator<'_> {
         let (stack, stack_size) = self.stack_layout(&locs.stack);
         let stack_end = stack_size.next_multiple_of(self.func.alignment);
 
-        // Either the name of a function, or a register which points to one.
-        let callee = match &self.air[func] {
-            Air::Operand(air::Operand::Sym(ty, name))
-                if is_function_type(ty) =>
-            {
-                self.direct_symbol(name, 8)
-            }
-            _ => {
-                let callee = self.operand(func);
-                self.address_in_reg(callee)
-            }
-        };
-
-        let mut used: Vec<Register> = Vec::new();
-
-        for (reg, arg, idx) in locs.regs {
-            let arg_ty = self.operand_type(arg);
-            let v0 = self.operand(arg);
-            self.load_eightbyte(&arg_ty, v0, idx, reg);
-            used.push(reg);
-        }
+        let callee = self.callee(func);
+        let mut used = self.pass_in_regs(locs.regs);
 
         if returns_in_memory && let Some(dst) = dst {
             let v0 = self.operand(dst);
@@ -329,13 +370,8 @@ impl MirGenerator<'_> {
             top = off;
         }
 
-        // These are also told how many vector registers are used.
         if is_variadic {
-            let nr_fp = used.iter().filter(|reg| reg.is_xmm()).count();
-            let nr_fp = self.imm(nr_fp as u64, 4);
-            let eax = self.reg(Rax, 4);
-            self.mov(nr_fp, eax);
-            used.push(Rax);
+            self.pass_nr_vectors(&mut used);
         }
 
         self.emit(Op::Call(callee, used));

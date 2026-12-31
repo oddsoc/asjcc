@@ -69,6 +69,9 @@ pub const ADDRESS_SCRATCH: Reg = Reg::X(31);
 pub const STACK_ARGS_PTR: Reg = Reg::X(31);
 pub const ARGS_PTR: Reg = Reg::X(5);
 
+// What a tail call jumps to, which has to be kept until after undoing the frame.
+pub const TAIL_CALLEE: Reg = Reg::X(6);
+
 // What an atomic instruction uses. The old value ends up in the first of these, and
 // the rest are overwritten.
 pub const ATOMIC_PTR: Reg = A0;
@@ -299,6 +302,8 @@ pub enum Op {
     // The registers are the ones which hold arguments. If the target gives
     // functions a capability for those on the stack, this also has their size.
     Call(Callee, Vec<Reg>, Option<usize>),
+    // Jumps to a function after undoing the frame.
+    TailCall(Callee, Vec<Reg>),
     Jump(usize),
     // Goes to an address which is one of these labels.
     JumpReg(Reg, Vec<usize>),
@@ -388,14 +393,15 @@ impl Op {
                     visit(base, Read);
                 }
             }
-            Self::Call(Callee::Reg(target), ..) | Self::JumpReg(target, _) => {
-                visit(target, Read)
-            }
+            Self::Call(Callee::Reg(target), ..)
+            | Self::TailCall(Callee::Reg(target), _)
+            | Self::JumpReg(target, _) => visit(target, Read),
             Self::Branch { lhs, rhs, .. } => {
                 visit(lhs, Read);
                 visit(rhs, Read);
             }
             Self::Call(Callee::Sym(_), ..)
+            | Self::TailCall(Callee::Sym(_), _)
             | Self::Atomic(..)
             | Self::Fence(..)
             | Self::Jump(_)

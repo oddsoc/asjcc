@@ -49,9 +49,11 @@ fn flags(op: &Op) -> Flags {
             ..,
         ) => Flags::Lost,
         // Nothing uses the flags from before one of these.
-        Op::Call(..) | Op::Ret(_) | Op::Jmp(_) | Op::JmpIndirect(..) => {
-            Flags::Lost
-        }
+        Op::Call(..)
+        | Op::TailCall(..)
+        | Op::Ret(_)
+        | Op::Jmp(_)
+        | Op::JmpIndirect(..) => Flags::Lost,
         _ => Flags::Kept,
     }
 }

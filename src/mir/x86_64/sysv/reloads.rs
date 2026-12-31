@@ -78,6 +78,7 @@ fn written(op: &Op) -> Vec<OperandId> {
         | Op::PopBytes(_)
         | Op::Jcc(..)
         | Op::Call(..)
+        | Op::TailCall(..)
         | Op::Ret(_)
         | Op::Jmp(_)
         | Op::JmpIndirect(..) => vec![],
@@ -89,7 +90,11 @@ fn written(op: &Op) -> Vec<OperandId> {
 fn forget(func: &Function, op: &Op, holds: &mut Holds) {
     if matches!(
         op,
-        Op::Call(..) | Op::Ret(_) | Op::Jmp(_) | Op::JmpIndirect(..)
+        Op::Call(..)
+            | Op::TailCall(..)
+            | Op::Ret(_)
+            | Op::Jmp(_)
+            | Op::JmpIndirect(..)
     ) {
         *holds = Holds::default();
         return;

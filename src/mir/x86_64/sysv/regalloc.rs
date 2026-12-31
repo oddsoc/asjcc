@@ -67,7 +67,11 @@ fn pushes_are_popped(func: &Function) -> bool {
         pushed += moved;
         let is_jump = matches!(
             op,
-            Op::Jmp(_) | Op::Jcc(..) | Op::JmpIndirect(..) | Op::Ret(_)
+            Op::Jmp(_)
+                | Op::Jcc(..)
+                | Op::JmpIndirect(..)
+                | Op::TailCall(..)
+                | Op::Ret(_)
         );
         if is_jump && pushed != 0 {
             return false;
@@ -215,6 +219,10 @@ impl Function {
                 info.writes = regs.lost_by_call();
             }
             Op::JmpIndirect(target, _) => self.read(*target, &mut info),
+            Op::TailCall(func, args) => {
+                info.reads = regs.nodes(args);
+                self.read(*func, &mut info);
+            }
             Op::Ret(results) => info.reads = regs.nodes(results),
             Op::PushBytes(_)
             | Op::PopBytes(_)
@@ -249,7 +257,7 @@ pub fn allocate(func: &mut Function, may_free_rbp: bool) {
                 Op::Jmp(label) => Flow::Jump(vec![*label], false),
                 Op::JmpIndirect(_, labels) => Flow::Jump(labels.clone(), false),
                 Op::Jcc(_, label) => Flow::Jump(vec![*label], true),
-                Op::Ret(_) => Flow::Jump(Vec::new(), false),
+                Op::TailCall(..) | Op::Ret(_) => Flow::Jump(Vec::new(), false),
                 _ => Flow::Next,
             };
             (func.op_info(op), next)

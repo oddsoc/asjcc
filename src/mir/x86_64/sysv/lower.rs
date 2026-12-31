@@ -1144,6 +1144,11 @@ impl<'a> Lower<'a> for MirGenerator<'a> {
                 nr_named,
                 dst,
             } => self.call(ty, *func, args, nr_named.is_some(), *dst),
+            air::Op::TailCall {
+                func,
+                args,
+                nr_named,
+            } => self.tail_call(*func, args, nr_named.is_some()),
             air::Op::Return(ty, value) => self.return_stmt(ty, *value),
             // These were removed before starting.
             air::Op::Select {

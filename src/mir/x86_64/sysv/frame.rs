@@ -134,7 +134,7 @@ pub fn find_frame_from_rsp(func: &mut Function) {
 
         pushed += moves_rsp(&func.operands, &op).expect("rsp can be followed");
         // What's after a return is reached by a jump from the body.
-        if matches!(op, Op::Ret(_)) {
+        if matches!(op, Op::Ret(_) | Op::TailCall(..)) {
             pushed = body;
         }
         func.code[idx] = Inst::Op(op);

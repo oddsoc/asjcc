@@ -35,6 +35,7 @@ pub mod maths;
 pub mod optimise;
 pub mod rotate;
 pub mod ssa;
+pub mod tail_calls;
 mod unused;
 
 pub use generate::{generate, length_name};
@@ -143,6 +144,13 @@ pub enum Op {
         nr_named: Option<usize>,
         dst: Option<AirId>,
     },
+    // Calls something which returns to where this function was called from. All of
+    // the arguments are in registers.
+    TailCall {
+        func: AirId,
+        args: Vec<AirId>,
+        nr_named: Option<usize>,
+    },
     Unary {
         op: UnaryOp,
         src: AirId,
@@ -242,7 +250,8 @@ pub enum Op {
 macro_rules! sources {
     ($op:expr) => {
         match $op {
-            Self::Call { func, args, .. } => {
+            Self::Call { func, args, .. }
+            | Self::TailCall { func, args, .. } => {
                 std::iter::once(func).chain(args).collect()
             }
             Self::Unary { src, .. }
@@ -311,6 +320,7 @@ macro_rules! target {
             | Self::Jump(_)
             | Self::JumpIf { .. }
             | Self::Switch { .. }
+            | Self::TailCall { .. }
             | Self::Return(..) => None,
         }
     };
@@ -342,6 +352,7 @@ impl Op {
         matches!(
             self,
             Self::Call { .. }
+                | Self::TailCall { .. }
                 | Self::Store { .. }
                 | Self::VaStart { .. }
                 | Self::VaArg { .. }

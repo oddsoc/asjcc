@@ -181,6 +181,11 @@ impl Target {
         }
     }
 
+    // Whether pointers are capabilities.
+    pub fn is_purecap(self) -> bool {
+        matches!(self, Self::Riscv64Purecap | Self::Riscv64Cheribsd)
+    }
+
     // Whether the functions in <math.h> set errno when they're given something
     // which doesn't have a result. FreeBSD's never do.
     pub fn maths_sets_errno(self) -> bool {

@@ -177,6 +177,12 @@ fn fmt_op(operands: &Operands, op: &Op) -> String {
             Operand::Sym(name, _) => format!("call {}", symbol_name(name)),
             _ => format!("call *{}", fmt(func)),
         },
+        Op::TailCall(func, _) => match &operands[*func] {
+            // Unlike a call, the assembler would do this itself if it could see the
+            // function, and then nothing could replace it in a shared library.
+            Operand::Sym(name, _) => format!("jmp {}@PLT", symbol_name(name)),
+            _ => format!("jmp *{}", fmt(func)),
+        },
         Op::Ret(_) => "ret".to_string(),
         Op::PushBytes(size) => format!("subq ${size}, %rsp"),
         Op::PopBytes(size) => format!("addq ${size}, %rsp"),
