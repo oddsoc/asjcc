@@ -25,12 +25,15 @@ use std::borrow::Cow;
 use std::fmt::Write;
 
 use crate::air::Section;
-use crate::mir::data::{Data, Init, Object};
+use crate::asm::dwarf::{Dwarf, FunctionCode, Machine, fmt_cfi};
+use crate::debug::Line;
+use crate::mir::code::Inst;
+use crate::mir::data::{Data, Init, Object, Program};
 
 const OPERAND_COL: usize = 8;
 
 // Writes instructions, one on each line, with their operands lined up.
-pub fn write_insts(out: &mut String, text: &str) {
+fn write_insts(out: &mut String, text: &str) {
     for line in text.lines() {
         match line.split_once(' ') {
             Some((name, operands)) => {
@@ -160,11 +163,63 @@ fn write_data(out: &mut String, data: &Data) {
     }
 }
 
-pub fn write_function(
+// Writes the body of a function. If there's debug information, it says which
+// lines that came from.
+fn write_code<O>(
+    out: &mut String,
+    code: &[Inst<O>],
+    mut debug: Option<&mut FunctionCode>,
+    fmt_op: impl Fn(&O) -> String,
+) {
+    let mut write_line = |out: &mut String, line: &Line| {
+        if let Some(debug) = &mut debug {
+            out.push_str(&debug.line(line));
+        }
+    };
+    // This is left until there's an instruction, so that each address is only
+    // given one line.
+    let mut next: Option<Line> = None;
+
+    for inst in code {
+        match inst {
+            Inst::Line(line) => {
+                let is_body_start = line.is_body_start
+                    || next.is_some_and(|line| line.is_body_start);
+                next = Some(Line {
+                    is_body_start,
+                    ..*line
+                });
+            }
+            Inst::Label(label) => {
+                // Stopping at the start of the function shouldn't also stop each
+                // time round a loop which it begins with.
+                if let Some(line) = &mut next
+                    && line.is_body_start
+                {
+                    write_line(out, line);
+                    out.push_str("\tnop\n");
+                    line.is_body_start = false;
+                }
+                writeln!(out, ".L{label}:").unwrap();
+            }
+            Inst::Op(op) => {
+                if let Some(line) = next.take() {
+                    write_line(out, &line);
+                }
+                write_insts(out, &fmt_op(op));
+            }
+            Inst::Cfi(cfi) => writeln!(out, "\t{}", fmt_cfi(cfi)).unwrap(),
+        }
+    }
+}
+
+pub fn write_function<O>(
     out: &mut String,
     name: &str,
     is_global: bool,
-    write_body: impl FnOnce(&mut String),
+    code: &[Inst<O>],
+    dwarf: Option<&mut Dwarf>,
+    fmt_op: impl Fn(&O) -> String,
 ) {
     let symbol = symbol_name(name);
     writeln!(out, "\t.text").unwrap();
@@ -173,21 +228,42 @@ pub fn write_function(
     }
     writeln!(out, "\t.type {symbol}, @function").unwrap();
     writeln!(out, "{symbol}:").unwrap();
-    write_body(out);
+    match dwarf.and_then(|dwarf| dwarf.function(name)) {
+        Some(debug) => {
+            out.push_str("\t.cfi_startproc\n");
+            out.push_str(&debug.start());
+            write_code(out, code, Some(debug), fmt_op);
+            out.push_str(&debug.end());
+            out.push_str("\t.cfi_endproc\n");
+        }
+        None => write_code(out, code, None, fmt_op),
+    }
     writeln!(out, "\t.size {symbol}, .-{symbol}").unwrap();
 }
 
-pub fn write_objects<F>(
+// Writes everything in a program, and what a debugger needs if that was asked for.
+pub fn write_program<F>(
     out: &mut String,
-    objects: &[Object<F>],
-    mut write_function: impl FnMut(&mut String, &F),
+    program: &Program<F>,
+    machine: &Machine,
+    write_function: impl Fn(&mut String, &F, Option<&mut Dwarf>),
 ) {
-    for object in objects {
+    let mut dwarf =
+        program.debug.as_ref().map(|info| Dwarf::new(info, machine));
+    if let Some(dwarf) = &dwarf {
+        out.push_str(&dwarf.start());
+    }
+
+    for object in &program.objects {
         match object {
-            Object::Function(func) => write_function(out, func),
+            Object::Function(func) => write_function(out, func, dwarf.as_mut()),
             Object::Data(data) => write_data(out, data),
         }
         out.push('\n');
+    }
+
+    if let Some(dwarf) = dwarf {
+        out.push_str(&dwarf.finish());
     }
 }
 

@@ -26,9 +26,9 @@ use std::collections::BTreeSet;
 use std::fmt::{Display, Formatter, Result, Write};
 
 use crate::air::{AtomicOp, CapabilityOp};
+use crate::asm::dwarf::Machine;
 use crate::asm::syntax::{
-    finish, fmt_symbol, fp_suffix, symbol_name, write_function, write_insts,
-    write_objects,
+    finish, fmt_symbol, fp_suffix, symbol_name, write_function, write_program,
 };
 use crate::mir::data::{Object, is_purecap};
 use crate::mir::riscv64::mir::*;
@@ -479,21 +479,32 @@ fn write_callee_names(out: &mut String, objects: &[Object<Function>]) {
     }
 }
 
+const MACHINE: Machine = Machine {
+    // This is s0.
+    frame_pointer: 8,
+    thread_offset: |symbol| {
+        // LLVM's linker takes this to mean the offset, and doesn't have a
+        // relocation for it. GNU's has one, which subtracts 0x800.
+        if is_purecap() {
+            format!("\t.quad {symbol}\n")
+        } else {
+            format!("\t.dtpreldword {symbol}+0x800\n")
+        }
+    },
+};
+
 impl Code for Program {
     fn emit(&self, filepath: &str) {
         let mut out = String::from("\t.option nopic\n\n");
         write_callee_names(&mut out, &self.objects);
-        write_objects(&mut out, &self.objects, |out, func| {
-            write_function(out, &func.name, func.is_global, |out| {
-                for inst in &func.code {
-                    match inst {
-                        Inst::Label(label) => {
-                            writeln!(out, ".L{label}:").unwrap()
-                        }
-                        Inst::Op(op) => write_insts(out, &fmt_op(op)),
-                    }
-                }
-            });
+        write_program(&mut out, self, &MACHINE, |out, func, dwarf| {
+            let Function {
+                name,
+                is_global,
+                code,
+                ..
+            } = func;
+            write_function(out, name, *is_global, code, dwarf, fmt_op);
         });
         finish(out, filepath);
     }

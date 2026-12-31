@@ -29,22 +29,24 @@
 //
 // There's no need for it if the size of the frame is known and small. Everything is
 // then found from the stack pointer, and the return address is only saved if there's
-// a call.
+// a call. A debugger is always told about one with the frame pointer.
 
 use super::mir::*;
 use super::regalloc::{Place, allocate};
 use crate::abi::STACK_ALIGNMENT;
+use crate::mir::code::Cfi;
 
 struct Rewriter {
     places: Vec<Place>,
     pseudos: Vec<Pseudo>,
     code: Vec<Inst>,
     word: usize,
+    has_cfi: bool,
     // How far the frame pointer would be above the stack pointer, if it isn't kept.
     freed: Option<i64>,
 }
 
-pub fn finish(func: &mut Function, may_free_fp: bool) {
+pub fn finish(func: &mut Function, has_cfi: bool, may_free_fp: bool) {
     let places = allocate(func);
     let size = func.stack + func.outgoing;
     let is_freed = may_free_fp
@@ -58,6 +60,7 @@ pub fn finish(func: &mut Function, may_free_fp: bool) {
         pseudos: std::mem::take(&mut func.pseudos),
         code: Vec::with_capacity(old_code.len()),
         word: func.word,
+        has_cfi,
         freed: is_freed.then(|| size.next_multiple_of(STACK_ALIGNMENT) as i64),
     };
 
@@ -68,14 +71,15 @@ pub fn finish(func: &mut Function, may_free_fp: bool) {
                 rewriter.op(op);
                 body.append(&mut rewriter.code);
             }
-            label => body.push(label),
+            _ => body.push(inst),
         }
     }
 
     if func.has_args_ptr {
         rewriter.push(Op::Move(ARGS_PTR, STACK_ARGS_PTR));
     }
-    let needs_frame = needs_frame(func, &body);
+    // The variables are found from the frame pointer, even if they aren't used.
+    let needs_frame = has_cfi || needs_frame(func, &body);
     if needs_frame && is_freed {
         rewriter.small_prologue(func, has_call);
     } else if needs_frame {
@@ -90,6 +94,7 @@ pub fn finish(func: &mut Function, may_free_fp: bool) {
                     rewriter.epilogue(func);
                 }
                 rewriter.code.push(Inst::Op(Op::Return(regs)));
+                rewriter.cfi(Cfi::Recall);
             }
             Inst::Label(label) => {
                 // There's no need to jump to what's next.
@@ -180,6 +185,23 @@ impl Rewriter {
             _ => {}
         }
         self.code.push(Inst::Op(op));
+    }
+
+    fn cfi(&mut self, cfi: Cfi) {
+        if self.has_cfi {
+            self.code.push(Inst::Cfi(cfi));
+        }
+    }
+
+    // Says that a register has been saved at an offset from the frame pointer.
+    fn saved_cfi(&mut self, func: &Function, reg: Reg, off: i64) {
+        let reg = reg.dwarf_number();
+        // Without any extra alignment, that's always as far from the frame.
+        self.cfi(if func.alignment > STACK_ALIGNMENT {
+            Cfi::SavedBy(reg, FP.dwarf_number(), off as i32)
+        } else {
+            Cfi::Saved(reg, off as i32 - func.reserved as i32)
+        });
     }
 
     // Moves a pointer.
@@ -355,7 +377,7 @@ impl Rewriter {
     }
 
     fn prologue(&mut self, func: &Function) {
-        let is_aligned = func.alignment > 16;
+        let is_aligned = func.alignment > STACK_ALIGNMENT;
         let size =
             (func.stack + func.outgoing).next_multiple_of(func.alignment);
         let reserved = func.reserved as i64;
@@ -366,7 +388,9 @@ impl Rewriter {
             // put them.
             let [old_fp, old_sp] = INT_SCRATCH;
             self.push(Op::Move(old_fp, FP));
+            self.cfi(Cfi::Copied(FP.dwarf_number(), old_fp.dwarf_number()));
             self.add(old_sp, SP, -reserved);
+            self.cfi(Cfi::Frame(old_sp.dwarf_number(), reserved as i32));
             let mask = Op::LoadImm(ADDRESS_SCRATCH, -(func.alignment as i64));
             self.push(mask);
             self.push(Op::Alu {
@@ -381,6 +405,13 @@ impl Rewriter {
             self.store(RA, -word, self.word);
             self.store(old_fp, -word * 2, self.word);
             self.store(old_sp, -word * 3, self.word);
+            self.cfi(Cfi::FrameSaved(
+                FP.dwarf_number(),
+                -word as i32 * 3,
+                reserved as u8,
+            ));
+            self.saved_cfi(func, RA, -word);
+            self.saved_cfi(func, FP, -word * 2);
         } else {
             // This is done in two parts if the offsets would be too large.
             let total = size as i64 + reserved;
@@ -391,14 +422,17 @@ impl Rewriter {
             };
             let base = first - reserved;
             self.add(SP, SP, -first);
+            self.cfi(Cfi::Frame(SP.dwarf_number(), first as i32));
             for (reg, off) in [(RA, base - word), (FP, base - word * 2)] {
                 self.push(Op::Store {
                     src: reg,
                     address: Address::new(SP, off),
                     size: self.word,
                 });
+                self.saved_cfi(func, reg, off - base);
             }
             self.add(FP, SP, base);
+            self.cfi(Cfi::Frame(FP.dwarf_number(), reserved as i32));
             if first != total {
                 self.add(SP, SP, first - total);
             }
@@ -406,29 +440,32 @@ impl Rewriter {
 
         for (reg, off) in &func.saved {
             self.store(*reg, *off, self.saved_size(*reg));
+            self.saved_cfi(func, *reg, *off);
         }
     }
 
     // Nothing below the stack pointer can be relied on, so it's moved last.
     fn epilogue(&mut self, func: &Function) {
+        self.cfi(Cfi::Remember);
         for (reg, off) in &func.saved {
             self.load(*reg, *off, self.saved_size(*reg));
+            self.cfi(Cfi::Restored(reg.dwarf_number()));
         }
 
         let reserved = func.reserved as i64;
         let word = self.word as i64;
+        let [old_fp, old_sp] = INT_SCRATCH;
         self.load(RA, -word, self.word);
-        if func.alignment > 16 {
-            let [old_fp, old_sp] = INT_SCRATCH;
-            self.load(old_fp, -word * 2, self.word);
+        self.cfi(Cfi::Restored(RA.dwarf_number()));
+        self.load(old_fp, -word * 2, self.word);
+        if func.alignment > STACK_ALIGNMENT {
             self.load(old_sp, -word * 3, self.word);
             self.add(SP, old_sp, reserved);
-            self.push(Op::Move(FP, old_fp));
         } else {
-            let [old_fp, _] = INT_SCRATCH;
-            self.load(old_fp, -word * 2, self.word);
             self.add(SP, FP, reserved);
-            self.push(Op::Move(FP, old_fp));
         }
+        self.cfi(Cfi::Frame(SP.dwarf_number(), 0));
+        self.push(Op::Move(FP, old_fp));
+        self.cfi(Cfi::Restored(FP.dwarf_number()));
     }
 }

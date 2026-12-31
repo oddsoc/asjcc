@@ -1166,7 +1166,7 @@ This is for `x86_64-linux-gnu`, the default target, and it follows the System V 
 | `fixup.rs` | makes sure that everything can be encoded, and adds the stack frame |
 | `shorten.rs` | finds shorter instructions |
 | `abi.rs` | sizes, and the type of a `va_list` |
-| `asm.rs`, `dwarf.rs` | print the assembly and the debug information |
+| `asm.rs` | prints the assembly |
 
 An instruction refers to its operands by number, since the base of an address can be a pseudo register too, and the function has the list of them. Replacing the pseudo registers is then a single walk over that list, without looking at the instructions.
 
@@ -1428,8 +1428,6 @@ If a variable needs extra alignment `s0` is rounded down, and what it would have
 
 The assembler and the linker relax calls and addresses themselves, so asjcc doesn't try to. A call is always written as `call`, and becomes one instruction if the function turns out to be close enough. The assembler also chooses the compressed instructions. Most of those can only name eight of the registers, and six of them are the first which the allocator tries.
 
-`-g` isn't supported. The markers for lines get this far and are ignored.
-
 ## The CHERI targets
 
 On a CHERI processor a pointer is a capability. As well as an address, it has bounds, permissions, and a tag bit that software can't forge. Using one outside its bounds stops the program, and so does using one which was made out of thin air, as it won't have the tag.
@@ -1515,17 +1513,19 @@ The place in that table is known when a program is linked, but not when a librar
 
 ## Debug information
 
-With `-g`, `src/debug.rs` collects what a debugger needs while the AIR is being generated: files, functions, variables, types and scopes. The AIR also gets markers saying which line the following code came from. Only x86-64 has this.
+With `-g`, `src/debug.rs` collects what a debugger needs while the AIR is being generated: files, functions, variables, types and scopes. The AIR also gets markers saying which line the following code came from.
 
 Named variables all stay in memory for their whole life. DWARF can describe a variable that moves between registers, but every pass would have to keep track of where it went, and forgetting to in one place would show the programmer a wrong value. The code is slower for it, and the optimiser can do little, since almost everything a program does is to its variables. In exchange, any variable can be read or changed at any point, which is what matters most when debugging.
 
-`dwarf.rs` writes version 4 of DWARF. The entries and types are written out by hand, and the line table is left to the assembler using `.loc`. Entries with the same shape share an abbreviation, and each type is only written once. There's nothing in this version for an `_Atomic` type, so those are shown as the type they're made from.
+`src/asm/dwarf.rs` writes version 4 of DWARF, for every target. All that a backend has to tell it is the number of the frame pointer, and how to write where a thread-local variable is. The entries and types are written out by hand, and the line table is left to the assembler using `.loc`. Entries with the same shape share an abbreviation, and each type is only written once. There's nothing in this version for an `_Atomic` type, so those are shown as the type they're made from.
 
-Prologues and epilogues also have `.cfi` directives, so that a debugger can find the caller from any instruction. A frame that's been aligned can't be described by the simple ones, so those use DWARF expressions.
+Prologues and epilogues also have `.cfi` directives, so that a debugger can find the caller from any instruction. A frame that's been aligned can't be described by the simple ones, so those use DWARF expressions. `Cfi` in `src/mir/code.rs` has what can be said, with registers as the numbers which DWARF gives them, and each backend adds them along with the instructions they describe.
 
-Without `-g` there are no `.cfi` directives, so tools which need them can't unwind through asjcc's code. Following `rbp` still works, other than through [functions without it](#frames).
+Without `-g` there are no `.cfi` directives, so tools which need them can't unwind through asjcc's code. On x86-64 following `rbp` still works, other than through [functions without it](#frames).
 
 The length of a variable-length array is also given a place on the stack, which the array's type refers to, so a debugger can print all of it.
+
+With CHERI, addresses in the debug information are still 64 bits. A register has the same number whether it holds a capability or an integer, and the address is the first half of a capability in memory, so a frame is described in the same way. Only the size of a pointer is different. This is what Clang does too. The usual versions of GDB can't read a register or a pointer of 16 bytes, so it takes one made for CHERI.
 
 ## Errors and warnings
 
@@ -1608,7 +1608,6 @@ What the language support leaves out:
 What the generated code can't do:
 
 - Code for Linux or bare metal on RISC-V can't be put in a shared library or a position-independent executable. On x86-64 and CheriBSD it can, but a library with a lot of thread-local variables can't be opened with `dlopen`.
-- Debug information is only for x86-64.
 
 What the optimiser and backends could do better, roughly in order of how much it would be likely to help:
 

@@ -21,15 +21,12 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
-use std::fmt::Write;
 use std::path::Path;
 
-use super::dwarf::{Dwarf, FunctionCode, fmt_cfi};
+use crate::asm::dwarf::Machine;
 use crate::asm::syntax::{
-    finish, fmt_symbol, fp_suffix, symbol_name, write_function, write_insts,
-    write_objects,
+    finish, fmt_symbol, fp_suffix, symbol_name, write_function, write_program,
 };
-use crate::debug::Line;
 use crate::mir::x86_64::sysv::mir::*;
 use crate::target::Code;
 
@@ -187,82 +184,29 @@ fn fmt_op(operands: &Operands, op: &Op) -> String {
     }
 }
 
-// Writes the body of a function. If there's debug information, it says which
-// lines that came from.
-fn write_code(
-    out: &mut String,
-    func: &Function,
-    mut debug: Option<&mut FunctionCode>,
-) {
-    let mut write_line = |out: &mut String, line: &Line| {
-        if let Some(debug) = &mut debug {
-            out.push_str(&debug.line(line));
-        }
-    };
-    // This is left until there's an instruction, so that each address is only
-    // given one line.
-    let mut next: Option<Line> = None;
-
-    for inst in &func.code {
-        match inst {
-            Inst::Line(line) => {
-                let is_body_start = line.is_body_start
-                    || next.is_some_and(|line| line.is_body_start);
-                next = Some(Line {
-                    is_body_start,
-                    ..*line
-                });
-            }
-            Inst::Label(label) => {
-                // Stopping at the start of the function shouldn't also stop each
-                // time round a loop which it begins with.
-                if let Some(line) = &mut next
-                    && line.is_body_start
-                {
-                    write_line(out, line);
-                    out.push_str("\tnop\n");
-                    line.is_body_start = false;
-                }
-                writeln!(out, ".L{label}:").unwrap();
-            }
-            Inst::Op(op) => {
-                if let Some(line) = next.take() {
-                    write_line(out, &line);
-                }
-                write_insts(out, &fmt_op(&func.operands, op));
-            }
-            Inst::Cfi(cfi) => writeln!(out, "\t{}", fmt_cfi(cfi)).unwrap(),
-        }
-    }
-}
+const MACHINE: Machine = Machine {
+    // This is rbp.
+    frame_pointer: 6,
+    thread_offset: |symbol| format!("\t.long {symbol}@dtpoff, 0\n"),
+};
 
 impl Code for Program {
     fn emit(&self, filepath: &str) {
         let filename = Path::new(filepath).file_stem().unwrap();
         let mut out =
             format!("\t.file \"{}.c\"\n\t.text\n\n", filename.display());
-        let mut dwarf = self.debug.as_ref().map(Dwarf::new);
-        if let Some(dwarf) = &dwarf {
-            out.push_str(&dwarf.start());
-        }
-
-        write_objects(&mut out, &self.objects, |out, func| {
-            let debug = dwarf.as_mut().and_then(|d| d.function(&func.name));
-            write_function(out, &func.name, func.is_global, |out| {
-                let Some(debug) = debug else {
-                    return write_code(out, func, None);
-                };
-                out.push_str("\t.cfi_startproc\n");
-                out.push_str(&debug.start());
-                write_code(out, func, Some(debug));
-                out.push_str(&debug.end());
-                out.push_str("\t.cfi_endproc\n");
+        write_program(&mut out, self, &MACHINE, |out, func, dwarf| {
+            let Function {
+                name,
+                is_global,
+                code,
+                operands,
+                ..
+            } = func;
+            write_function(out, name, *is_global, code, dwarf, |op| {
+                fmt_op(operands, op)
             });
         });
-
-        if let Some(dwarf) = dwarf {
-            out.push_str(&dwarf.finish());
-        }
         finish(out, filepath);
     }
 }

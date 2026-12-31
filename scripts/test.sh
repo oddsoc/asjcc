@@ -141,6 +141,46 @@ check_shared_library() {
         && $OUT/load || fail "shared.c with dlopen ($?)"
 }
 
+# Checks what a debugger shows. The program is started by the emulator if there is
+# one, which GDB then connects to: check_debug <gdb>
+check_debug() {
+    local gdb=$1 option socket=$OUT/debug.socket commands=tests/debug/debug.gdb
+    if ! command -v $gdb >/dev/null; then
+        echo "Not testing -g with $flags, as it needs $gdb"
+        return
+    fi
+
+    if [ -n "$emulator" ]; then
+        # What the program prints would come at a different point.
+        commands=$OUT/debug.gdb
+        sed "s#^run\$#set sysroot $QEMU_LD_PREFIX\ntarget remote $socket\ncontinue#" \
+            tests/debug/debug.gdb > $commands
+    fi
+    for option in "" -O2; do
+        $cc $flags -g $option -o $OUT/debug tests/debug/debug.c \
+            || { fail "debug.c with $flags -g $option"; continue; }
+        if [ -n "$emulator" ]; then
+            rm -f $socket
+            timeout 60 $emulator -g $socket $OUT/debug >/dev/null &
+            while [ ! -S $socket ] && kill -0 $! 2>/dev/null; do sleep 0.1; done
+        fi
+        # The addresses and the messages about threads aren't always the same.
+        timeout 60 $gdb -q -nx -batch -x $commands $OUT/debug 2>&1 \
+            | grep -v -e libthread_db -e '^\[Inferior' -e '^?? () from' \
+            | diff <(expected_debug) - || fail "debug.c with $flags -g $option"
+        [ -z "$emulator" ] || wait $!
+    done
+}
+
+# What GDB should print, without what the program does if that's kept apart.
+expected_debug() {
+    if [ -n "$emulator" ]; then
+        grep -v '^308 ' tests/debug/debug.txt
+    else
+        cat tests/debug/debug.txt
+    fi
+}
+
 test_x86_64() {
     local flags= emulator= option file decl
 
@@ -185,15 +225,7 @@ kept: also_kept: third: main: half half third only_inline too_long kept also_kep
         done | uniq | wc -l | grep -qx 1 || fail "$file isn't always the same"
     done
 
-    # The addresses and the messages about threads aren't always the same.
-    if command -v gdb >/dev/null; then
-        for option in "" -O2; do
-            $cc -g $option -o $OUT/debug tests/debug/debug.c \
-                && gdb -q -nx -batch -x tests/debug/debug.gdb $OUT/debug 2>&1 \
-                | grep -v -e libthread_db -e '^\[Inferior' \
-                | diff tests/debug/debug.txt - || fail "debug.c with -g $option"
-        done
-    fi
+    check_debug gdb
 
     # A jump table can be anywhere in memory.
     cat > $OUT/table.c <<'END'
@@ -244,9 +276,11 @@ test_riscv64() {
     echo "Testing $cc for riscv64"
     check_programs
     check_programs -O2
+    check_programs -g
+    check_programs -g -O2
     check_each_optimisation
     check_struct_args riscv64-linux-gnu-gcc
-    reject $flags -g -S tests/portable/values.c
+    check_debug gdb-multiarch
     reject $flags -fPIC -S tests/portable/values.c
 }
 

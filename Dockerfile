@@ -8,7 +8,7 @@ FROM ubuntu:26.04 AS tests
 
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        ca-certificates cmake curl file g++ gcc gdb git libc6-dev m4 make perl \
+        ca-certificates cmake curl file g++ gcc gdb gdb-multiarch git libc6-dev m4 make perl \
         python3 rustup \
         gcc-riscv64-linux-gnu libc6-dev-riscv64-cross qemu-user \
     && rm -rf /var/lib/apt/lists/*

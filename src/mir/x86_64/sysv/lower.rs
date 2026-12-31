@@ -37,16 +37,15 @@ use crate::air::{
     self, Air, AirArena, AirId, AirStage, AtomicOp, MemoryOrder, UnaryOp,
 };
 use crate::ast::BinaryOp;
-use crate::debug::{DebugInfo, Line, Storage};
+use crate::debug::{DebugInfo, Line};
 use crate::mir::addressing::{Variables, pseudo_name, uses_va_start};
 use crate::mir::data::{Init, Tables};
 use crate::mir::lower::Lower;
 use crate::mir::switches::{self, Step, new_label};
 use crate::target::Output;
 use crate::types::{
-    TypeRef, fits_in_register, has_variable_size, is_fp_type, is_function_type,
-    is_long_double_type, is_scalar_type, is_signed, long_type, pointer_type,
-    size_of,
+    TypeRef, fits_in_register, is_fp_type, is_function_type,
+    is_long_double_type, is_scalar_type, is_signed, size_of,
 };
 
 // What the flags have to be for a comparison to be true.
@@ -896,47 +895,6 @@ impl MirGenerator<'_> {
         self.emit(Op::Locked(op, rax, object));
         Some(rax)
     }
-
-    // Gives a place to every variable a debugger could ask about, even if it's
-    // never used.
-    fn place_variables(&mut self) {
-        let Some(mut debug) = self.debug.take() else {
-            return;
-        };
-
-        let mut function = debug
-            .functions
-            .iter_mut()
-            .find(|f| f.name == self.func.name);
-        for (length, offset) in function.iter_mut().flat_map(|f| &mut f.lengths)
-        {
-            self.state.variables.aliased.insert(length.clone());
-            let place = self.variable(&long_type(false), length, 8);
-            if let Operand::Mem(_, off) = self.func.operands[place] {
-                *offset = Some(off);
-            }
-        }
-        for variable in function.into_iter().flat_map(|f| &mut f.variables) {
-            let Storage::Stack(offset) = &mut variable.storage else {
-                continue;
-            };
-            self.state.variables.aliased.insert(variable.symbol.clone());
-            // What's kept for one of these is a pointer to it.
-            let ty = if has_variable_size(&variable.ty) {
-                pointer_type(&variable.ty)
-            } else {
-                variable.ty.clone()
-            };
-            let place =
-                self.variable(&ty, &variable.symbol, variable.alignment);
-            let Operand::Mem(_, off) = self.func.operands[place] else {
-                unreachable!()
-            };
-            *offset = Some(off);
-        }
-
-        self.debug = Some(debug);
-    }
 }
 
 impl<'a> Lower<'a> for MirGenerator<'a> {
@@ -953,6 +911,24 @@ impl<'a> Lower<'a> for MirGenerator<'a> {
 
     fn variables(&self) -> &Variables {
         &self.state.variables
+    }
+
+    fn debug(&mut self) -> &mut Option<DebugInfo> {
+        &mut self.debug
+    }
+
+    fn place_in_memory(
+        &mut self,
+        name: &str,
+        ty: &TypeRef,
+        alignment: usize,
+    ) -> i32 {
+        self.state.variables.aliased.insert(name.to_string());
+        let place = self.variable(ty, name, alignment);
+        let Operand::Mem(_, off) = self.func.operands[place] else {
+            unreachable!()
+        };
+        off
     }
 
     fn emit_label(&mut self, label: usize) {
@@ -1196,7 +1172,7 @@ impl<'a> Lower<'a> for MirGenerator<'a> {
             alignment: function.alignment.max(STACK_ALIGNMENT),
             ..Function::default()
         };
-        self.place_variables();
+        self.place_variables(&function.name);
 
         let is_variadic = uses_va_start(self.air, body);
         self.receive_params(&function.return_ty, params, is_variadic);

@@ -25,6 +25,7 @@
 
 use crate::abi::abi;
 use crate::air::{self, Air, AirArena, AirId, Section};
+use crate::debug::DebugInfo;
 use crate::long_double::Format;
 use crate::types::{TypeRef, has_pointer, is_array_type, size_of};
 
@@ -165,6 +166,13 @@ impl Data {
 pub enum Object<F> {
     Function(F),
     Data(Data),
+}
+
+#[derive(Debug)]
+pub struct Program<F> {
+    pub objects: Vec<Object<F>>,
+    // What a debugger needs, if that was asked for.
+    pub debug: Option<DebugInfo>,
 }
 
 // The constants which have to be loaded from memory, and the jump tables.

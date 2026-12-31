@@ -34,6 +34,7 @@ use crate::air::{
     self, Air, AirArena, AirId, AirStage, AtomicOp, MemoryOrder, UnaryOp,
 };
 use crate::ast::BinaryOp;
+use crate::debug::{DebugInfo, Line};
 use crate::mir::addressing::{Variables, pseudo_name, uses_va_start};
 use crate::mir::data::{
     Init, Tables, bounds_alignment, is_purecap, symbol_name,
@@ -114,6 +115,7 @@ pub struct MirGenerator<'a> {
     pub state: FunctionState,
     next_label: usize,
     tables: Tables,
+    debug: Option<DebugInfo>,
 }
 
 // Registers always hold all of a value, extended to 64 bits. That's from 32 bits
@@ -260,6 +262,26 @@ impl<'a> MirGenerator<'a> {
         )
     }
 
+    fn variable(
+        &mut self,
+        ty: &TypeRef,
+        name: &str,
+        alignment: usize,
+    ) -> Place {
+        if let Some(place) = self.state.places.get(name) {
+            return place.clone();
+        }
+        let is_in_reg = fits_in_register(ty)
+            && !self.state.variables.aliased.contains(name);
+        let place = if is_in_reg {
+            Place::Reg(self.pseudo_for(ty))
+        } else {
+            Place::Memory(self.object_slot(ty, alignment))
+        };
+        self.state.places.insert(name.to_string(), place.clone());
+        place
+    }
+
     pub fn place(&mut self, id: AirId) -> Place {
         let Air::Operand(operand) = &self.air[id] else {
             unreachable!()
@@ -269,20 +291,7 @@ impl<'a> MirGenerator<'a> {
                 ty,
                 name,
                 alignment,
-            } => {
-                if let Some(place) = self.state.places.get(name) {
-                    return place.clone();
-                }
-                let is_in_reg = fits_in_register(ty)
-                    && !self.state.variables.aliased.contains(name);
-                let place = if is_in_reg {
-                    Place::Reg(self.pseudo_for(ty))
-                } else {
-                    Place::Memory(self.object_slot(ty, *alignment))
-                };
-                self.state.places.insert(name.clone(), place.clone());
-                place
-            }
+            } => self.variable(ty, name, *alignment),
             air::Operand::ThreadLocal(_, name) if abi().has_thread_table => {
                 // This can already only be used for the variable.
                 let ptr = self.int_pseudo();
@@ -1270,9 +1279,32 @@ impl<'a> Lower<'a> for MirGenerator<'a> {
         &self.state.variables
     }
 
+    fn debug(&mut self) -> &mut Option<DebugInfo> {
+        &mut self.debug
+    }
+
+    fn place_in_memory(
+        &mut self,
+        name: &str,
+        ty: &TypeRef,
+        alignment: usize,
+    ) -> i32 {
+        self.state.variables.aliased.insert(name.to_string());
+        let Place::Memory(address) = self.variable(ty, name, alignment) else {
+            unreachable!()
+        };
+        address.off as i32
+    }
+
     fn emit_label(&mut self, label: usize) {
         self.state.loaded.clear();
         self.func.code.push(Inst::Label(label));
+    }
+
+    fn emit_line(&mut self, line: Line) {
+        // A debugger could change any variable while it's stopped here.
+        self.state.loaded.clear();
+        self.func.code.push(Inst::Line(line));
     }
 
     fn jump_when(&mut self, (cond, lhs, rhs): Test, when: bool, label: AirId) {
@@ -1505,6 +1537,7 @@ impl<'a> Lower<'a> for MirGenerator<'a> {
             word: self.word,
             ..Function::default()
         };
+        self.place_variables(&function.name);
 
         let is_variadic = uses_va_start(self.air, body);
         self.receive_params(&function.return_ty, params, is_variadic);
@@ -1527,9 +1560,11 @@ impl<'a> Lower<'a> for MirGenerator<'a> {
             share_addresses(&mut func);
         }
         // Something of variable size moves the stack pointer.
+        let has_cfi = self.debug.is_some();
         let may_free_fp = self.options.free_frame_pointer
-            && self.state.stack_copies.is_empty();
-        frame::finish(&mut func, may_free_fp);
+            && self.state.stack_copies.is_empty()
+            && !has_cfi;
+        frame::finish(&mut func, has_cfi, may_free_fp);
         func
     }
 }
@@ -1638,8 +1673,10 @@ pub fn lower(
         state: FunctionState::default(),
         next_label: stage.air.next_label,
         tables: Tables::default(),
+        debug: stage.debug,
     };
     Program {
         objects: generator.objects(),
+        debug: generator.debug,
     }
 }

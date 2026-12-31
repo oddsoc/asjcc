@@ -24,9 +24,8 @@
 use std::collections::HashSet;
 use std::fmt::{Display, Formatter, Result};
 
-use crate::debug::{DebugInfo, Line};
-use crate::mir::data;
 pub use crate::mir::regalloc::Pseudo;
+use crate::mir::{code, data};
 
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub enum CondCode {
@@ -94,6 +93,19 @@ pub enum Register {
 impl Register {
     pub fn is_xmm(self) -> bool {
         self as usize >= Self::Xmm0 as usize
+    }
+
+    // What DWARF numbers it as.
+    pub fn dwarf_number(self) -> u8 {
+        match self {
+            Self::Rdx => 1,
+            Self::Rcx => 2,
+            Self::Rbx => 3,
+            Self::Rbp => 6,
+            Self::Rsp => 7,
+            // The rest are in the same order as here.
+            _ => self as u8,
+        }
     }
 
     // The name of its low bytes, or of all of a vector register.
@@ -333,31 +345,7 @@ pub enum Op {
     JmpIndirect(OperandId, Vec<usize>),
 }
 
-// How a debugger finds the caller of a function, and what its registers were.
-// The frame of a function is said to be just above its return address.
-#[derive(Debug, PartialEq, Clone)]
-pub enum Cfi {
-    // The frame is at an offset from a register.
-    Frame(Register, i32),
-    // What rsp was at the start is kept at an offset from a register.
-    FrameSaved(Register, i32),
-    // A register was saved at an offset from the frame, or from rbp.
-    Saved(Register, i32),
-    SavedByRbp(Register, i32),
-    Restored(Register),
-    // The end of a function can be in the middle of its code, so what's known is
-    // put back afterwards.
-    Remember,
-    Recall,
-}
-
-#[derive(Debug, PartialEq, Clone)]
-pub enum Inst {
-    Op(Op),
-    Label(usize),
-    Line(Line),
-    Cfi(Cfi),
-}
+pub type Inst = code::Inst<Op>;
 
 #[derive(Debug, Default)]
 pub struct Function {
@@ -382,8 +370,4 @@ pub struct Function {
 
 pub type Object = data::Object<Function>;
 
-#[derive(Debug)]
-pub struct Program {
-    pub objects: Vec<Object>,
-    pub debug: Option<DebugInfo>,
-}
+pub type Program = data::Program<Function>;

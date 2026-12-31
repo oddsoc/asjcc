@@ -56,7 +56,7 @@ CHERI=1 scripts/docker.sh scripts/ci.sh
 
 `scripts/book.sh` runs [the book's tests](https://github.com/nlsandler/writing-a-c-compiler-tests), and needs `test_compiler` from there to be in your `PATH`. It can be given a chapter, and a stage of that chapter.
 
-`scripts/test.sh` runs asjcc's own tests. The ones for RISC-V are only run if `riscv64-linux-gnu-gcc` and `qemu-riscv64` are installed, and the ones for CHERI if [its tools](#cheri) are.
+`scripts/test.sh` runs asjcc's own tests. The ones for RISC-V are only run if `riscv64-linux-gnu-gcc` and `qemu-riscv64` are installed, and use `gdb-multiarch` to test `-g`, and the ones for CHERI if [its tools](#cheri) are.
 
 To add a test, put it in the right directory in `tests` and it will be run:
 
@@ -204,7 +204,7 @@ gdb ./prog
 | `-o <path>` | Write output to `<path>`. Defaults to `<name>` for single-file builds or `a.out` for multi-file builds. |
 | `-c` | Compile only — produce `.o` object files without linking. |
 | `-S` | Produce assembly (`.s`) files next to the source files instead of a final executable. |
-| `-g` | Include information for debuggers such as GDB. Variables are kept on the stack so that they can always be found, so the code is slower. |
+| `-g` | Include information for debuggers such as GDB. Variables are kept on the stack so that they can always be found, so the code is slower. GDB needs to know about CHERI to debug programs for it. |
 | `-fPIC` | Generate code which can go in a shared library. This is only for x86-64 and CheriBSD, and so are the next two. |
 | `-shared` | Make a shared library, using `-fPIC`. |
 | `-pie` | Make a program which can be loaded anywhere in memory. |

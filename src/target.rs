@@ -181,11 +181,6 @@ impl Target {
         }
     }
 
-    // Whether information for debuggers can be written.
-    pub fn has_debug_info(self) -> bool {
-        self == Self::X86_64Linux
-    }
-
     // Whether code can be made for shared libraries, and for programs which can be
     // loaded anywhere. For CheriBSD all of it can, as symbols are always found
     // through the table of capabilities.

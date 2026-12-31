@@ -25,10 +25,13 @@
 
 use crate::air::{self, Air, AirArena, AirId, Op};
 use crate::ast::BinaryOp;
-use crate::debug::Line;
+use crate::debug::{DebugInfo, Line, Storage};
 use crate::mir::addressing::{Variables, as_compare_and_jump};
 use crate::mir::data::{Data, Object, Tables};
-use crate::types::{TypeRef, is_fp_type, is_long_double_type};
+use crate::types::{
+    TypeRef, alignment_of, has_variable_size, is_fp_type, is_long_double_type,
+    long_type, pointer_type,
+};
 
 pub trait Lower<'a> {
     type Function;
@@ -39,11 +42,19 @@ pub trait Lower<'a> {
     fn tables(&mut self) -> &mut Tables;
     // Those of the current function.
     fn variables(&self) -> &Variables;
+    fn debug(&mut self) -> &mut Option<DebugInfo>;
 
     fn function(&mut self, function: &air::Function) -> Self::Function;
     fn op(&mut self, op: &Op);
     fn emit_label(&mut self, label: usize);
-    fn emit_line(&mut self, _line: Line) {}
+    fn emit_line(&mut self, line: Line);
+    // Keeps a variable in memory, and returns its offset from the frame pointer.
+    fn place_in_memory(
+        &mut self,
+        name: &str,
+        ty: &TypeRef,
+        alignment: usize,
+    ) -> i32;
     // These do a comparison, returning when it's true.
     fn is_zero(&mut self, src: AirId) -> Self::Test;
     fn compare(
@@ -79,6 +90,37 @@ pub trait Lower<'a> {
             } => self.compare(*op, ty, *lhs, *rhs),
             _ => unreachable!(),
         }
+    }
+
+    // Gives a place to every variable a debugger could ask about, even if it's
+    // never used.
+    fn place_variables(&mut self, function: &str) {
+        let Some(mut debug) = self.debug().take() else {
+            return;
+        };
+
+        let mut function =
+            debug.functions.iter_mut().find(|f| f.name == function);
+        for (length, offset) in function.iter_mut().flat_map(|f| &mut f.lengths)
+        {
+            *offset = Some(self.place_in_memory(length, &long_type(false), 8));
+        }
+        for variable in function.into_iter().flat_map(|f| &mut f.variables) {
+            let Storage::Stack(offset) = &mut variable.storage else {
+                continue;
+            };
+            // What's kept for one of these is a pointer to it.
+            let ty = if has_variable_size(&variable.ty) {
+                pointer_type(&variable.ty)
+            } else {
+                variable.ty.clone()
+            };
+            let alignment = variable.alignment.max(alignment_of(&ty));
+            let name = &variable.symbol;
+            *offset = Some(self.place_in_memory(name, &ty, alignment));
+        }
+
+        *self.debug() = Some(debug);
     }
 
     fn body(&mut self, body: &[AirId]) {

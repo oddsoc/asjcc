@@ -271,9 +271,6 @@ pub fn parse_args(args: &[String]) -> (Vec<PathBuf>, Config) {
     if files.is_empty() {
         fail("no source files provided.");
     }
-    if config.debug && !config.target.has_debug_info() {
-        fail("-g isn't supported for this target yet");
-    }
     if config.code_for() != Output::Program {
         if !config.target.has_position_independent_code() {
             fail(
@@ -291,7 +288,7 @@ pub fn parse_args(args: &[String]) -> (Vec<PathBuf>, Config) {
         config.optimise.inline_longer_functions = false;
         // Moving blocks would leave its scopes in the wrong places.
         config.optimise.reorder_blocks = false;
-        // It finds the frame from rbp.
+        // It finds the frame from the frame pointer.
         config.optimise.omit_frame_pointer = false;
     }
     if !config.target.has_conditional_moves() {

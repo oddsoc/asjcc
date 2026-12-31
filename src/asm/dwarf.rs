@@ -28,13 +28,14 @@ use std::collections::HashMap;
 use std::fmt::Write;
 use std::rc::Rc;
 
+use crate::abi::abi;
 use crate::air::length_name;
 use crate::asm::syntax::escape_ascii;
 use crate::asm::syntax::symbol_name;
 use crate::debug::{
     DebugInfo, Function, Line, Place, Storage, Typedef, Variable,
 };
-use crate::mir::x86_64::sysv::mir::{Cfi, Register};
+use crate::mir::code::Cfi;
 use crate::symtab::ScopeId;
 use crate::types::{
     CONST, EnumType, RESTRICT, StructType, TypeKind, TypeRef, VOLATILE,
@@ -106,6 +107,15 @@ const OP_PUSH_TLS_ADDRESS: u8 = 0xe0;
 
 const CFA_DEF_CFA_EXPRESSION: u8 = 0x0f;
 const CFA_EXPRESSION: u8 = 0x10;
+
+// What's different about each processor.
+pub struct Machine {
+    // The number of the register which variables on the stack are found from.
+    pub frame_pointer: u8,
+    // The directives for eight bytes with where a symbol is in a thread's block of
+    // variables.
+    pub thread_offset: fn(&str) -> String,
+}
 
 // The number which stands for an entry for a type.
 type TypeId = usize;
@@ -442,7 +452,7 @@ impl Types {
                 let base = self.get(&as_base_type(ty));
                 Some(self.add(TypeKey::Pointer(base), |_| {
                     Entry::new(Tag::PointerType)
-                        .with_number(At::ByteSize, 8)
+                        .with_number(At::ByteSize, abi().pointer_size)
                         .with_type(base)
                 }))
             }
@@ -589,7 +599,8 @@ fn base_type(ty: &TypeRef) -> (&'static str, u64) {
     }
 
     match (&ty.kind, is_signed(ty)) {
-        (TypeKind::Char, _) => ("char", SIGNED_CHAR),
+        (TypeKind::Char, true) => ("char", SIGNED_CHAR),
+        (TypeKind::Char, false) => ("char", UNSIGNED_CHAR),
         (TypeKind::SignedChar, _) => ("signed char", SIGNED_CHAR),
         (TypeKind::UnsignedChar, _) => ("unsigned char", UNSIGNED_CHAR),
         (TypeKind::Bool, _) => ("_Bool", BOOLEAN),
@@ -601,6 +612,8 @@ fn base_type(ty: &TypeRef) -> (&'static str, u64) {
         (TypeKind::Long, false) => ("unsigned long", UNSIGNED),
         (TypeKind::LongLong, true) => ("long long", SIGNED),
         (TypeKind::LongLong, false) => ("unsigned long long", UNSIGNED),
+        (TypeKind::IntCap, true) => ("__intcap", SIGNED),
+        (TypeKind::IntCap, false) => ("unsigned __intcap", UNSIGNED),
         (TypeKind::Float, _) => ("float", FLOAT),
         (TypeKind::Double, _) => ("double", FLOAT),
         (TypeKind::LongDouble, _) => ("long double", FLOAT),
@@ -611,6 +624,7 @@ fn base_type(ty: &TypeRef) -> (&'static str, u64) {
 // The code of a function, and which scope each part of it is in.
 pub struct FunctionCode<'a> {
     info: &'a DebugInfo,
+    machine: &'a Machine,
     function: &'a Function,
     id: usize,
     // Each scope which the code goes into, in order.
@@ -684,7 +698,7 @@ impl FunctionCode<'_> {
             .with(At::HighPc, Value::Length(start, end))
             .with(
                 At::FrameBase,
-                Value::bytes(&[OP_REG0 + dwarf_reg(Register::Rbp)]),
+                Value::bytes(&[OP_REG0 + self.machine.frame_pointer]),
             );
 
         let mut scopes = vec![function.scope];
@@ -713,7 +727,7 @@ impl FunctionCode<'_> {
             variables
                 .iter()
                 .filter(|variable| variable.scope == scope)
-                .map(|variable| variable_entry(variable, types)),
+                .map(|variable| variable_entry(variable, types, self.machine)),
         );
 
         for &inner in scopes {
@@ -756,7 +770,11 @@ fn stack_value(offset: i32, is_indirect: bool) -> Value {
     Value::bytes(&expr)
 }
 
-fn variable_entry(variable: &Variable, types: &mut Types) -> Entry {
+fn variable_entry(
+    variable: &Variable,
+    types: &mut Types,
+    machine: &Machine,
+) -> Entry {
     let tag = if variable.is_param {
         Tag::FormalParameter
     } else {
@@ -773,8 +791,9 @@ fn variable_entry(variable: &Variable, types: &mut Types) -> Entry {
         )),
         Storage::ThreadLocal => Some(Value::Expr(
             format!(
-                "\t.byte {OP_CONST8U:#04x}\n\t.long {symbol}@dtpoff, 0\n\
-                 \t.byte {OP_PUSH_TLS_ADDRESS:#04x}\n"
+                "\t.byte {OP_CONST8U:#04x}\n{}\
+                 \t.byte {OP_PUSH_TLS_ADDRESS:#04x}\n",
+                (machine.thread_offset)(&symbol)
             ),
             10,
         )),
@@ -790,13 +809,15 @@ fn variable_entry(variable: &Variable, types: &mut Types) -> Entry {
 
 pub struct Dwarf<'a> {
     info: &'a DebugInfo,
+    machine: &'a Machine,
     functions: Vec<FunctionCode<'a>>,
 }
 
 impl<'a> Dwarf<'a> {
-    pub fn new(info: &'a DebugInfo) -> Self {
+    pub fn new(info: &'a DebugInfo, machine: &'a Machine) -> Self {
         Self {
             info,
+            machine,
             functions: Vec::new(),
         }
     }
@@ -818,6 +839,7 @@ impl<'a> Dwarf<'a> {
         debug_assert_eq!(function.name, name);
         self.functions.push(FunctionCode {
             info: self.info,
+            machine: self.machine,
             function,
             id,
             scopes: Vec::new(),
@@ -854,7 +876,11 @@ impl<'a> Dwarf<'a> {
             types.get(ty);
         }
         for variable in &info.variables {
-            unit.children.push(variable_entry(variable, &mut types));
+            unit.children.push(variable_entry(
+                variable,
+                &mut types,
+                self.machine,
+            ));
         }
         for function in &self.functions {
             unit.children.push(function.entry(&mut types));
@@ -875,7 +901,7 @@ impl<'a> Dwarf<'a> {
              .Ldebug_info0:\n\
              \t.long .Ldebug_info_end-.Ldebug_info_start\n\
              .Ldebug_info_start:\n\
-             \t.value 4\n\
+             \t.short 4\n\
              \t.long .Ldebug_abbrev0\n\
              \t.byte 8\n\
              {entries}\
@@ -896,48 +922,31 @@ fn fmt_loc(place: &Place) -> String {
     format!("\t.loc {} {line} {column}", file + 1)
 }
 
-// What DWARF numbers a register as.
-fn dwarf_reg(reg: Register) -> u8 {
-    match reg {
-        Register::Rdx => 1,
-        Register::Rcx => 2,
-        Register::Rbx => 3,
-        Register::Rbp => 6,
-        Register::Rsp => 7,
-        // The rest are in the same order as here.
-        _ => reg as u8,
-    }
-}
-
 pub fn fmt_cfi(cfi: &Cfi) -> String {
-    let address = |reg: Register, off: i32| {
-        let mut expr = vec![OP_BREG0 + dwarf_reg(reg)];
+    let address = |reg: u8, off: i32| {
+        let mut expr = vec![OP_BREG0 + reg];
         expr.extend(sleb128(off));
         expr
     };
 
     match cfi {
-        Cfi::Frame(reg, off) => {
-            format!(".cfi_def_cfa {}, {off}", dwarf_reg(*reg))
-        }
-        Cfi::FrameSaved(reg, off) => {
+        Cfi::Frame(reg, off) => format!(".cfi_def_cfa {reg}, {off}"),
+        Cfi::FrameSaved(reg, off, distance) => {
             let mut expr = address(*reg, *off);
-            expr.extend([OP_DEREF, OP_PLUS_UCONST, 8]);
+            expr.extend([OP_DEREF, OP_PLUS_UCONST, *distance]);
             let mut bytes = vec![CFA_DEF_CFA_EXPRESSION, expr.len() as u8];
             bytes.extend(expr);
             format!(".cfi_escape {}", fmt_bytes(&bytes))
         }
-        Cfi::Saved(reg, off) => {
-            format!(".cfi_offset {}, {off}", dwarf_reg(*reg))
-        }
-        Cfi::SavedByRbp(reg, off) => {
-            let expr = address(Register::Rbp, *off);
-            let mut bytes =
-                vec![CFA_EXPRESSION, dwarf_reg(*reg), expr.len() as u8];
+        Cfi::Saved(reg, off) => format!(".cfi_offset {reg}, {off}"),
+        Cfi::SavedBy(reg, base, off) => {
+            let expr = address(*base, *off);
+            let mut bytes = vec![CFA_EXPRESSION, *reg, expr.len() as u8];
             bytes.extend(expr);
             format!(".cfi_escape {}", fmt_bytes(&bytes))
         }
-        Cfi::Restored(reg) => format!(".cfi_restore {}", dwarf_reg(*reg)),
+        Cfi::Copied(from, to) => format!(".cfi_register {from}, {to}"),
+        Cfi::Restored(reg) => format!(".cfi_restore {reg}"),
         Cfi::Remember => ".cfi_remember_state".to_string(),
         Cfi::Recall => ".cfi_restore_state".to_string(),
     }

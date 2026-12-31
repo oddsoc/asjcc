@@ -135,6 +135,7 @@ fn op_info(op: &Op) -> OpInfo {
 pub fn flow_of(inst: &Inst) -> Flow {
     match inst {
         Inst::Label(label) => Flow::Label(*label),
+        Inst::Line(_) | Inst::Cfi(_) => Flow::Next,
         Inst::Op(op) => match op {
             Op::Jump(label) => Flow::Jump(vec![*label], false),
             Op::JumpReg(_, labels) => Flow::Jump(labels.clone(), false),
@@ -186,8 +187,8 @@ fn find_remakeable(func: &Function) -> HashMap<usize, Op> {
 pub fn allocate(func: &mut Function) -> Vec<Place> {
     let mut remakeable = find_remakeable(func);
     let code = func.code.iter().map(|inst| match inst {
-        Inst::Label(_) => (OpInfo::default(), flow_of(inst)),
         Inst::Op(op) => (op_info(op), flow_of(inst)),
+        _ => (OpInfo::default(), flow_of(inst)),
     });
     let locations = regalloc::allocate(&REGISTERS, code, &func.pseudos, |id| {
         remakeable.contains_key(&id)

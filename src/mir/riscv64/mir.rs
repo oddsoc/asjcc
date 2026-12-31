@@ -22,8 +22,8 @@
  */
 
 use crate::air::{AtomicOp, CapabilityOp};
-use crate::mir::data;
 pub use crate::mir::regalloc::Pseudo;
+use crate::mir::{code, data};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Reg {
@@ -31,6 +31,17 @@ pub enum Reg {
     F(u8),
     // One which has yet to be chosen, or a place on the stack.
     Pseudo(usize),
+}
+
+impl Reg {
+    // What DWARF numbers it as, which is the same if it holds a capability.
+    pub fn dwarf_number(self) -> u8 {
+        match self {
+            Self::X(n) => n,
+            Self::F(n) => 32 + n,
+            Self::Pseudo(_) => unreachable!(),
+        }
+    }
 }
 
 pub const ZERO: Reg = Reg::X(0);
@@ -389,11 +400,7 @@ impl Op {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub enum Inst {
-    Op(Op),
-    Label(usize),
-}
+pub type Inst = code::Inst<Op>;
 
 #[derive(Debug, Default)]
 pub struct Function {
@@ -419,10 +426,7 @@ pub struct Function {
 
 pub type Object = data::Object<Function>;
 
-#[derive(Debug)]
-pub struct Program {
-    pub objects: Vec<Object>,
-}
+pub type Program = data::Program<Function>;
 
 // Whether an instruction has room for an immediate.
 pub fn fits_imm(value: i64) -> bool {

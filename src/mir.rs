@@ -22,6 +22,7 @@
  */
 
 mod addressing;
+pub mod code;
 pub mod data;
 mod lower;
 mod regalloc;

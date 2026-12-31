@@ -24,6 +24,7 @@
 use super::mir::Register::*;
 use super::mir::*;
 use crate::abi::STACK_ALIGNMENT;
+use crate::mir::code::Cfi;
 
 // Rewrites instructions which can't be encoded, once it's known which operands
 // are in memory. The registers used to do so are never allocated.
@@ -133,9 +134,10 @@ impl Fixup<'_> {
 
     // Says that a register has been saved at an offset from rbp.
     fn saved_cfi(&mut self, reg: Register, off: i32) {
+        let reg = reg.dwarf_number();
         // Without any extra alignment, rbp is always as far from the frame.
         self.cfi(if self.alignment.is_some() {
-            Cfi::SavedByRbp(reg, off)
+            Cfi::SavedBy(reg, Rbp.dwarf_number(), off)
         } else {
             Cfi::Saved(reg, off - 16)
         });
@@ -308,7 +310,7 @@ impl Fixup<'_> {
             let old_rsp = self.operands.reg(R10, 8);
             let mask = self.operands.imm(-(alignment as i64) as u64, 8);
             self.binary(Binary::Mov, rsp, old_rsp);
-            self.cfi(Cfi::Frame(R10, 8));
+            self.cfi(Cfi::Frame(R10.dwarf_number(), 8));
             self.binary(Binary::And, mask, rsp);
             self.emit(Op::PushBytes(alignment - 16));
             self.unary(Unary::Push, old_rsp);
@@ -316,14 +318,14 @@ impl Fixup<'_> {
 
         self.unary(Unary::Push, rbp);
         if self.alignment.is_none() {
-            self.cfi(Cfi::Frame(Rsp, 16));
+            self.cfi(Cfi::Frame(Rsp.dwarf_number(), 16));
             self.saved_cfi(Rbp, 0);
         }
         self.binary(Binary::Mov, rsp, rbp);
         if self.alignment.is_none() {
-            self.cfi(Cfi::Frame(Rbp, 16));
+            self.cfi(Cfi::Frame(Rbp.dwarf_number(), 16));
         } else {
-            self.cfi(Cfi::FrameSaved(Rbp, 8));
+            self.cfi(Cfi::FrameSaved(Rbp.dwarf_number(), 8, 8));
             self.saved_cfi(Rbp, 0);
         }
         if self.stack > 0 {
@@ -363,7 +365,7 @@ impl Fixup<'_> {
         for saved in self.saved.iter().rev() {
             let reg = self.operands.reg(*saved, 8);
             self.unary(Unary::Pop, reg);
-            self.cfi(Cfi::Restored(*saved));
+            self.cfi(Cfi::Restored(saved.dwarf_number()));
         }
 
         // What's left is the space made at the start, if there was any.
@@ -372,13 +374,13 @@ impl Fixup<'_> {
         }
         self.unary(Unary::Pop, rbp);
         if self.alignment.is_some() {
-            self.cfi(Cfi::FrameSaved(Rsp, 0));
+            self.cfi(Cfi::FrameSaved(Rsp.dwarf_number(), 0, 8));
         }
-        self.cfi(Cfi::Restored(Rbp));
+        self.cfi(Cfi::Restored(Rbp.dwarf_number()));
         if self.alignment.is_some() {
             self.unary(Unary::Pop, rsp);
         }
-        self.cfi(Cfi::Frame(Rsp, 8));
+        self.cfi(Cfi::Frame(Rsp.dwarf_number(), 8));
     }
 
     fn op(&mut self, op: Op) {
