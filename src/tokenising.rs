@@ -111,6 +111,7 @@ fn keyword_map(ident: &str, standard: Standard) -> Tag {
         "__intcap" => IntCap,
         "__extension__" => Extension,
         "__attribute" | "__attribute__" => Attribute,
+        "__asm" | "__asm__" => Asm,
         "_Alignas" => AlignAs,
         "_Atomic" => Atomic,
         "_Generic" => Generic,

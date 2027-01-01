@@ -74,6 +74,8 @@ pub struct Variable {
 #[derive(Debug, Clone)]
 pub struct Function {
     pub name: String,
+    // What the assembler knows it as.
+    pub symbol: String,
     pub ty: TypeRef,
     pub scope: ScopeId,
     pub place: Option<Place>,

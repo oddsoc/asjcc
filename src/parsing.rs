@@ -1055,6 +1055,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         let decl =
             self.declarator(type_spec, Declares::Object(storage_class))?;
 
+        let assembly_name = self.assembly_name()?;
         if peek!(self, Tag::Attribute) {
             self.declaration_attributes(decl)?;
         }
@@ -1069,6 +1070,14 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         }
         self.align_declaration(decl, specs)?;
         self.set_thread_local(decl, specs)?;
+        if let Some((name, token)) = assembly_name {
+            let (AstKind::Variable { sym: Some(sym), .. }
+            | AstKind::Function { sym: Some(sym), .. }) = self.arena[decl].kind
+            else {
+                return Err(error_at(token.loc, InvalidAssemblyName));
+            };
+            self.symtab.set_assembly_name(sym, name, token)?;
+        }
 
         if specs.is_noinline {
             self.forbid_inlining(decl);
@@ -1178,6 +1187,19 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         }
 
         Ok(decl)
+    }
+
+    // What's in the __asm__ after a declarator, which is what the assembler and
+    // linker know it as.
+    fn assembly_name(&mut self) -> Result<Option<(String, Token)>, Error> {
+        if !peek!(self, Tag::Asm) {
+            return Ok(None);
+        }
+        let token = expect!(self, Tag::Asm);
+        expect!(self, Tag::LeftParen);
+        let name = self.message()?;
+        expect!(self, Tag::RightParen);
+        Ok(Some((name, token)))
     }
 
     // The parameters of a definition such as int f(a) int a; {}, which are only

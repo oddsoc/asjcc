@@ -286,6 +286,8 @@ Most of the predefined macros are ordinary text. `predefined.rs` puts together a
 
 asjcc doesn't define `__GNUC__`, because headers would then use extensions that it doesn't have. It defines `__TINYC__` instead. glibc's headers remove every use of `__attribute__` for a compiler they don't recognise, which would silently drop `packed` and change the layout of structs, and TCC is one of the compilers they make an exception for. This is a trick, and depends on glibc carrying on with it. `__STRICT_ANSI__` is defined too, which keeps most of the headers to plain C.
 
+`__REDIRECT` and the two like it are also defined, as TCC does. glibc uses them to declare a function which has another name in the library, such as `readdir` when `_FILE_OFFSET_BITS` is 64, and only defines them itself for gcc and Clang. Some of its headers can't be compiled without them.
+
 ### Includes
 
 Headers are looked for next to the file which includes them (for `"..."`), then in the `-I` directories, then among asjcc's own headers, then in the system directories. asjcc's own are the ones a compiler has to supply, such as `stdarg.h` and `stddef.h`. They're in `include/` and are built into the executable, so asjcc is one file which can be put anywhere. The cost is that changing one means building the compiler again.
@@ -398,6 +400,8 @@ The tree otherwise stays close to the source. In particular a `for` loop isn't t
 `SymTab` in `src/symtab.rs` has an arena of symbols and a tree of scopes. Every declaration gets a symbol, including repeated ones for the same name. `entries` groups those with linkage by name, so all of the declarations of a function can be compared later.
 
 A local variable is given a unique name by adding the number of its scope, so `i` might become `i.4`. The stages after this only see the unique names and have no idea that scopes exist. A dot can't be in a C identifier, so these never clash with anything. Names are strings all the way to the assembly, which takes more memory and time than numbering them would, but makes every dump readable.
+
+An `__asm__("name")` after a declarator says what the assembler and linker should call something. `SymTab` keeps those apart from the names of symbols, so that declarations are still matched up by the name in the source. Only `assembly_name` gives the other one, and everything from AIR onwards uses it.
 
 Struct, union and enum tags have their own namespace, as do labels, which belong to a function.
 
@@ -1660,7 +1664,7 @@ This copy of SQLite has already been preprocessed, so that stage has less to do 
 What the language support leaves out:
 
 - C23 is only partly done.
-- GNU extensions aren't supported, other than some attributes and a few things which headers rely on. There's no inline assembly.
+- GNU extensions aren't supported, other than some attributes, names for the assembler and a few things which headers rely on. There's no inline assembly.
 - Attributes such as `section` and `cleanup` are errors.
 
 What the generated code can't do:

@@ -42,6 +42,8 @@ pub struct SymTab {
     arena: Vec<Symbol>,
     entries: HashMap<String, Vec<SymId>>,
     scopes: Vec<Scope>,
+    // What the assembler knows something as, if that isn't its own name.
+    assembly_names: HashMap<String, String>,
     // Every enum which has been defined, and where.
     pub enums: Vec<(ScopeId, TypeRef)>,
 }
@@ -62,6 +64,7 @@ impl Default for SymTab {
         Self {
             arena: Vec::new(),
             entries: HashMap::new(),
+            assembly_names: HashMap::new(),
             scopes: vec![Scope::new(None, ScopeKind::File)],
             enums: Vec::new(),
         }
@@ -505,6 +508,33 @@ impl SymTab {
 
         self[sym].definition = definition;
         Ok(())
+    }
+
+    // Gives something a different name in the assembly. Only what has linkage can
+    // have one, and it applies to all of its declarations.
+    pub fn set_assembly_name(
+        &mut self,
+        id: SymId,
+        name: String,
+        token: Token,
+    ) -> Result<(), Error> {
+        if self[id].linkage.is_none() {
+            let error = ParsingError::InvalidAssemblyName;
+            return Err(error_at(token.loc, error));
+        }
+        let declared = self[id].name.clone();
+        let existing = self.assembly_names.entry(declared);
+        if *existing.or_insert_with(|| name.clone()) != name {
+            let error = ParsingError::DifferentAssemblyName;
+            return Err(error_at(token.loc, error));
+        }
+        Ok(())
+    }
+
+    // What a symbol is called in the assembly.
+    pub fn assembly_name(&self, id: SymId) -> &str {
+        let name = &self[id].name;
+        self.assembly_names.get(name).unwrap_or(name)
     }
 
     pub fn set_thread_local(

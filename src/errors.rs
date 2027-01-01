@@ -251,6 +251,10 @@ errors! {
         AbstractDeclaratorCannotHaveIdentifier =>
             "abstract declarator cannot have an identifier",
         MalformedExpression => "malformed expression",
+        InvalidAssemblyName =>
+            "only something with linkage can have another name in the assembly",
+        DifferentAssemblyName =>
+            "this was given another name in the assembly before",
     }
 }
 

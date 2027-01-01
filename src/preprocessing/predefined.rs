@@ -42,6 +42,14 @@ const PREDEFINED: &str = r#"
 #define __STDC_EMBED_EMPTY__ 2
 #define __STRICT_ANSI__ 1
 
+/* glibc only has these for gcc and Clang. They declare something which has another
+   name in the library. */
+#define __REDIRECT(name, proto, alias) name proto __asm__(#alias)
+#define __REDIRECT_NTH(name, proto, alias) \
+    name proto __asm__(#alias) __THROW
+#define __REDIRECT_NTHNL(name, proto, alias) \
+    name proto __asm__(#alias) __THROWNL
+
 #define __LP64__ 1
 #define _LP64 1
 #define __USER_LABEL_PREFIX__

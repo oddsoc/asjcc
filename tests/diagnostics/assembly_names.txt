@@ -1,0 +1,9 @@
+tests/diagnostics/assembly_names.c:2:12: error: this was given another name in the assembly before
+ 1 │  int f(int) __asm__("g");
+ 2 │  int f(int) __asm__("h");
+   │             ~~~~~~^
+tests/diagnostics/assembly_names.c:5:15: error: only something with linkage can have another name in the assembly
+ 3 │  int fine(int) __asm__("g");
+ 4 │  int main(void) {
+ 5 │      int local __asm__("eax");
+   │                ~~~~~~^

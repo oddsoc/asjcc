@@ -836,7 +836,7 @@ impl<'a> Dwarf<'a> {
     pub fn function(&mut self, name: &str) -> Option<&mut FunctionCode<'a>> {
         let id = self.functions.len();
         let function = self.info.functions.get(id)?;
-        debug_assert_eq!(function.name, name);
+        debug_assert_eq!(function.symbol, name);
         self.functions.push(FunctionCode {
             info: self.info,
             machine: self.machine,

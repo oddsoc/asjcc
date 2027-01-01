@@ -204,7 +204,7 @@ impl<'a> AirGenerator<'a> {
 
         let variable = debug::Variable {
             name: self.ast.token_str(name).to_string(),
-            symbol: symbol.name.clone(),
+            symbol: symtab.assembly_name(sym).to_string(),
             ty: ty.clone(),
             alignment: alignment_of(ty).max(symtab.alignment(sym)),
             scope: symbol.at_scope,
@@ -230,11 +230,18 @@ impl<'a> AirGenerator<'a> {
         }
     }
 
-    fn debug_function(&mut self, name: &Token, node: &Ast, is_global: bool) {
+    fn debug_function(
+        &mut self,
+        sym: SymId,
+        name: &Token,
+        node: &Ast,
+        is_global: bool,
+    ) {
         if let Some(debug) = &mut self.debug {
             let place = debug.place(name.loc.start);
             debug.info.functions.push(debug::Function {
                 name: self.ast.token_str(name).to_string(),
+                symbol: self.symtab.assembly_name(sym).to_string(),
                 ty: node.ty.clone(),
                 scope: node.scope,
                 place,
@@ -488,7 +495,7 @@ impl<'a> AirGenerator<'a> {
 
     fn variable_operand(&self, sym: SymId, ty: TypeRef) -> Operand {
         let symtab = self.symtab;
-        let name = symtab[sym].name.clone();
+        let name = symtab.assembly_name(sym).to_string();
 
         if !has_static_storage_duration(symtab, sym) {
             let alignment = alignment_of(&ty).max(symtab.alignment(sym));
@@ -1154,9 +1161,9 @@ impl<'a> AirGenerator<'a> {
         let sym_node = &self.ast[sym_as_node(self.symtab, sym).unwrap()];
 
         let operand = match &sym_node.kind {
-            AstKind::Function { name, .. } => Operand::Sym(
+            AstKind::Function { .. } => Operand::Sym(
                 sym_node.ty.clone(),
-                self.ast.token_str(name.as_ref().unwrap()).to_string(),
+                self.symtab.assembly_name(sym).to_string(),
             ),
             _ => self.variable_operand(sym, self.type_of(id)),
         };
@@ -1695,7 +1702,7 @@ impl<'a> AirGenerator<'a> {
 
         let is_global =
             self.symtab[sym].storage_class != Some(StorageClass::Static);
-        self.debug_function(name, node, is_global);
+        self.debug_function(sym, name, node, is_global);
 
         for (idx, &param) in params.iter().enumerate() {
             // One without a name still takes up its register or its place
@@ -1749,7 +1756,7 @@ impl<'a> AirGenerator<'a> {
         self.label_map = saved_label_map;
 
         let func = self.alloc(Air::Object(Object::Function(Function {
-            name: self.ast.token_str(name).to_string(),
+            name: self.symtab.assembly_name(sym).to_string(),
             is_global,
             inlining: self.symtab.inlining(sym),
             is_inline_definition,
@@ -2217,7 +2224,7 @@ impl<'a> AirGenerator<'a> {
             Section::Data
         };
         self.emit_data(Data {
-            name: symbol.name.clone(),
+            name: symtab.assembly_name(sym).to_string(),
             is_global: symbol.storage_class != Some(StorageClass::Static),
             section,
             alignment: alignment_of(&ty).max(symtab.alignment(sym)),
