@@ -1195,7 +1195,10 @@ fn assign_to(
 
         let discarded = qualifiers_of(&as_base_type(from_ty))
             & !(qualifiers_of(&as_base_type(ty)) | ATOMIC);
-        check(arena, id, discarded == 0, DiscardedQualifier)?;
+        if discarded != 0 {
+            let warning = type_error(arena, id, DiscardedQualifier);
+            arena.warnings.push(warning);
+        }
     }
 
     cast_to(arena, id, ty);

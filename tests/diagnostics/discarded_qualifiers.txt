@@ -1,0 +1,25 @@
+tests/diagnostics/discarded_qualifiers.c:3:15: warning: conversion discards a qualifier of the pointed-to type
+  1 │  /* Other compilers only warn about these, and some programs rely on that. */
+  2 │  char *find(const char *s) {
+  3 │      char *p = s;
+    │                ^
+tests/diagnostics/discarded_qualifiers.c:5:12: warning: conversion discards a qualifier of the pointed-to type
+  3 │      char *p = s;
+  4 │      const char *same = s;
+  5 │      return same ? s : p;
+    │             ~~~^
+tests/diagnostics/discarded_qualifiers.c:10:10: warning: conversion discards a qualifier of the pointed-to type
+  8 │  void fill(int *p);
+  9 │  void call(const int *p, volatile int *q) {
+ 10 │      fill(p);
+    │           ^
+tests/diagnostics/discarded_qualifiers.c:12:9: warning: conversion discards a qualifier of the pointed-to type
+ 10 │      fill(p);
+ 11 │      fill((int *)p);
+ 12 │      p = q;
+    │          ^
+tests/diagnostics/discarded_qualifiers.c:16:12: warning: conversion discards a qualifier of the pointed-to type
+ 14 │  
+ 15 │  char *own_name(void) {
+ 16 │      return __func__;
+    │             ~~~~~~~^

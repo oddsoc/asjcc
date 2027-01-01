@@ -4191,7 +4191,10 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
         let name = function.as_str(self.buf).as_bytes().to_vec();
         let ty = qualified_type(&string_type(Encoding::Plain, &name), CONST);
-        Ok(self.alloc_typed(AstKind::ConstString(Encoding::Plain, name), ty))
+        let node =
+            self.alloc_typed(AstKind::ConstString(Encoding::Plain, name), ty);
+        self.arena.set_number_loc(node, token.loc);
+        Ok(node)
     }
 
     fn undeclared(&self, name: Token) -> Error {
