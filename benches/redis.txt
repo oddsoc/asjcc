@@ -1,0 +1,76 @@
+set greeting "hello world"
+append greeting "!"
+getrange greeting -6 -2
+setrange greeting 6 "there"
+strlen greeting
+incrby counter 9223372036854775800
+incrby counter 100
+incrbyfloat ratio 10.5
+incrbyfloat ratio -0.1
+setbit bits 1000 1
+bitcount bits
+bitpos bits 1
+bitfield bits set u8 0 255 incrby i5 3 4 overflow sat incrby u4 0 9
+rpush list a b c 1 2 -3 123456789012 "a longer value which isn't a number"
+lrange list 0 -1
+linsert list before c inserted
+lset list 0 changed
+lrem list 1 b
+lpos list 2
+lrange list -4 6
+object encoding list
+sort list alpha desc limit 1 4
+rpush numbers 10 9 2.5 -7 1e3
+sort numbers
+hset hash name value count 5 float 1.5
+hincrby hash count -12
+hincrbyfloat hash float 0.25
+hmget hash name count float missing
+object encoding hash
+sadd ints 5 3 1 99999 -4
+object encoding ints
+sort ints
+sadd others 3 5 7
+sintercard 2 ints others
+sort others by nosort get #
+zadd scores 1 one 2 two 3.5 three -inf lowest +inf highest 2 twin
+zrange scores 0 -1 withscores
+zrangebyscore scores (1 3.5 withscores limit 1 2
+zrevrank scores two
+zincrby scores 0.1 one
+zrangebylex scores - +
+zadd nearby 0 a 0 b 0 c 0 d
+zrangebylex nearby [b (d
+zunionstore both 2 scores nearby weights 2 1 aggregate max
+zrange both 0 -1 withscores
+geoadd places 13.361389 38.115556 Palermo 15.087269 37.502669 Catania
+geodist places Palermo Catania km
+geosearch places fromlonlat 15 37 byradius 200 km asc withdist withcoord
+geohash places Palermo Catania
+pfadd unique a b c d e f g a b
+pfcount unique
+xadd stream 1-1 field value
+xadd stream 1-2 field other number 42
+xrange stream - +
+xgroup create stream group 0
+xreadgroup group group reader count 1 streams stream >
+xpending stream group
+multi
+incr counter2
+lpush counter2 wrong
+get counter2
+exec
+eval "local t = {} for i = 1, 5 do t[i] = i * i end return t" 0
+eval "return cjson.encode({1, 2.5, 'three', {a = false}})" 0
+eval "return {cmsgpack.unpack(cmsgpack.pack(1, -2, 'x')), struct.unpack('>I2', 'ab'), bit.bxor(5, 3)}" 0
+eval "return redis.sha1hex('asjcc')" 0
+eval "return tostring(1 / 3) .. string.format(' %5.2f %x', math.pi, 255)" 0
+eval "return redis.call('lrange', KEYS[1], 0, 1)" 1 list
+lcs greeting name
+memory usage missing
+expire list notanumber
+get list
+nosuchcommand
+debug digest-value list hash scores ints stream
+debug digest
+flushall

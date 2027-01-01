@@ -1652,6 +1652,16 @@ These are from `scripts/bench_sqlite.sh` in December 2026, on one machine. The t
 
 The times are for the processor, and compiling includes running the assembler. With `-O0`, gcc and clang keep every variable in memory, while asjcc always allocates registers, which probably explains most of the difference between them. The [limits](#known-limits) below are the likely reasons for being behind them with `-O2`.
 
+`scripts/bench_redis.sh` does the same with Redis, and checks that each server gives the same replies. These are how many times as long as with `gcc -O2` the server takes, from January 2027 on the same machine, as a range over two runs of the script:
+
+| Command | `clang -O2` | `asjcc -O1` | `asjcc -O2` |
+| --- | --- | --- | --- |
+| `GET` | 0.98 | 1.17 to 1.18 | 1.17 to 1.18 |
+| `SET` | 0.99 to 1.03 | 1.12 to 1.13 | 1.13 to 1.15 |
+| `RPUSH` | 0.95 | 1.22 to 1.23 | 1.13 to 1.19 |
+| `LRANGE` | 1.02 to 1.11 | 1.91 to 1.92 | 1.58 to 1.70 |
+| `ZRANGE` | 0.95 to 0.96 | 1.97 to 2.09 | 1.58 to 1.93 |
+
 Without the assembler, `asjcc -S` takes 1.6 seconds, or 6.1 with `-O2`. Running the first stages by themselves shows where it goes:
 
 | Stage | Seconds |
