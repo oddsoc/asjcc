@@ -139,7 +139,7 @@ The assembler is relied on for a few other things: it makes the DWARF line table
 
 Every optimisation has its own option, and `-O1` and `-O2` turn on several at once. They're listed once, in the `optimisations!` macro in `src/air/optimise.rs`, which makes a struct of flags and works out the name of each option from its field. Having them separate makes it possible to find which pass broke a program, and the tests for the book asjcc began with need them that way.
 
-`-O2` turns on everything. `-O1` leaves out [inlining longer functions](#inlining), which is the only optimisation that makes programs much larger, and takes the most time. With it, SQLite is 15% larger and takes about 30% longer to compile, for 3% to 5% more speed. Everything else tends to make programs smaller as well as faster, so there's no use for a level in between. `-O0` is the default. A level replaces whatever came before it, so other options for optimisations go after it.
+`-O2` turns on everything. `-O1` leaves out [inlining longer functions](#inlining), which is the only optimisation that makes programs much larger, and takes the most time. With it, SQLite is 20% larger and takes about 40% longer to compile, for 5% more speed. Everything else tends to make programs smaller as well as faster, so there's no use for a level in between. `-O0` is the default. A level replaces whatever came before it, so other options for optimisations go after it.
 
 `-g` turns inlining off, because there's no way yet to describe where an inlined variable went. It turns [ordering blocks](#ordering-blocks) off too, as the debug information says where each scope starts and ends, and moving blocks around would put some of the code of one outside it. The other optimisations still run, but have less to do, for reasons given under [debug information](#debug-information).
 
@@ -755,15 +755,18 @@ The limits are at the top of the file:
 | Function | Most instructions |
 | --- | --- |
 | any | 8 |
+| any, with `--inline-longer-functions` | 16 |
 | declared `inline` | 60 |
 | called in a loop, with `--inline-longer-functions` | 60 |
 | `static` and only used once | 200 |
 
 A call in a loop is likely to be run more often than others, and it's where the passes for loops can do the most with what's inlined. The last limit is higher because the original isn't needed any more. The sizes are from before anything is optimised, so copies and jumps aren't counted, and a call counts one more for each argument. Counting after optimising would be more accurate, but the passes would then have to be run on each function before inlining as well as after.
 
-The limits come from measuring SQLite. Allowing 60 in loops made it 5% to 9% faster and 15% larger than the limit of 8 did, and compiling it takes 30% to 40% longer. The time grows faster than the size, probably because some passes take longer for each instruction in a larger function. Around half of that speed can be had for 1% more code with a limit of 16, which adds less than 10% to the time, so this is the limit to lower if either matters more. Raising the limit for every call to 16 was no faster than doing that for loops, and added 6%.
+The limits come from measuring SQLite. Allowing 60 in loops made it 5% to 9% faster and 15% larger than the limit of 8 did, and compiling it takes 30% to 40% longer. The time grows faster than the size, probably because some passes take longer for each instruction in a larger function. Around half of that speed can be had for 1% more code with a limit of 16, which adds less than 10% to the time, so this is the limit to lower if either matters more.
 
-That's why it has an option of its own, which `-O2` turns on and `-O1` doesn't.
+The limit of 16 for other calls is mostly for programs such as Redis, which spends a lot of its time in short functions which only just miss the limit of 8. It made `LRANGE` 11% faster and `ZRANGE` 16%. SQLite is 2.5% faster and 5% larger, and takes 10% longer to compile. The gains for Redis were about the same with `-O1`, but SQLite was 7% larger for only 1.4% more speed, so that's left at 8.
+
+Code which grows this much is why longer functions have an option of their own, which `-O2` turns on and `-O1` doesn't.
 
 The same option is for recursion. A function which calls itself has those calls replaced with copies of how it was to begin with, up to twice, so that one call does the work of several. It stops before the function gets larger than 100 instructions. Working out Fibonacci numbers this way takes two thirds of the time. A function with variables in memory is left alone, as every copy would need its own, and deep recursion could run out of stack sooner.
 
@@ -1638,17 +1641,17 @@ Debug builds have assertions which release builds don't, including `ssa::is_vali
 
 ### How it compares
 
-These are from `scripts/bench_sqlite.sh` in December 2026, on one machine. The times are in seconds, and running is for a fixed set of queries:
+These are from `scripts/bench_sqlite.sh` in January 2027, on one machine. The times are in seconds, and running is for a fixed set of queries:
 
 | Compiler | Compiling | Size | Running |
 | --- | --- | --- | --- |
-| `gcc -O0` | 3.5 | 1,141 KB | 0.79 |
-| `gcc -O2` | 25.7 | 1,035 KB | 0.20 |
-| `clang -O0` | 1.5 | 1,027 KB | 0.48 |
-| `clang -O2` | 19.6 | 1,098 KB | 0.21 |
-| `asjcc` | 1.7 | 766 KB | 0.36 |
-| `asjcc -O1` | 4.9 | 705 KB | 0.25 |
-| `asjcc -O2` | 6.3 | 805 KB | 0.24 |
+| `gcc -O0` | 3.7 | 1,141 KB | 0.80 |
+| `gcc -O2` | 26.4 | 1,035 KB | 0.21 |
+| `clang -O0` | 1.7 | 1,027 KB | 0.48 |
+| `clang -O2` | 20.7 | 1,098 KB | 0.21 |
+| `asjcc` | 1.8 | 766 KB | 0.37 |
+| `asjcc -O1` | 4.9 | 705 KB | 0.24 |
+| `asjcc -O2` | 6.9 | 844 KB | 0.24 |
 
 The times are for the processor, and compiling includes running the assembler. With `-O0`, gcc and clang keep every variable in memory, while asjcc always allocates registers, which probably explains most of the difference between them. The [limits](#known-limits) below are the likely reasons for being behind them with `-O2`.
 
@@ -1656,13 +1659,13 @@ The times are for the processor, and compiling includes running the assembler. W
 
 | Command | `clang -O2` | `asjcc -O1` | `asjcc -O2` |
 | --- | --- | --- | --- |
-| `GET` | 0.98 | 1.17 to 1.18 | 1.17 to 1.18 |
-| `SET` | 0.99 to 1.03 | 1.12 to 1.13 | 1.13 to 1.15 |
-| `RPUSH` | 0.95 | 1.22 to 1.23 | 1.13 to 1.19 |
-| `LRANGE` | 1.02 to 1.11 | 1.91 to 1.92 | 1.58 to 1.70 |
-| `ZRANGE` | 0.95 to 0.96 | 1.97 to 2.09 | 1.58 to 1.93 |
+| `GET` | 0.98 to 1.02 | 1.16 to 1.17 | 1.14 to 1.16 |
+| `SET` | 0.94 to 0.99 | 1.07 to 1.19 | 1.01 to 1.09 |
+| `RPUSH` | 0.92 to 0.96 | 1.13 to 1.16 | 1.09 to 1.19 |
+| `LRANGE` | 1.02 to 1.07 | 1.65 to 1.72 | 1.21 to 1.33 |
+| `ZRANGE` | 0.89 to 0.99 | 1.53 to 1.57 | 1.18 |
 
-Without the assembler, `asjcc -S` takes 1.6 seconds, or 6.1 with `-O2`. Running the first stages by themselves shows where it goes:
+Without the assembler, `asjcc -S` takes 1.6 seconds, or 6.7 with `-O2`. Running the first stages by themselves shows where it goes:
 
 | Stage | Seconds |
 | --- | --- |
@@ -1671,9 +1674,9 @@ Without the assembler, `asjcc -S` takes 1.6 seconds, or 6.1 with `-O2`. Running 
 | Parsing | 0.15 |
 | Checking and folding | 0.13 |
 | Everything from AIR to assembly | 1.21 |
-| Optimising with `-O2` | about 4.5, including work on the larger code it gives |
+| Optimising with `-O2` | about 5.1, including work on the larger code it gives |
 
-This copy of SQLite has already been preprocessed, so that stage has less to do than usual. Memory reaches about 250 MB, or 290 MB with `-O2`.
+This copy of SQLite has already been preprocessed, so that stage has less to do than usual. Memory reaches about 260 MB, or 310 MB with `-O2`.
 
 ## Known limits
 

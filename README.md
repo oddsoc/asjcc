@@ -224,7 +224,7 @@ gdb ./prog
 | `-O2` | Enable all of the optimisations below. |
 | `--use-maths-instructions` | Use an instruction instead of calling `fabs`, `sqrt` or the versions of them for `float`. |
 | `--inline-functions` | Put short functions where they're called, and remove any `static` ones which aren't needed. This does nothing with `-g`. |
-| `--inline-longer-functions` | Do the same for longer functions if they're called in a loop, and put copies of functions which call themselves in themselves. |
+| `--inline-longer-functions` | Do the same for longer functions, most of all if they're called in a loop, and put copies of functions which call themselves in themselves. |
 | `--rotate-loops` | Test whether a loop carries on at the end of it, so there's one jump each time round and not two. |
 | `--fold-constants` | Evaluate constant expressions at compile time. |
 | `--simplify-arithmetic` | Use shifts and masks for powers of two, multiply instead of dividing by other constants, and remove arithmetic which does nothing. |

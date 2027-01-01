@@ -37,6 +37,8 @@ use crate::symtab::Inlining;
 // The most instructions which a function can have, not counting those which are
 // likely to go away.
 const MAX_SIZE: usize = 8;
+// The same with --inline-longer-functions.
+const MAX_LONGER_SIZE: usize = 16;
 // For a function which is declared inline, or a call in a loop. SQLite is hardly any
 // faster with more, but it's larger.
 const MAX_PREFERRED_SIZE: usize = 60;
@@ -320,6 +322,8 @@ impl Inliner<'_> {
             || (is_in_loop && self.with_longer)
         {
             MAX_PREFERRED_SIZE
+        } else if self.with_longer {
+            MAX_LONGER_SIZE
         } else {
             MAX_SIZE
         }

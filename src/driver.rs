@@ -110,8 +110,8 @@ Options:
   --inline-functions Put short functions where they're called, unless -g is
                      used
   --inline-longer-functions
-                     Do the same for longer ones which are called in loops,
-                     and for functions which call themselves
+                     Do the same for longer ones, most of all in loops, and
+                     for functions which call themselves
   --rotate-loops     Test whether a loop carries on at the end of it
   --fold-constants   Evaluate constant expressions
   --simplify-arithmetic
