@@ -425,10 +425,10 @@ impl<'a> AirGenerator<'a> {
                         && unit_type(&ty).is_some();
                 return self.integer(result_ty, is_free as u64);
             }
-            AtomicFn::Load | AtomicFn::LoadPlain => {
+            AtomicFn::Load => {
                 return self.atomic_load(vals[0], result_ty, orders[0]);
             }
-            AtomicFn::Store | AtomicFn::StorePlain => {
+            AtomicFn::Store => {
                 let ty = object_ty(self, 0);
                 self.atomic_store(vals[0], &ty, vals[1], orders[0]);
                 return self.tmp_var(result_ty.clone());
@@ -441,12 +441,22 @@ impl<'a> AirGenerator<'a> {
                 let ty = object_ty(self, 0);
                 return self.compare_exchange(vals[0], &ty, vals[1], vals[2]);
             }
-            AtomicFn::FetchAdd => BinaryOp::Add,
-            AtomicFn::FetchSub => BinaryOp::Subtract,
-            AtomicFn::FetchAnd => BinaryOp::And,
-            AtomicFn::FetchOr => BinaryOp::Or,
-            AtomicFn::FetchXor => BinaryOp::Xor,
+            AtomicFn::FetchAdd | AtomicFn::AddFetch => BinaryOp::Add,
+            AtomicFn::FetchSub | AtomicFn::SubFetch => BinaryOp::Subtract,
+            AtomicFn::FetchAnd | AtomicFn::AndFetch => BinaryOp::And,
+            AtomicFn::FetchOr | AtomicFn::OrFetch => BinaryOp::Or,
+            AtomicFn::FetchXor | AtomicFn::XorFetch => BinaryOp::Xor,
         };
-        self.atomic_fetch(op, vals[0], result_ty, vals[1])
+        match function {
+            AtomicFn::AddFetch
+            | AtomicFn::SubFetch
+            | AtomicFn::AndFetch
+            | AtomicFn::OrFetch
+            | AtomicFn::XorFetch => {
+                let tys = [result_ty; 3];
+                self.atomic_assign(op, vals[0], result_ty, tys, vals[1])
+            }
+            _ => self.atomic_fetch(op, vals[0], result_ty, vals[1]),
+        }
     }
 }

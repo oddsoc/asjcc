@@ -45,16 +45,22 @@ pub enum BuiltinFn {
     // Counts the zeros above the highest bit which is set in an integer of this
     // many bytes.
     LeadingZeros(&'static str, usize),
-    Atomic(AtomicFn),
+    Atomic(AtomicFn, AtomicObject),
     Capability(CapabilityFn),
 }
 
-// Those which use an object in one step, as far as other threads can tell. The
-// ones which start with __c11 are only for atomic objects.
+// What a function which is atomic can be used on.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum AtomicObject {
+    // Only objects which are _Atomic.
+    Qualified,
+    // An ordinary integer or pointer.
+    Plain,
+}
+
+// Those which use an object in one step, as far as other threads can tell.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum AtomicFn {
-    LoadPlain,
-    StorePlain,
     Load,
     Store,
     Exchange,
@@ -64,45 +70,74 @@ pub enum AtomicFn {
     FetchAnd,
     FetchOr,
     FetchXor,
+    AddFetch,
+    SubFetch,
+    AndFetch,
+    OrFetch,
+    XorFetch,
     ThreadFence,
     SignalFence,
     IsLockFree,
 }
 
 impl AtomicFn {
-    const ALL: [(Self, &'static str); 14] = [
-        (Self::LoadPlain, "__atomic_load_n"),
-        (Self::StorePlain, "__atomic_store_n"),
-        (Self::Load, "__c11_atomic_load"),
-        (Self::Store, "__c11_atomic_store"),
-        (Self::Exchange, "__c11_atomic_exchange"),
-        (
-            Self::CompareExchange,
-            "__c11_atomic_compare_exchange_strong",
-        ),
-        (Self::FetchAdd, "__c11_atomic_fetch_add"),
-        (Self::FetchSub, "__c11_atomic_fetch_sub"),
-        (Self::FetchAnd, "__c11_atomic_fetch_and"),
-        (Self::FetchOr, "__c11_atomic_fetch_or"),
-        (Self::FetchXor, "__c11_atomic_fetch_xor"),
-        (Self::ThreadFence, "__c11_atomic_thread_fence"),
-        (Self::SignalFence, "__c11_atomic_signal_fence"),
-        (Self::IsLockFree, "__atomic_is_lock_free"),
-    ];
+    const ALL: [(Self, AtomicObject, &'static str); 28] = {
+        use AtomicObject::*;
+        [
+            (Self::Load, Qualified, "__c11_atomic_load"),
+            (Self::Store, Qualified, "__c11_atomic_store"),
+            (Self::Exchange, Qualified, "__c11_atomic_exchange"),
+            (
+                Self::CompareExchange,
+                Qualified,
+                "__c11_atomic_compare_exchange_strong",
+            ),
+            (Self::FetchAdd, Qualified, "__c11_atomic_fetch_add"),
+            (Self::FetchSub, Qualified, "__c11_atomic_fetch_sub"),
+            (Self::FetchAnd, Qualified, "__c11_atomic_fetch_and"),
+            (Self::FetchOr, Qualified, "__c11_atomic_fetch_or"),
+            (Self::FetchXor, Qualified, "__c11_atomic_fetch_xor"),
+            (Self::ThreadFence, Qualified, "__c11_atomic_thread_fence"),
+            (Self::SignalFence, Qualified, "__c11_atomic_signal_fence"),
+            (Self::IsLockFree, Plain, "__atomic_is_lock_free"),
+            (Self::ThreadFence, Plain, "__atomic_thread_fence"),
+            (Self::SignalFence, Plain, "__atomic_signal_fence"),
+            (Self::Load, Plain, "__atomic_load_n"),
+            (Self::Store, Plain, "__atomic_store_n"),
+            (Self::Exchange, Plain, "__atomic_exchange_n"),
+            (Self::CompareExchange, Plain, "__atomic_compare_exchange_n"),
+            (Self::FetchAdd, Plain, "__atomic_fetch_add"),
+            (Self::FetchSub, Plain, "__atomic_fetch_sub"),
+            (Self::FetchAnd, Plain, "__atomic_fetch_and"),
+            (Self::FetchOr, Plain, "__atomic_fetch_or"),
+            (Self::FetchXor, Plain, "__atomic_fetch_xor"),
+            (Self::AddFetch, Plain, "__atomic_add_fetch"),
+            (Self::SubFetch, Plain, "__atomic_sub_fetch"),
+            (Self::AndFetch, Plain, "__atomic_and_fetch"),
+            (Self::OrFetch, Plain, "__atomic_or_fetch"),
+            (Self::XorFetch, Plain, "__atomic_xor_fetch"),
+        ]
+    };
 
-    pub fn from_name(name: &str) -> Option<Self> {
-        let entry = Self::ALL.iter().find(|entry| entry.1 == name);
-        entry.map(|entry| entry.0)
+    pub fn from_name(name: &str) -> Option<(Self, AtomicObject)> {
+        let (function, object, _) =
+            Self::ALL.iter().find(|(_, _, n)| *n == name)?;
+        Some((*function, *object))
     }
 
-    pub fn name(self) -> &'static str {
-        Self::ALL[self as usize].1
+    pub fn name(self, object: AtomicObject) -> &'static str {
+        let is_same = |entry: &&(Self, AtomicObject, _)| {
+            entry.0 == self && entry.1 == object
+        };
+        Self::ALL.iter().find(is_same).unwrap().2
     }
 
-    pub fn nr_args(self) -> usize {
+    pub fn nr_args(self, object: AtomicObject) -> usize {
         match self {
             Self::ThreadFence | Self::SignalFence => 1,
-            Self::LoadPlain | Self::Load | Self::IsLockFree => 2,
+            Self::Load | Self::IsLockFree => 2,
+            // This is also told whether it can fail for no reason.
+            Self::CompareExchange if object == AtomicObject::Plain => 6,
             Self::CompareExchange => 5,
             _ => 3,
         }
@@ -200,7 +235,7 @@ impl std::fmt::Display for BuiltinFn {
             BuiltinFn::SwapBytes(4) => "__builtin_bswap32",
             BuiltinFn::SwapBytes(_) => "__builtin_bswap64",
             BuiltinFn::LeadingZeros(name, _) => name,
-            BuiltinFn::Atomic(function) => function.name(),
+            BuiltinFn::Atomic(function, object) => function.name(*object),
             BuiltinFn::Capability(function) => function.name(),
         };
         write!(f, "{name}")

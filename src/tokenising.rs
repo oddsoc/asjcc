@@ -47,7 +47,7 @@ pub struct TokeniserIter<'a, 'buf> {
 }
 
 pub use crate::token::{
-    AtomicFn, BuiltinFn, CapabilityFn, Encoding, Token, TokenTag,
+    AtomicFn, AtomicObject, BuiltinFn, CapabilityFn, Encoding, Token, TokenTag,
 };
 
 type Tag = TokenTag;
@@ -147,8 +147,8 @@ fn atomic_fn(ident: &str) -> Option<Tag> {
     if !ident.starts_with("__") || !ident.contains("atomic_") {
         return None;
     }
-    let function = AtomicFn::from_name(ident)?;
-    Some(Tag::Builtin(BuiltinFn::Atomic(function)))
+    let (function, object) = AtomicFn::from_name(ident)?;
+    Some(Tag::Builtin(BuiltinFn::Atomic(function, object)))
 }
 
 fn capability_fn(ident: &str) -> Option<Tag> {

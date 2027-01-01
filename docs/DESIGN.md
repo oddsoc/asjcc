@@ -620,7 +620,7 @@ An initialiser for an array or a struct sets each value in turn, and zeroes the 
 
 ### Atomic objects
 
-`src/air/generate/atomics.rs` is for `_Atomic` objects. Adding to an integer is one instruction. Anything else that changes an object is a loop, which works out the new value and stores it if the object still has the old one. A `float` or a small struct is used as an integer of the same size. Objects which are too large for the processor are left to functions from libatomic, and the program has to be linked with that, as it does with gcc.
+`src/air/generate/atomics.rs` is for `_Atomic` objects, and for functions such as `__atomic_add_fetch` which use ordinary ones. Adding to an integer is one instruction. Anything else that changes an object is a loop, which works out the new value and stores it if the object still has the old one. A `float` or a small struct is used as an integer of the same size. Objects which are too large for the processor are left to functions from libatomic, and the program has to be linked with that, as it does with gcc.
 
 `Atomic` has a memory order, but only loads and stores use it. Anything that changes an object always has the strictest order. The difference is small on x86-64, where the instructions are the same, and it can be noticeable on RISC-V. If the order given to one of the functions isn't constant, it's taken to be the strictest.
 

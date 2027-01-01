@@ -32,7 +32,7 @@ use crate::errors::TypeCheckingError::*;
 use crate::errors::{Error, ErrorClass::TypeChecking, TypeCheckingError};
 use crate::expr::{is_function_name, is_lvalue, is_null_pointer_const_expr};
 use crate::symtab::*;
-use crate::tokenising::{AtomicFn, CapabilityFn, Encoding};
+use crate::tokenising::{AtomicFn, AtomicObject, CapabilityFn, Encoding};
 use crate::walk::Pass;
 
 pub type TypeRef = Rc<Type>;
@@ -2056,9 +2056,11 @@ impl TypeAnnotator {
                 int_type(true)
             }
 
-            AstKind::Atomic { function, args } => {
-                self.atomic(arena, symtab, *function, args)?
-            }
+            AstKind::Atomic {
+                function,
+                object,
+                args,
+            } => self.atomic(arena, symtab, *function, *object, args)?,
 
             AstKind::Capability {
                 function,
@@ -2482,6 +2484,7 @@ impl TypeAnnotator {
         arena: &mut AstArena,
         symtab: &SymTab,
         function: AtomicFn,
+        object: AtomicObject,
         args: &[AstId],
     ) -> Result<TypeRef, Error> {
         let mut tys = Vec::new();
@@ -2510,7 +2513,8 @@ impl TypeAnnotator {
         let object_ty = as_base_type(&tys[0]);
         let is_pointer = is_pointer_type(&tys[0]);
         let is_simple = is_int_type(&object_ty) || is_pointer_type(&object_ty);
-        if matches!(function, AtomicFn::LoadPlain | AtomicFn::StorePlain) {
+        let is_plain = object == AtomicObject::Plain;
+        if is_plain {
             check(arena, pointer, is_pointer && is_simple, InvalidAtomic)?;
         } else {
             let is_valid = is_pointer
@@ -2518,12 +2522,24 @@ impl TypeAnnotator {
                 && is_complete_type(&object_ty);
             check(arena, pointer, is_valid, ExpectedAtomicPointer)?;
         }
-        if !matches!(function, AtomicFn::LoadPlain | AtomicFn::Load) {
+        if function != AtomicFn::Load {
             expect_modifiable(arena, pointer, &object_ty)?;
         }
 
         let ty = unqualified_type(&object_ty);
         match function {
+            // Unlike the others, gcc's don't multiply by the size of what a
+            // pointer is to.
+            AtomicFn::FetchAdd
+            | AtomicFn::FetchSub
+            | AtomicFn::AddFetch
+            | AtomicFn::SubFetch
+                if is_plain =>
+            {
+                let is_valid = is_int_type(&ty) && !is_bool_type(&ty);
+                check(arena, pointer, is_valid, ExpectedIntegerType)?;
+                assign_to(arena, symtab, args[1], &ty)?;
+            }
             AtomicFn::FetchAdd | AtomicFn::FetchSub => {
                 check(arena, pointer, is_simple, InvalidAtomic)?;
                 expect_arithmetic_pointer(arena, pointer, &ty)?;
@@ -2534,13 +2550,21 @@ impl TypeAnnotator {
                     assign_to(arena, symtab, args[1], &ty)?;
                 }
             }
-            AtomicFn::FetchAnd | AtomicFn::FetchOr | AtomicFn::FetchXor => {
+            AtomicFn::FetchAnd
+            | AtomicFn::FetchOr
+            | AtomicFn::FetchXor
+            | AtomicFn::AndFetch
+            | AtomicFn::OrFetch
+            | AtomicFn::XorFetch => {
                 expect_integer(arena, pointer, &ty)?;
                 assign_to(arena, symtab, args[1], &ty)?;
             }
             AtomicFn::CompareExchange => {
                 assign_to(arena, symtab, args[1], &pointer_type(&ty))?;
                 assign_to(arena, symtab, args[2], &ty)?;
+                if is_plain {
+                    expect_scalar(arena, args[3], &tys[3])?;
+                }
                 return Ok(bool_type());
             }
             _ => {
@@ -2551,7 +2575,7 @@ impl TypeAnnotator {
         }
 
         Ok(match function {
-            AtomicFn::Store | AtomicFn::StorePlain => void_type(),
+            AtomicFn::Store => void_type(),
             _ => ty,
         })
     }

@@ -37,8 +37,8 @@ use crate::preprocessing::packing::Packing;
 use crate::standard::Standard;
 use crate::symtab::*;
 use crate::tokenising::{
-    AtomicFn, BuiltinFn, Encoding, Token, TokenTag as Tag, Tokeniser,
-    is_too_large,
+    AtomicFn, AtomicObject, BuiltinFn, Encoding, Token, TokenTag as Tag,
+    Tokeniser, is_too_large,
 };
 use crate::types::*;
 
@@ -3757,7 +3757,9 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 let expr = self.assignment_expr()?;
                 AstKind::LeadingZeros { size, expr }
             }
-            BuiltinFn::Atomic(function) => self.atomic_builtin(function)?,
+            BuiltinFn::Atomic(function, object) => {
+                self.atomic_builtin(function, object)?
+            }
             BuiltinFn::Capability(function) => {
                 let value = self.assignment_expr()?;
                 let argument = if function.has_second_argument() {
@@ -3778,13 +3780,21 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         Ok(self.alloc(kind))
     }
 
-    fn atomic_builtin(&mut self, function: AtomicFn) -> Result<AstKind, Error> {
+    fn atomic_builtin(
+        &mut self,
+        function: AtomicFn,
+        object: AtomicObject,
+    ) -> Result<AstKind, Error> {
         let mut args = vec![self.assignment_expr()?];
-        while args.len() < function.nr_args() {
+        while args.len() < function.nr_args(object) {
             expect!(self, Tag::Comma);
             args.push(self.assignment_expr()?);
         }
-        Ok(AstKind::Atomic { function, args })
+        Ok(AstKind::Atomic {
+            function,
+            object,
+            args,
+        })
     }
 
     // The offset of a member is its address in a struct which is at zero.

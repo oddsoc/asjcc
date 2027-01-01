@@ -1605,7 +1605,7 @@ impl<'a> AirGenerator<'a> {
                 let val = self.expr_and_convert(*expr);
                 self.leading_zeros(*size, val)
             }
-            AstKind::Atomic { function, args } => {
+            AstKind::Atomic { function, args, .. } => {
                 self.atomic_builtin(&ty, *function, args)
             }
             AstKind::Capability {
