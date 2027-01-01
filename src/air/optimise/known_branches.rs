@@ -195,8 +195,7 @@ impl<'a> Facts<'a> {
         }
 
         let fact = self.test(air, *expr)?;
-        let is_jump =
-            air.label(body[blocks[idx].ops.start]) == air.label(*label);
+        let is_jump = air.label(body[blocks[idx].ops.start]) == Some(*label);
         Some(if is_jump == *when {
             fact
         } else {
@@ -319,7 +318,7 @@ impl Skipper<'_> {
         ops: &[AirId],
         dst: AirId,
         value: AirId,
-    ) -> Option<Option<AirId>> {
+    ) -> Option<Option<LabelId>> {
         let mut known = vec![(self.vars.value(dst)?, value)];
 
         for id in ops {
@@ -351,9 +350,9 @@ impl Skipper<'_> {
         None
     }
 
-    fn block_with(&self, label: AirId) -> Option<usize> {
-        let label = self.code.air.label(label);
-        (0..self.code.blocks.len()).find(|idx| self.code.label(*idx) == label)
+    fn block_with(&self, label: LabelId) -> Option<usize> {
+        (0..self.code.blocks.len())
+            .find(|idx| self.code.label(*idx) == Some(label))
     }
 
     // Goes from one block straight to another, rather than through the one which
@@ -367,7 +366,7 @@ impl Skipper<'_> {
         let last = *self.code.contents[from].last()?;
         let old = self.code.label(skipped);
         let old_targets = self.code.jump_targets(from);
-        let is_jump = old_targets.iter().any(|label| Some(*label) == old);
+        let is_jump = old.is_some_and(|old| old_targets.contains(&old));
         let is_next = from + 1 == skipped
             && !matches!(
                 self.code.air.op(last),
@@ -378,8 +377,7 @@ impl Skipper<'_> {
         }
 
         // What follows needs the same values as it would have been given.
-        let from_label =
-            self.code.label(from).map(|_| self.code.contents[from][0]);
+        let from_label = self.code.label(from);
         let mut phis = Vec::new();
         for id in &self.code.contents[to] {
             if let Some(Op::Phi { srcs, dst }) = self.code.air.op(*id) {
@@ -387,16 +385,17 @@ impl Skipper<'_> {
                 if is_next && !old_targets.is_empty() {
                     return None;
                 }
-                let is_from = |label: Option<usize>| {
+                let from_label = from_label?;
+                let value_from = |wanted: LabelId| {
                     srcs.iter()
-                        .find(|(id, _)| self.code.air.label(*id) == label)
+                        .find(|(label, _)| *label == wanted)
                         .map(|(_, src)| *src)
                 };
-                if is_from(self.code.label(from)).is_some() {
+                if value_from(from_label).is_some() {
                     return None;
                 }
                 let mut srcs = srcs.clone();
-                srcs.push((from_label?, is_from(old)?));
+                srcs.push((from_label, value_from(old?)?));
                 phis.push((*id, Op::Phi { srcs, dst: *dst }));
             }
         }
@@ -405,7 +404,7 @@ impl Skipper<'_> {
         }
 
         let target = self.code.label_block(to);
-        if is_jump {
+        if let Some(old) = old {
             self.code.air.redirect(last, old, target);
         }
         if is_next {

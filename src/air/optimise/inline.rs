@@ -27,9 +27,8 @@
 
 use std::collections::{HashMap, HashSet};
 
+use super::{is_interchangeable, unused};
 use crate::air::cfg;
-use crate::air::optimise::is_interchangeable;
-use crate::air::unused;
 use crate::air::*;
 use crate::flow;
 use crate::symtab::Inlining;
@@ -59,7 +58,7 @@ impl Function {
         &self,
         air: &AirArena,
         args: &[AirId],
-        return_ty: &TypeRef,
+        dst: Option<AirId>,
     ) -> bool {
         args.len() == self.params.len()
             && args.iter().zip(&self.params).all(|(arg, param)| {
@@ -68,7 +67,7 @@ impl Function {
                     &air.operand_type(*param),
                 )
             })
-            && is_unqualified_match(return_ty, &self.return_ty)
+            && is_unqualified_match(&air.returned_type(dst), &self.return_ty)
     }
 }
 
@@ -122,32 +121,39 @@ fn stack_size(air: &AirArena, body: &[AirId]) -> usize {
         .fold(0, |sum, size| sum.saturating_add(*size))
 }
 
-// Puts each function after those it calls, other than when they call each other.
-fn callees_first(air: &AirArena) -> Vec<AirId> {
-    let functions: HashMap<&str, AirId> = air
-        .top_level
+// The place of each function in the program, with each after those it calls, other than
+// when they call each other.
+fn callees_first(air: &AirArena) -> Vec<usize> {
+    let functions: HashMap<&str, usize> = air
+        .objects
         .iter()
-        .filter_map(|id| Some((air.function(*id)?.name.as_str(), *id)))
+        .enumerate()
+        .filter_map(|(idx, object)| match object {
+            Object::Function(function) => Some((function.name.as_str(), idx)),
+            Object::Data(_) => None,
+        })
         .collect();
 
     let mut order = Vec::new();
     let mut visited = HashSet::new();
     // Each function, and whether those it calls have been visited.
-    let mut pending: Vec<(AirId, bool)> =
-        air.top_level.iter().rev().map(|id| (*id, false)).collect();
+    let mut pending: Vec<(usize, bool)> = (0..air.objects.len())
+        .rev()
+        .map(|idx| (idx, false))
+        .collect();
 
-    while let Some((id, is_done)) = pending.pop() {
-        let Some(function) = air.function(id) else {
+    while let Some((idx, is_done)) = pending.pop() {
+        let Object::Function(function) = &air.objects[idx] else {
             continue;
         };
         if is_done {
-            order.push(id);
-        } else if visited.insert(id) {
-            pending.push((id, true));
+            order.push(idx);
+        } else if visited.insert(idx) {
+            pending.push((idx, true));
             pending.extend(
                 called_names(air, &function.body)
                     .filter_map(|name| functions.get(name))
-                    .map(|id| (*id, false)),
+                    .map(|idx| (*idx, false)),
             );
         }
     }
@@ -161,7 +167,7 @@ struct Copier<'a> {
     // What this copy's variables have after their names.
     idx: usize,
     operands: HashMap<AirId, AirId>,
-    labels: HashMap<usize, AirId>,
+    labels: HashMap<LabelId, LabelId>,
 }
 
 impl Copier<'_> {
@@ -188,8 +194,7 @@ impl Copier<'_> {
         copy
     }
 
-    fn label(&mut self, id: AirId) -> AirId {
-        let label = self.air.label(id).unwrap();
+    fn label(&mut self, label: LabelId) -> LabelId {
         *self
             .labels
             .entry(label)
@@ -213,12 +218,18 @@ impl Copier<'_> {
         let end = self.air.new_label();
         for id in &callee.body {
             match self.air[*id].clone() {
-                Air::Meta(Meta::Label(_)) => body.push(self.label(*id)),
-                Air::Op(Op::Return(ty, value)) => {
+                Air::Meta(Meta::Label(label)) => {
+                    let label = self.label(label);
+                    body.push(self.air.place_label(label));
+                }
+                Air::Op(Op::Return(value)) => {
                     // The one at the end of a function can have another type, if
                     // it's only there in case nothing was returned.
                     if let (Some(src), Some(dst)) = (value, dst)
-                        && is_unqualified_match(&ty, &callee.return_ty)
+                        && is_interchangeable(
+                            &self.air.operand_type(src),
+                            &callee.return_ty,
+                        )
                     {
                         let src = self.operand(src);
                         let copy = Op::Copy { src, dst };
@@ -236,7 +247,7 @@ impl Copier<'_> {
                 _ => body.push(*id),
             }
         }
-        body.push(end);
+        body.push(self.air.place_label(end));
     }
 }
 
@@ -261,14 +272,18 @@ struct Inliner<'a> {
 impl Inliner<'_> {
     // The function to use a copy of instead of a call, if there is one.
     fn callee(&self, id: AirId, is_in_loop: bool) -> Option<&Function> {
-        let Some(Op::Call { ty, func, args, .. }) = self.air.op(id) else {
+        let Some(Op::Call {
+            func, args, dst, ..
+        }) = self.air.op(id)
+        else {
             return None;
         };
         let Callee { function, size } =
             self.callees.get(called_name(self.air, *func)?)?;
         let is_short = *size <= self.max_size(function, is_in_loop);
 
-        (is_short && function.is_match(self.air, args, ty)).then_some(function)
+        (is_short && function.is_match(self.air, args, *dst))
+            .then_some(function)
     }
 
     // Inlines what a function calls, and gives the alignment it needs then.
@@ -314,8 +329,8 @@ impl Inliner<'_> {
     }
 
     fn max_size(&self, function: &Function, is_in_loop: bool) -> usize {
-        let is_only_call =
-            !function.is_global && self.nr_uses.get(&function.name) == Some(&1);
+        let is_only_call = function.visibility == Visibility::File
+            && self.nr_uses.get(&function.name) == Some(&1);
         if is_only_call {
             MAX_ONLY_CALL_SIZE
         } else if function.inlining == Inlining::Preferred
@@ -336,7 +351,7 @@ impl Inliner<'_> {
             |op: &Op| matches!(op, Op::VaStart { .. } | Op::GetStack { .. });
         // Every version of an inline function should do the same.
         let could_differ = self.is_replaceable
-            && function.is_global
+            && function.visibility != Visibility::File
             && function.inlining != Inlining::Preferred;
         function.inlining != Inlining::Never
             && !could_differ
@@ -373,8 +388,7 @@ impl Inliner<'_> {
         self.callees.remove(&name);
     }
 
-    fn function(&mut self, id: AirId) {
-        let mut function = self.air.function(id).unwrap().clone();
+    fn function(&mut self, mut function: Function) -> Function {
         function.alignment =
             self.inline_calls(&mut function.body, function.alignment);
 
@@ -394,18 +408,17 @@ impl Inliner<'_> {
                 self.callees.insert(name, callee);
             }
         }
-        self.air[id] = Air::Object(Object::Function(function));
+        function
     }
 }
 
 // Only the shortest functions are inlined, unless longer ones are wanted too.
-pub fn run(stage: &mut AirStage, with_longer: bool, is_replaceable: bool) {
-    let air = &mut stage.air;
+pub fn run(air: &mut AirArena, with_longer: bool, is_replaceable: bool) {
     let order = callees_first(air);
 
     let mut nr_uses = HashMap::new();
-    for id in &air.top_level {
-        for name in unused::references(air, *id) {
+    for object in &air.objects {
+        for name in unused::references(air, object) {
             *nr_uses.entry(name.to_string()).or_insert(0) += 1;
         }
     }
@@ -418,8 +431,11 @@ pub fn run(stage: &mut AirStage, with_longer: bool, is_replaceable: bool) {
         with_longer,
         is_replaceable,
     };
-    for id in order {
-        inliner.function(id);
+    for idx in order {
+        if let Object::Function(function) = inliner.air.objects[idx].clone() {
+            let function = inliner.function(function);
+            inliner.air.objects[idx] = Object::Function(function);
+        }
     }
 
     unused::remove(air);

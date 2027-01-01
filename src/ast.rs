@@ -21,7 +21,6 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
-use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
@@ -220,6 +219,36 @@ impl BinaryOp {
     }
 }
 
+// How many elements an array has.
+#[derive(Debug, Clone, Copy)]
+pub enum ArrayLength {
+    // There's nothing between the brackets, so this is how many its initialiser has,
+    // or 0 without one.
+    FromInitialiser(usize),
+    Constant { expr: AstId, value: usize },
+    // This isn't known until the program runs, as far as C is concerned. It still has
+    // a value if that's only because of how it was written.
+    Variable { expr: AstId, value: Option<usize> },
+    // It was given as *.
+    Unspecified,
+}
+
+impl ArrayLength {
+    pub fn is_variable(&self) -> bool {
+        matches!(self, Self::Variable { .. } | Self::Unspecified)
+    }
+
+    // The expression for it, if it has one.
+    pub fn expr(&self) -> Option<AstId> {
+        match self {
+            Self::Constant { expr, .. } | Self::Variable { expr, .. } => {
+                Some(*expr)
+            }
+            Self::FromInitialiser(_) | Self::Unspecified => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum AstKind {
     Initialiser {
@@ -247,17 +276,14 @@ pub enum AstKind {
         // This is zero if it wasn't asked for.
         alignment: usize,
     },
-    Void,
-    Char,
-    Int,
-    Enum,
-    Double,
-    VaList,
+    // A type which isn't made from others, and is the one which the node has.
+    BasicType,
     Struct {
         tag: Option<Token>,
         def: StructRef,
-        is_union: bool,
         members: Option<Vec<AstId>>,
+        // What a typedef of it asked for, or zero.
+        alignment: usize,
     },
     Pointer {
         base_type_spec: AstId,
@@ -300,11 +326,7 @@ pub enum AstKind {
     },
     Array {
         type_spec: AstId,
-        dimension: Option<AstId>,
-        len: Cell<usize>,
-        // Whether the length isn't known until the program runs. If there's no
-        // expression for it either, it was given as *.
-        is_variable: bool,
+        length: ArrayLength,
     },
     Identifier {
         name: Token,
@@ -496,7 +518,7 @@ pub struct AstArena<'src> {
     // Where each number is, including those which expressions were folded to.
     number_locs: HashMap<usize, SourceLoc>,
     // The lengths with a type in them which has its own length given as *.
-    pub unspecified_dimensions: HashSet<AstId>,
+    pub unspecified_lengths: HashSet<AstId>,
     // What offsetof takes the address of a member with.
     pub offsets: HashSet<AstId>,
     // The parts of an expression which overflowed when it was folded. Those in
@@ -524,7 +546,7 @@ impl<'src> AstArena<'src> {
             source,
             stmt_locs: HashMap::new(),
             number_locs: HashMap::new(),
-            unspecified_dimensions: HashSet::new(),
+            unspecified_lengths: HashSet::new(),
             offsets: HashSet::new(),
             overflows: HashMap::new(),
             warnings: Vec::new(),
@@ -599,9 +621,9 @@ impl<'src> AstArena<'src> {
         }
 
         let inner = match &self[type_spec].kind {
-            AstKind::Array {
-                is_variable: true, ..
-            } => return Some(type_spec),
+            AstKind::Array { length, .. } if length.is_variable() => {
+                return Some(type_spec);
+            }
             AstKind::Array { type_spec, .. }
             | AstKind::Function { type_spec, .. }
             | AstKind::Pointer {
@@ -616,14 +638,16 @@ impl<'src> AstArena<'src> {
     pub fn has_unspecified_length(&self, type_spec: AstId) -> bool {
         match &self[type_spec].kind {
             AstKind::Array {
-                dimension: None,
-                is_variable: true,
+                length: ArrayLength::Unspecified,
                 ..
             } => true,
-            AstKind::Array {
-                dimension: Some(dimension),
-                ..
-            } if self.unspecified_dimensions.contains(dimension) => true,
+            AstKind::Array { length, .. }
+                if length
+                    .expr()
+                    .is_some_and(|e| self.unspecified_lengths.contains(&e)) =>
+            {
+                true
+            }
             AstKind::Array { type_spec, .. }
             | AstKind::Pointer {
                 base_type_spec: type_spec,

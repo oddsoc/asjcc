@@ -36,7 +36,7 @@ pub(super) enum Folded {
     No,
     Value(Const),
     // Where it always jumps to, or nothing if it never does.
-    Jump(Option<AirId>),
+    Jump(Option<LabelId>),
     // It's the same as this.
     Copy(AirId),
 }
@@ -250,7 +250,6 @@ pub(super) fn fold(air: &AirArena, op: &Op) -> Folded {
             });
         }
         Op::Switch {
-            ty,
             expr,
             cases,
             default,
@@ -258,7 +257,7 @@ pub(super) fn fold(air: &AirArena, op: &Op) -> Folded {
             let Some(Const::Int { bits, size }) = constant(air, *expr) else {
                 return Folded::No;
             };
-            let value = extend(bits, size, is_signed(ty));
+            let value = extend(bits, size, is_signed(&air.operand_type(*expr)));
             let case = cases.iter().find(|(case, _)| *case == value);
             return Folded::Jump(Some(case.map_or(*default, |c| c.1)));
         }

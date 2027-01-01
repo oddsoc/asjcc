@@ -152,24 +152,27 @@ pub enum Operand {
     ThreadOffset(String),
 }
 
-// The operands of a function, with their sizes, and the one which everything on the
-// stack is found from. That's rbp, but rbp can also be given a value instead, if
-// the frame is found from rsp.
 #[derive(Debug, Default)]
-pub struct Operands(Vec<(Operand, usize)>, Option<OperandId>);
+pub struct Operands {
+    // Each of them with its size.
+    operands: Vec<(Operand, usize)>,
+    // The one which everything on the stack is found from. That's rbp, but rbp can
+    // also be given a value instead, if the frame is found from rsp.
+    frame: Option<OperandId>,
+}
 
 impl std::ops::Index<OperandId> for Operands {
     type Output = Operand;
 
     fn index(&self, id: OperandId) -> &Operand {
-        &self.0[id.0].0
+        &self.operands[id.0].0
     }
 }
 
 impl Operands {
     pub fn add(&mut self, operand: Operand, size: usize) -> OperandId {
-        self.0.push((operand, size));
-        OperandId(self.0.len() - 1)
+        self.operands.push((operand, size));
+        OperandId(self.operands.len() - 1)
     }
 
     pub fn reg(&mut self, reg: Register, size: usize) -> OperandId {
@@ -177,16 +180,16 @@ impl Operands {
     }
 
     pub fn frame(&mut self) -> OperandId {
-        if let Some(frame) = self.1 {
+        if let Some(frame) = self.frame {
             return frame;
         }
         let frame = self.reg(Register::Rbp, 8);
-        self.1 = Some(frame);
+        self.frame = Some(frame);
         frame
     }
 
     pub fn is_frame(&self, id: OperandId) -> bool {
-        Some(id) == self.1
+        Some(id) == self.frame
     }
 
     // Whether something is on the stack, found from the frame.
@@ -211,19 +214,19 @@ impl Operands {
     }
 
     pub fn ids(&self) -> impl Iterator<Item = OperandId> + use<> {
-        (0..self.0.len()).map(OperandId)
+        (0..self.operands.len()).map(OperandId)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Operand> {
-        self.0.iter().map(|(operand, _)| operand)
+        self.operands.iter().map(|(operand, _)| operand)
     }
 
     pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut Operand> {
-        self.0.iter_mut().map(|(operand, _)| operand)
+        self.operands.iter_mut().map(|(operand, _)| operand)
     }
 
     pub fn size(&self, id: OperandId) -> usize {
-        self.0[id.0].1
+        self.operands[id.0].1
     }
 
     pub fn is_memory(&self, id: OperandId) -> bool {

@@ -23,7 +23,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::air::{Air, AirArena, AirId, Op, Operand};
+use crate::air::{Air, AirArena, AirId, LabelId, Op, Operand};
 
 // An address which has been worked out, but is still to be used.
 struct Address<'a> {
@@ -75,7 +75,7 @@ pub fn as_compare_and_jump<'a>(
     id: AirId,
     next: Option<AirId>,
     variables: &Variables,
-) -> Option<(&'a Op, bool, AirId)> {
+) -> Option<(&'a Op, bool, LabelId)> {
     let op = air.op(id)?;
     let Op::JumpIf { expr, when, label } = air.op(next?)? else {
         return None;

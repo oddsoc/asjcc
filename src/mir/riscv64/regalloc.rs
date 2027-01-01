@@ -25,7 +25,7 @@ use std::collections::HashMap;
 
 use super::mir::Reg::*;
 use super::mir::*;
-use crate::air::AtomicOp;
+use crate::abi::abi;
 use crate::flow::Flow;
 use crate::mir::regalloc::{self, Location, NodeId, OpInfo, Registers};
 
@@ -140,10 +140,10 @@ pub fn flow_of(inst: &Inst) -> Flow {
         Inst::Label(label) => Flow::Label(*label),
         Inst::Line(_) | Inst::Cfi(_) => Flow::Next,
         Inst::Op(op) => match op {
-            Op::Jump(label) => Flow::Jump(vec![*label], false),
-            Op::JumpReg(_, labels) => Flow::Jump(labels.clone(), false),
-            Op::Branch { label, .. } => Flow::Jump(vec![*label], true),
-            Op::TailCall(..) | Op::Return(_) => Flow::Jump(Vec::new(), false),
+            Op::Jump(label) => Flow::Jump(vec![*label]),
+            Op::JumpReg(_, labels) => Flow::Jump(labels.clone()),
+            Op::Branch { label, .. } => Flow::Branch(vec![*label]),
+            Op::TailCall(..) | Op::Return(_) => Flow::Jump(Vec::new()),
             _ => Flow::Next,
         },
     }
@@ -191,7 +191,7 @@ pub fn allocate(func: &mut Function) -> Vec<Place> {
     let mut remakeable = find_remakeable(func);
     let code = func.code.iter().map(|inst| match inst {
         Inst::Op(op @ Op::Call(..)) if !func.returned_to.is_empty() => {
-            (op_info(op), Flow::Jump(func.returned_to.clone(), true))
+            (op_info(op), Flow::Branch(func.returned_to.clone()))
         }
         Inst::Op(op) => (op_info(op), flow_of(inst)),
         _ => (OpInfo::default(), flow_of(inst)),
@@ -201,18 +201,19 @@ pub fn allocate(func: &mut Function) -> Vec<Place> {
             remakeable.contains_key(&id)
         });
 
-    let mut stack = func.stack.next_multiple_of(func.word);
+    let word = abi().pointer_size;
+    let mut stack = func.stack.next_multiple_of(word);
     for location in &allocation.locations {
         if let Location::Reg(reg) = location
             && (REGISTERS.is_callee_saved)(*reg)
             && !func.saved.iter().any(|(saved, _)| saved == reg)
         {
-            stack += func.word;
+            stack += word;
             func.saved.push((*reg, -(stack as i64)));
         }
     }
     // The first slot is the lowest, which is the closest to the stack pointer.
-    stack += allocation.nr_slots * func.word;
+    stack += allocation.nr_slots * word;
     func.stack = stack;
 
     allocation
@@ -222,7 +223,7 @@ pub fn allocate(func: &mut Function) -> Vec<Place> {
         .map(|(id, location)| match location {
             Location::Reg(reg) => Place::Reg(reg),
             Location::Stack(slot) => {
-                Place::Stack((slot * func.word) as i64 - stack as i64)
+                Place::Stack((slot * word) as i64 - stack as i64)
             }
             Location::Remade => Place::Remade(remakeable.remove(&id).unwrap()),
         })

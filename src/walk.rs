@@ -107,14 +107,9 @@ impl AstArena<'_> {
                     .chain(variable)
                     .nth(index);
             }
-            AstKind::Array {
-                type_spec,
-                dimension,
-                is_variable,
-                ..
-            } => [
+            AstKind::Array { type_spec, length } => [
                 self.variable_type(*type_spec),
-                dimension.filter(|_| *is_variable),
+                length.expr().filter(|_| length.is_variable()),
                 None,
                 None,
             ],

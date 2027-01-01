@@ -27,14 +27,14 @@ use super::lower::MirGenerator;
 use super::mir::Register::*;
 use super::mir::*;
 use crate::abi::{STACK_ALIGNMENT, abi};
-use crate::air::cfg::returns_twice;
+use crate::air::returns_twice;
 use crate::air::{self, Air, AirId};
 use crate::mir::lower::Lower;
 use crate::mir::switches::new_label;
 use crate::types::{
-    TypeKind, TypeRef, alignment_of, as_base_type, is_complex_type, is_fp_type,
+    TypeKind, TypeRef, as_base_type, is_complex_type, is_fp_type,
     is_function_type, is_in_parts, is_long_double_type, is_scalar_type,
-    size_of,
+    own_alignment_of, size_of,
 };
 
 // Where the register arguments of a variadic function are saved. Each vector
@@ -164,7 +164,7 @@ impl MirGenerator<'_> {
             .iter()
             .map(|arg| {
                 let ty = self.operand_type(*arg);
-                let off = end.next_multiple_of(alignment_of(&ty).max(8));
+                let off = end.next_multiple_of(own_alignment_of(&ty).max(8));
                 end = off + stack_arg_size(&ty);
                 (*arg, ty, off)
             })
@@ -338,13 +338,13 @@ impl MirGenerator<'_> {
 
     pub fn call(
         &mut self,
-        ty: &TypeRef,
         func: AirId,
         args: &[AirId],
         is_variadic: bool,
         dst: Option<AirId>,
     ) {
-        let returns_in_memory = dst.is_some() && is_returned_in_memory(ty);
+        let ty = self.air.returned_type(dst);
+        let returns_in_memory = is_returned_in_memory(&ty);
 
         let locs = self.assign_args(args, returns_in_memory as usize);
 
@@ -386,36 +386,30 @@ impl MirGenerator<'_> {
             self.func.returned_to.push(label);
         }
 
-        let nr_x87 = nr_returned_x87(ty);
+        let Some(dst) = dst.filter(|_| !returns_in_memory) else {
+            return;
+        };
+        let v0 = self.operand(dst);
+        let nr_x87 = nr_returned_x87(&ty);
         if nr_x87 != 0 {
             for idx in 0..nr_x87 {
-                // These have to be removed even if they aren't wanted.
-                let v0 = match dst {
-                    Some(dst) => {
-                        let v0 = self.operand(dst);
-                        self.part_of(v0, idx * 16, 16)
-                    }
-                    None => self.fpu_slot(0, 16),
-                };
-                self.emit_unary(Unary::Fstp, v0);
+                let part = self.part_of(v0, idx * 16, 16);
+                self.emit_unary(Unary::Fstp, part);
             }
-        } else if let Some(dst) = dst
-            && !returns_in_memory
-        {
-            let v0 = self.operand(dst);
-            let regs = Self::return_regs(&classify(ty));
-            for (idx, reg) in regs {
-                self.store_eightbyte(ty, reg, v0, idx);
+        } else {
+            for (idx, reg) in Self::return_regs(&classify(&ty)) {
+                self.store_eightbyte(&ty, reg, v0, idx);
             }
         }
     }
 
-    pub fn return_stmt(&mut self, ty: &TypeRef, value: Option<AirId>) {
+    pub fn return_stmt(&mut self, value: Option<AirId>) {
         let Some(value) = value else {
             self.emit(Op::Ret(Vec::new()));
             return;
         };
 
+        let ty = &self.operand_type(value);
         let v0 = self.operand(value);
         let nr_x87 = nr_returned_x87(ty);
         if nr_x87 != 0 {
@@ -544,7 +538,8 @@ impl MirGenerator<'_> {
 
     // Copies an argument from where the registers were saved, or from the stack
     // if there weren't enough registers left for all of it.
-    pub fn va_arg(&mut self, ty: &TypeRef, list: AirId, dst: AirId) {
+    pub fn va_arg(&mut self, list: AirId, dst: AirId) {
+        let ty = &self.operand_type(dst);
         let list = self.operand(list);
         let list = self.address_in_reg(list);
         let dst = self.operand(dst);
@@ -614,7 +609,7 @@ impl MirGenerator<'_> {
         let address = self.pseudo(8, false);
         self.mov(stack, address);
 
-        let align = alignment_of(ty);
+        let align = own_alignment_of(ty);
         if align > 8 {
             let align = align as u64;
             self.emit_binary_imm(Binary::Add, align - 1, address);
@@ -682,7 +677,7 @@ fn classify_fields(ty: &TypeRef, off: usize, classes: &mut [Class]) -> bool {
 
                 // One which fills a whole integer is treated as one, as is any
                 // which is in a union.
-                let whole = if def.is_union {
+                let whole = if def.is_union() {
                     Some(bits.width.next_power_of_two().max(8))
                 } else {
                     Some(bits.width).filter(|width| {

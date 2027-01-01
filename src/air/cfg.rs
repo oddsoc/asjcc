@@ -48,9 +48,8 @@ pub fn can_go_back(air: &AirArena, body: &[AirId]) -> bool {
     })
 }
 
-pub fn jump_targets(air: &AirArena, id: AirId) -> Vec<usize> {
-    let labels = air.op(id).map(|op| op.jump_labels()).unwrap_or_default();
-    labels.into_iter().filter_map(|id| air.label(id)).collect()
+pub fn jump_targets(air: &AirArena, id: AirId) -> Vec<LabelId> {
+    air.op(id).map(|op| op.jump_labels()).unwrap_or_default()
 }
 
 pub fn build(air: &AirArena, body: &[AirId]) -> Vec<Block> {
@@ -63,10 +62,8 @@ pub fn build(air: &AirArena, body: &[AirId]) -> Vec<Block> {
                 | Op::Switch { .. }
                 | Op::TailCall { .. }
                 | Op::Return(..),
-            ) => Flow::Jump(jump_targets(air, *id), false),
-            Air::Op(Op::JumpIf { .. }) => {
-                Flow::Jump(jump_targets(air, *id), true)
-            }
+            ) => Flow::Jump(jump_targets(air, *id)),
+            Air::Op(Op::JumpIf { .. }) => Flow::Branch(jump_targets(air, *id)),
             _ => Flow::Next,
         })
         .collect();
@@ -116,32 +113,26 @@ pub fn prune_phis(air: &mut AirArena, body: &[AirId]) {
         if !has_phis(air, ops) {
             continue;
         }
-        let preds: Vec<Option<usize>> = block
+        let preds: Vec<LabelId> = block
             .preds
             .iter()
-            .map(|pred| air.label(body[blocks[*pred].ops.start]))
+            .filter_map(|pred| air.label(body[blocks[*pred].ops.start]))
             .collect();
         for id in ops {
-            let Air::Op(Op::Phi { srcs, .. }) = &air[*id] else {
-                continue;
-            };
-            let mut srcs = srcs.clone();
-            srcs.retain(|(label, _)| preds.contains(&air.label(*label)));
-            if let Some(Op::Phi { srcs: old, .. }) = air.op_mut(*id) {
-                *old = srcs;
+            if let Some(Op::Phi { srcs, .. }) = air.op_mut(*id) {
+                srcs.retain(|(label, _)| preds.contains(label));
             }
         }
     }
 }
 
 pub fn remove_useless_labels(air: &AirArena, body: &mut Vec<AirId>) {
-    let targets: HashSet<usize> = body
+    let targets: HashSet<LabelId> = body
         .iter()
         .flat_map(|id| match &air[*id] {
-            Air::Op(Op::Phi { srcs, .. }) => srcs
-                .iter()
-                .filter_map(|(label, _)| air.label(*label))
-                .collect(),
+            Air::Op(Op::Phi { srcs, .. }) => {
+                srcs.iter().map(|(label, _)| *label).collect()
+            }
             _ => jump_targets(air, *id),
         })
         .collect();
@@ -163,7 +154,7 @@ pub fn label_blocks(
     air: &AirArena,
     body: &[AirId],
     blocks: &[Block],
-) -> HashMap<usize, usize> {
+) -> HashMap<LabelId, usize> {
     blocks
         .iter()
         .enumerate()
@@ -199,6 +190,20 @@ pub fn dominance_frontiers(
     frontiers
 }
 
+// The label at the start of what's in a block, which is given one if it doesn't have
+// any.
+pub fn label_contents(
+    air: &mut AirArena,
+    contents: &mut Vec<AirId>,
+) -> LabelId {
+    if let Some(label) = contents.first().and_then(|id| air.label(*id)) {
+        return label;
+    }
+    let label = air.new_label();
+    contents.insert(0, air.place_label(label));
+    label
+}
+
 // For changing what's in several blocks of a function, or going from one to another.
 pub struct BlockEditor<'a> {
     pub air: &'a mut AirArena,
@@ -230,21 +235,17 @@ impl<'a> BlockEditor<'a> {
         self.air.ops(&self.contents[idx])
     }
 
-    pub fn label(&self, idx: usize) -> Option<usize> {
+    pub fn label(&self, idx: usize) -> Option<LabelId> {
         self.air.label(*self.contents[idx].first()?)
     }
 
     // The label of a block, which is given one if it doesn't have any.
-    pub fn label_block(&mut self, idx: usize) -> AirId {
-        if self.label(idx).is_none() {
-            let label = self.air.new_label();
-            self.contents[idx].insert(0, label);
-        }
-        self.contents[idx][0]
+    pub fn label_block(&mut self, idx: usize) -> LabelId {
+        label_contents(self.air, &mut self.contents[idx])
     }
 
     // Everywhere that the end of a block could jump to.
-    pub fn jump_targets(&self, idx: usize) -> Vec<usize> {
+    pub fn jump_targets(&self, idx: usize) -> Vec<LabelId> {
         self.contents[idx]
             .last()
             .map(|id| jump_targets(self.air, *id))
@@ -283,14 +284,15 @@ impl<'a> BlockEditor<'a> {
         }
 
         // This makes another block, so the phis after it have to know.
-        let old_label = self.label(from);
         let new_label = self.air.new_label();
-        for id in &self.contents[to] {
-            if self.air[*id].is_phi() {
-                self.air.redirect(*id, old_label, new_label);
+        if let Some(old_label) = self.label(from) {
+            for id in &self.contents[to] {
+                if self.air[*id].is_phi() {
+                    self.air.redirect(*id, old_label, new_label);
+                }
             }
         }
-        self.contents[from].push(new_label);
+        self.contents[from].push(self.air.place_label(new_label));
         self.contents[from].extend(ops);
     }
 }
@@ -315,9 +317,9 @@ pub fn are_phis_valid(air: &AirArena, body: &[AirId]) -> bool {
             is_labelled
                 && (1..=nr_phis).contains(&pos)
                 && srcs.iter().all(|(label, _)| {
-                    let label = air.label(*label);
                     block.preds.iter().any(|pred| {
-                        air.label(body[blocks[*pred].ops.start]) == label
+                        let start = body[blocks[*pred].ops.start];
+                        air.label(start) == Some(*label)
                     })
                 })
         })

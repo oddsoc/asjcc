@@ -526,7 +526,7 @@ impl Types {
     }
 
     fn structure(&mut self, def: &StructType, size: usize) -> Entry {
-        let tag = if def.is_union {
+        let tag = if def.is_union() {
             Tag::UnionType
         } else {
             Tag::StructureType

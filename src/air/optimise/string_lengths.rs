@@ -25,20 +25,17 @@
 // know what sets each value, so it can't be done along with the other constants.
 
 use super::Vars;
-use crate::air::inline::called_name;
+use super::inline::called_name;
 use crate::air::*;
 
 // Whether the program has its own version of a function, which could do something else.
 pub(super) fn is_defined(air: &AirArena, name: &str) -> bool {
-    air.top_level
-        .iter()
-        .filter_map(|id| air.function(*id))
-        .any(|function| function.name == name)
+    air.functions().any(|function| function.name == name)
 }
 
 fn literal_length(air: &AirArena, name: &str) -> Option<u64> {
-    let data = air.top_level.iter().find_map(|id| match &air[*id] {
-        Air::Object(Object::Data(data)) if data.name == name => Some(data),
+    let data = air.objects.iter().find_map(|object| match object {
+        Object::Data(data) if data.name == name => Some(data),
         _ => None,
     })?;
     let [(_, value)] = data.inits[..] else {
@@ -52,10 +49,10 @@ fn literal_length(air: &AirArena, name: &str) -> Option<u64> {
 }
 
 fn is_strlen(air: &AirArena, op: &Op) -> bool {
-    matches!(op, Op::Call { ty, func, args, .. }
+    matches!(op, Op::Call { func, args, dst, .. }
         if called_name(air, *func) == Some("strlen")
             && args.len() == 1
-            && is_unqualified_match(ty, &long_type(false)))
+            && is_unqualified_match(&air.returned_type(*dst), &long_type(false)))
 }
 
 pub(super) fn run(air: &mut AirArena, body: &[AirId], vars: &Vars) -> bool {

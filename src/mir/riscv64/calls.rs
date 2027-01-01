@@ -26,14 +26,14 @@
 use super::lower::{MirGenerator, Place, is_in_memory};
 use super::mir::*;
 use crate::abi::abi;
-use crate::air::cfg::returns_twice;
+use crate::air::returns_twice;
 use crate::air::{self, Air, AirId};
 use crate::mir::lower::Lower;
 use crate::mir::switches::new_label;
 use crate::types::{
     BitField, TypeKind, TypeRef, alignment_of, as_base_type, has_pointer,
     is_fp_type, is_function_type, is_in_parts, is_scalar_type, is_signed,
-    size_of,
+    own_alignment_of, size_of,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -103,7 +103,7 @@ fn bit_field(bits: &BitField, off: usize) -> Field {
 fn flatten(ty: &TypeRef, off: usize, fields: &mut Vec<Field>) -> bool {
     match &ty.kind {
         TypeKind::Struct(def) => {
-            if def.is_union {
+            if def.is_union() {
                 return false;
             }
             for bits in def.unnamed_bit_fields() {
@@ -231,7 +231,7 @@ impl Assigner {
             }]);
         }
 
-        let is_aligned = alignment_of(ty) >= 16;
+        let is_aligned = own_alignment_of(ty) >= 16;
         let has_regs = !self.is_purecap || is_named;
         if is_aligned && !is_named && self.nr_int < NR_ARG_REGS {
             self.nr_int = self.nr_int.next_multiple_of(2);
@@ -281,7 +281,8 @@ impl MirGenerator<'_> {
         let address = self.address_of(id);
         let is_local =
             matches!(&self.air[id], Air::Operand(air::Operand::Pseudo { .. }));
-        if is_local || (size_of(ty).is_multiple_of(8) && alignment_of(ty) >= 8)
+        if is_local
+            || (size_of(ty).is_multiple_of(8) && own_alignment_of(ty) >= 8)
         {
             return address;
         }
@@ -464,20 +465,17 @@ impl MirGenerator<'_> {
 
     pub fn call(
         &mut self,
-        ty: &TypeRef,
         func: AirId,
         args: &[AirId],
         nr_named: Option<usize>,
         dst: Option<AirId>,
     ) {
+        let ty = &self.air.returned_type(dst);
         let mut assigner = self.assigner();
-        // The caller always has to give somewhere to put the result.
-        let result = is_returned_in_memory(ty).then(|| {
+        // The caller gives somewhere to put the result.
+        let result = dst.filter(|_| is_returned_in_memory(ty)).map(|dst| {
             assigner.next_word();
-            match dst {
-                Some(dst) => self.address_of(dst),
-                None => self.object_slot(ty, alignment_of(ty)),
-            }
+            self.address_of(dst)
         });
 
         // Anything which could need a call of its own has to be done before
@@ -634,11 +632,12 @@ impl MirGenerator<'_> {
         self.emit(Op::TailCall(callee, used));
     }
 
-    pub fn return_stmt(&mut self, ty: &TypeRef, value: Option<AirId>) {
+    pub fn return_stmt(&mut self, value: Option<AirId>) {
         let Some(value) = value else {
             self.emit(Op::Return(Vec::new()));
             return;
         };
+        let ty = &self.operand_type(value);
 
         if is_returned_in_memory(ty) {
             let ptr = self.state.return_ptr.unwrap();
@@ -659,7 +658,7 @@ impl MirGenerator<'_> {
             }
         } else {
             let reg = if is_fp_type(ty) { FA0 } else { A0 };
-            let value = self.value_as(value, ty);
+            let value = self.value(value);
             self.pass_scalar(reg, value, ty);
             used.push(reg);
         }
@@ -676,7 +675,8 @@ impl MirGenerator<'_> {
     }
 
     // The arguments are all in order, whether they were in registers or not.
-    pub fn va_arg(&mut self, ty: &TypeRef, list: AirId, dst: AirId) {
+    pub fn va_arg(&mut self, list: AirId, dst: AirId) {
+        let ty = &self.operand_type(dst);
         let list = Address::new(self.value(list), 0);
         let mut next = self.int_pseudo();
         self.load_ptr(next, list.clone());
@@ -693,7 +693,7 @@ impl MirGenerator<'_> {
         let alignment = if is_reference {
             self.word
         } else {
-            alignment_of(ty)
+            own_alignment_of(ty)
         };
         if alignment > slot {
             let [biased, aligned] = [(); 2].map(|_| self.int_pseudo());

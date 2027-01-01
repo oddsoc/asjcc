@@ -43,11 +43,9 @@ A file goes through these stages in order:
 | Preprocessing | files | text | `src/preprocessing.rs`, `src/preprocessing/` |
 | Tokenising | text | tokens | `src/tokenising.rs`, `src/token.rs` |
 | Parsing | tokens | AST and symbol table | `src/parsing.rs`, `src/ast.rs`, `src/symtab.rs` |
-| Checking and folding | AST | AST with types | `src/types.rs`, `src/semantics.rs`, `src/expr.rs`, `src/jumps.rs` |
+| Checking and folding | AST | AST with types | `src/types.rs`, `src/semantics.rs`, `src/expr.rs`, `src/semantics/jumps.rs` |
 | Generating AIR | AST | AIR | `src/air.rs`, `src/air/generate.rs` |
-| Inlining and loop rotation | AIR | AIR | `src/air/inline.rs`, `src/air/rotate.rs` |
-| Building SSA form | AIR | AIR in SSA form | `src/air/ssa.rs` |
-| Optimising | AIR in SSA form | the same | `src/air/optimise.rs`, `src/air/optimise/` |
+| Optimising | AIR | AIR | `src/air/optimise.rs`, `src/air/optimise/`, `src/air/ssa.rs` |
 | Lowering | AIR | MIR | `src/mir/` |
 | Printing | MIR | assembly | `src/asm/` |
 
@@ -199,7 +197,7 @@ Most nodes don't store a position. Statements and numbers do, and for anything e
 
 ### Basic blocks
 
-`src/flow.rs` splits code into basic blocks, and finds dominators, loops and what's live. It's only told whether each instruction is a label, a jump or neither. AIR and both kinds of MIR can be described that way, so the optimiser, the SSA builder and the register allocator all use the same code. `src/bitset.rs` has the sets it works with, which are plain arrays of 64-bit words.
+`src/flow.rs` splits code into basic blocks, and finds dominators, loops and what's live. It's only told whether each instruction is a label, a jump, a branch which might not be taken, or none of those. AIR and both kinds of MIR can be described that way, so the optimiser, the SSA builder and the register allocator all use the same code. `src/bitset.rs` has the sets it works with, which are plain arrays of 64-bit words.
 
 ### Long double
 
@@ -417,6 +415,8 @@ Missing braces are the awkward part. In `struct outer x = { a, 1 }`, `a` might b
 
 `aligned`, `noinline` and `packed` are supported. Most of the others only affect warnings or optimisation, so they're ignored. There's a list of those which would change what the program does, such as `section`, `cleanup` and `vector_size`, and using one is an error. Ignoring them would mean compiling a different program from the one that was written.
 
+A typedef can ask for a struct to be aligned more than it would be. That only applies to the name being declared, and isn't a different type, so the alignment is kept in the `Type` which the name stands for and comparing types ignores it. A function and its caller can use different names, so what decides where an argument goes is `own_alignment_of`, which leaves it out, as it does in gcc and clang.
+
 ### Statements in expressions
 
 `({ int x = f(); x * 2; })` is an extension which glibc uses for macros such as `CPU_SET`. It becomes a `StatementExpr`, which has a list of statements like a block does. If the last one is an expression, `value_of_body` finds it, and that gives the value. The statements share the function's scopes and labels, so `break`, `goto` and `return` can leave one. Jumping into one is an error, as the rest of the expression wouldn't have been worked out.
@@ -495,7 +495,7 @@ The declarations of each function and variable with linkage are compared at the 
 
 ### Jumps and variable-length arrays
 
-`src/jumps.rs` only does anything if a file has variable-length arrays. A jump can leave the scope of one but not enter it, whether it's a `goto` or a `switch`.
+`src/semantics/jumps.rs` only does anything if a file has variable-length arrays. A jump can leave the scope of one but not enter it, whether it's a `goto` or a `switch`.
 
 It keeps a list of the arrays in scope, and saves a copy of it at each label and each `goto`. A jump is allowed if the label's list is the start of the list at the `goto`. Whatever is left over has gone out of scope, and is recorded against the jump, so that the generator knows where the stack has to go back to.
 
@@ -564,12 +564,12 @@ The [example from the overview](#following-a-function-through) becomes something
 | Memory | `GetAddr`, `Load`, `Store` |
 | Control flow | `Jump`, `JumpIf`, `Switch`, `Return`, `Phi` |
 | Calls | `Call`, `VaStart`, `VaArg` |
-| Threads | `Atomic`, `Fence` |
+| Threads | `AtomicLoad`, `AtomicStore`, `AtomicUpdate`, `CompareExchange`, `Fence` |
 | Special to some programs or targets | `GetStack`, `SetStack`, `Capability` |
 
 `sources()`, `target()`, `operands()` and `jump_labels()` list an instruction's operands whatever it is, and most passes use them instead of matching on every kind. An instruction has at most one target. That's why there's no instruction for a division which gives both the quotient and the remainder.
 
-`Phi` only exists between building SSA form and handing over to a backend. `Atomic` loads, stores or changes something in one step, as far as other threads can tell, and `Fence` only keeps memory in order. The optimiser treats both like calls, since another thread can have written to anything by the end of one.
+`Phi` only exists between building SSA form and handing over to a backend. The atomic instructions load, store or change something in one step, as far as other threads can tell, and `Fence` only keeps memory in order. The optimiser treats them all like calls, since another thread can have written to anything by the end of one.
 
 Some of the choices are about what the backends need:
 
@@ -632,7 +632,7 @@ An initialiser for an array or a struct sets each value in turn, and zeroes the 
 
 `src/air/generate/atomics.rs` is for `_Atomic` objects, and for functions such as `__atomic_add_fetch` which use ordinary ones. Adding to an integer is one instruction. Anything else that changes an object is a loop, which works out the new value and stores it if the object still has the old one. A `float` or a small struct is used as an integer of the same size. Objects which are too large for the processor are left to functions from libatomic, and the program has to be linked with that, as it does with gcc.
 
-`Atomic` has a memory order, but only loads and stores use it. Anything that changes an object always has the strictest order. The difference is small on x86-64, where the instructions are the same, and it can be noticeable on RISC-V. If the order given to one of the functions isn't constant, it's taken to be the strictest.
+Only `AtomicLoad` and `AtomicStore` have a memory order. Anything that changes an object always has the strictest order. The difference is small on x86-64, where the instructions are the same, and it can be noticeable on RISC-V. If the order given to one of the functions isn't constant, it's taken to be the strictest.
 
 ### Variable-length arrays
 
@@ -740,13 +740,13 @@ SQLite has been the main way of measuring, as it's a large program with many kin
 
 ### Maths functions
 
-`src/air/maths.rs` uses an instruction in place of calls to `fabs`, `sqrt` and the versions of them for `float`. It goes before inlining, since a function which only has an instruction in it is more likely to be short enough. If the program defines a function with one of those names, or declares it with other types, the call is left alone. Those for `long double` are still calls.
+`src/air/optimise/maths.rs` uses an instruction in place of calls to `fabs`, `sqrt` and the versions of them for `float`. It goes before inlining, since a function which only has an instruction in it is more likely to be short enough. If the program defines a function with one of those names, or declares it with other types, the call is left alone. Those for `long double` are still calls.
 
 Giving `sqrt` a number below zero sets `errno`, other than on FreeBSD. The instruction doesn't, so it's only used if the number is at least zero, and the function is called if not. The call is hardly ever made, but it still means that values which are needed afterwards can't be in the registers that a call could change. gcc does the same without `-fno-math-errno`.
 
 ### Inlining
 
-`src/air/inline.rs` (`--inline-functions`) puts a copy of a function where it's called. The copy has variables and labels of its own. The arguments are copied to its parameters, and each `return` becomes a copy to the result and a jump to the end. As SSA form hasn't been built yet, it doesn't matter that these can be set more than once, and there are no phis to look after. The later passes remove the copies.
+`src/air/optimise/inline.rs` (`--inline-functions`) puts a copy of a function where it's called. The copy has variables and labels of its own. The arguments are copied to its parameters, and each `return` becomes a copy to the result and a jump to the end. As SSA form hasn't been built yet, it doesn't matter that these can be set more than once, and there are no phis to look after. The later passes remove the copies.
 
 Functions are done after those they call, so a short function which only calls other short functions ends up as one piece of code. If several call each other, one of them is done first and the calls to it are left alone.
 
@@ -780,13 +780,13 @@ These aren't inlined, whatever their size:
 
 Calls through a pointer are never inlined, even if the pointer turns out to be constant, because that's only found out later.
 
-At the end, `src/air/unused.rs` removes any `static` functions and data which nothing refers to. It starts from what other files can see and follows the names from there, so two unused functions which call each other both go.
+At the end, `src/air/optimise/unused.rs` removes any `static` functions and data which nothing refers to. It starts from what other files can see and follows the names from there, so two unused functions which call each other both go.
 
 Inlining is worth more for what it lets the other passes do than for the call it saves. Given `int both(int a, int b) { return a && b; }`, the test in `if (both(a, b))` becomes two jumps, with no sign of the function or of its 0 and 1.
 
 ### Rotating loops
 
-A `while` or `for` loop is written with its test at the start, so each round has a jump out if it's over and another back to the start. `src/air/rotate.rs` (`--rotate-loops`) copies the test to the end, where one jump does both. The test at the start stays, but is only used once, and often goes away because the first answer is already known.
+A `while` or `for` loop is written with its test at the start, so each round has a jump out if it's over and another back to the start. `src/air/optimise/rotate.rs` (`--rotate-loops`) copies the test to the end, where one jump does both. The test at the start stays, but is only used once, and often goes away because the first answer is already known.
 
 With this and the other optimisations, the loop from the example loses its second jump:
 
@@ -1037,13 +1037,13 @@ It's only for x86-64. RISC-V has an extension for this, which isn't part of what
 
 ### Tail calls
 
-When the last thing a function does is to call another, `src/air/tail_calls.rs` turns the call into a `TailCall`. The backend undoes the frame and then jumps, so the other function returns straight to whoever called this one. That saves a return and usually the whole frame, as a function which only makes tail calls doesn't need to keep its return address. It also means that functions which end by calling each other don't use up the stack.
+When the last thing a function does is to call another, `src/air/optimise/tail_calls.rs` turns the call into a `TailCall`. The backend undoes the frame and then jumps, so the other function returns straight to whoever called this one. That saves a return and usually the whole frame, as a function which only makes tail calls doesn't need to keep its return address. It also means that functions which end by calling each other don't use up the stack.
 
 By then the frame has gone, so nothing in it can be needed. A call is left alone if:
 
 - anything in the function takes the address of a local variable, or it has a variable-length array or a `va_list`. Nothing works out whether the other function could get that address.
 - an argument isn't a scalar, or there might not be a register for it. The limits are the same for every target, other than variadic calls with capabilities, which always use the stack.
-- the result isn't what this function returns, or has a different type.
+- the result isn't what this function returns, or has to be converted first. Returning an `unsigned long` as a pointer doesn't count, unless pointers are capabilities, as it's the same value in the same register.
 - it's to something like `abort`, where a debugger is likely to be asked how it got there.
 - the function calls `setjmp` or something like it, as `longjmp` would then go back to a frame which has gone.
 
@@ -1053,7 +1053,7 @@ This is done after the phis have been removed, since what follows a call is ofte
 
 ### Ordering blocks
 
-`src/air/block_order.rs` (`--reorder-blocks`) chooses the order of the blocks of each function. A jump which goes to the next block isn't needed, and a conditional one which isn't taken costs almost nothing, so what's most likely to run next should follow each block. What's unlikely to run at all is better out of the way, where it doesn't take up room in the cache between the parts which do.
+`src/air/optimise/block_order.rs` (`--reorder-blocks`) chooses the order of the blocks of each function. A jump which goes to the next block isn't needed, and a conditional one which isn't taken costs almost nothing, so what's most likely to run next should follow each block. What's unlikely to run at all is better out of the way, where it doesn't take up room in the cache between the parts which do.
 
 Nothing says which way a branch goes, so it's guessed from what's on each side, in the way that GCC does without a profile. Each of these makes a guess, and they're combined:
 
@@ -1082,7 +1082,7 @@ With it, SQLite is 1% to 2% faster and 1% larger, and has 2% fewer unconditional
 
 ## Leaving SSA form
 
-Processors don't have a phi, so the first thing each backend does is call `remove_phis`, in `src/air/ssa/phis.rs`. When [blocks are being ordered](#ordering-blocks), that's already been done, and there's nothing left for it to do.
+Processors don't have a phi, so `remove_phis`, in `src/air/ssa/phis.rs`, takes them out before a backend is given the AIR. Only [tail calls](#tail-calls) and [ordering blocks](#ordering-blocks) come after that.
 
 A phi can be replaced by copies at the end of each block that leads to it. Most of those copies would be pointless, so first it tries to give the phi's result and its sources the same name, which works as long as none of them are needed at the same time. In the example, `total#1`, `total#2` and `total#3` all become one variable again and no copies are needed.
 
@@ -1102,10 +1102,9 @@ Each backend has its own MIR. They don't have much in common: x86-64 instruction
 
 Both backends go through the same steps:
 
-1. Remove the phis from the AIR.
-2. Choose instructions for each function, with pseudo registers for operands.
-3. Allocate registers.
-4. Rewrite what isn't a real instruction, now that it's known what ended up on the stack, and add the code for entering and leaving the function.
+1. Choose instructions for each function, with pseudo registers for operands.
+2. Allocate registers.
+3. Rewrite what isn't a real instruction, now that it's known what ended up on the stack, and add the code for entering and leaving the function.
 
 The rest of this section is about the code they share, which is in `src/mir/`.
 

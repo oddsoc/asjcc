@@ -21,7 +21,7 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
-use super::{Parser, Tag};
+use super::{Parser, Silenced, Tag};
 use crate::errors::{
     Error, ErrorClass, MAX_ERRORS, ParsingError, SourceLoc, SymbolError,
 };
@@ -211,7 +211,8 @@ impl Parser<'_, '_> {
             if self.undeclared.contains_key(name) {
                 return;
             }
-            self.undeclared.insert(name.clone(), false);
+            self.undeclared
+                .insert(name.clone(), Silenced::ThisDeclaration);
         }
 
         self.locate(&mut error);
@@ -248,6 +249,11 @@ impl Parser<'_, '_> {
 
     fn skip_item(&mut self, start: &Start) -> Result<(), Error> {
         let is_top = start.braces == 0;
+        let silenced = if is_top {
+            Silenced::WholeFile
+        } else {
+            Silenced::ThisDeclaration
+        };
         // Whether these are the braces around some statements.
         let mut is_body = false;
 
@@ -263,7 +269,7 @@ impl Parser<'_, '_> {
                     Tag::LeftBrace => is_body = self.is_before_body(),
                     _ if self.starts_another(start) => return Ok(()),
                     // This might have been going to declare it.
-                    Tag::Identifier => self.expect_undeclared(is_top),
+                    Tag::Identifier => self.expect_undeclared(silenced),
                     _ => {}
                 }
             }
@@ -296,10 +302,11 @@ impl Parser<'_, '_> {
     }
 
     // Stops the next token, which is a name, from being reported as undeclared.
-    fn expect_undeclared(&mut self, is_global: bool) {
+    fn expect_undeclared(&mut self, silenced: Silenced) {
         if let Some(token) = &self.state.tokens[1] {
             let name = token.to_string(self.buf);
-            *self.undeclared.entry(name).or_default() |= is_global;
+            let known = self.undeclared.entry(name).or_insert(silenced);
+            *known = silenced.max(*known);
         }
     }
 

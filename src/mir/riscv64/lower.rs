@@ -29,9 +29,9 @@ use super::mir::*;
 use super::shared_addresses::share_addresses;
 use crate::abi::{STACK_ALIGNMENT, abi};
 use crate::air::optimise::Optimisations;
-use crate::air::ssa;
 use crate::air::{
-    self, Air, AirArena, AirId, AirStage, AtomicOp, MemoryOrder, UnaryOp,
+    self, Air, AirArena, AirId, AirStage, LabelId, MemoryOrder, UnaryOp,
+    UpdateOp, Visibility,
 };
 use crate::ast::BinaryOp;
 use crate::debug::{DebugInfo, Line};
@@ -46,7 +46,7 @@ use crate::types::{
     TypeKind, TypeRef, alignment_of, as_base_type, char_type, fits_in_register,
     has_pointer, int_type, is_char_type, is_float_type, is_fp_type,
     is_long_double_type, is_scalar_type, is_signed, is_volatile, long_type,
-    pointer_type, short_type, signed_char_type, size_of,
+    own_alignment_of, pointer_type, short_type, signed_char_type, size_of,
 };
 
 // Copies which would need more instructions than this call memcpy.
@@ -612,8 +612,11 @@ impl<'a> MirGenerator<'a> {
         // Something in a packed struct might not be aligned, which only matters
         // to capabilities.
         let word = if can_hold_pointer(ty) { self.word } else { 8 };
-        let width = alignment_of(ty).min(word);
-        if size.div_ceil(width) > MAX_COPIES {
+        // One side could be less aligned than the name used for the type says.
+        // When that matters to a pointer, memcpy finds out if they both are.
+        let width = own_alignment_of(ty).min(word);
+        let may_lose_pointer = width < 16 && alignment_of(ty).min(word) == 16;
+        if size.div_ceil(width) > MAX_COPIES || may_lose_pointer {
             self.address_in(int_arg(0), dst);
             self.address_in(int_arg(1), src);
             self.emit(Op::LoadImm(int_arg(2), size as i64));
@@ -1067,14 +1070,13 @@ impl<'a> MirGenerator<'a> {
 
     fn switch(
         &mut self,
-        ty: &TypeRef,
         expr: AirId,
-        cases: &[(u64, AirId)],
-        default: AirId,
+        cases: &[(u64, LabelId)],
+        default: LabelId,
     ) {
-        let value = self.value_as(expr, ty);
-        let steps =
-            switches::plan(self.air, ty, cases, default, &mut self.next_label);
+        let ty = &self.operand_type(expr);
+        let value = self.value(expr);
+        let steps = switches::plan(ty, cases, default, &mut self.next_label);
 
         for step in steps {
             match step {
@@ -1234,16 +1236,17 @@ impl<'a> MirGenerator<'a> {
         self.int_binary(op, lhs, rhs, dst);
     }
 
+    // Changes what a pointer points to, which has the type of the destination.
     fn atomic(
         &mut self,
         op: AtomicOp,
-        ty: &TypeRef,
         ptr: AirId,
-        value: Option<AirId>,
+        value: AirId,
         expected: Option<AirId>,
-        dst: Option<AirId>,
+        dst: AirId,
     ) {
-        let size = size_of(ty);
+        let ty = self.operand_type(dst);
+        let size = size_of(&ty);
         // The instructions extend what they load with its sign.
         let loaded_ty = match size {
             1 => signed_char_type(),
@@ -1251,23 +1254,21 @@ impl<'a> MirGenerator<'a> {
             _ => ty.clone(),
         };
         let address = self.pointee(ptr);
-        let mut args = vec![(ATOMIC_PTR, self.address_reg(address))];
-        let regs = [ATOMIC_VALUE, ATOMIC_EXPECTED];
-        for (reg, id) in regs.into_iter().zip([value, expected]) {
-            if let Some(id) = id {
-                args.push((reg, self.value_as(id, &loaded_ty)));
-            }
+        let mut args = vec![
+            (ATOMIC_PTR, self.address_reg(address)),
+            (ATOMIC_VALUE, self.value_as(value, &loaded_ty)),
+        ];
+        if let Some(expected) = expected {
+            args.push((ATOMIC_EXPECTED, self.value_as(expected, &loaded_ty)));
         }
         for (reg, value) in args {
             self.emit(Op::Move(reg, value));
         }
         self.emit(Op::Atomic(op, size));
 
-        if let Some(dst) = dst {
-            let target = self.target(dst);
-            self.normalise(target, A0, ty);
-            self.set(dst, target);
-        }
+        let target = self.target(dst);
+        self.normalise(target, A0, &ty);
+        self.set(dst, target);
     }
 }
 
@@ -1315,9 +1316,14 @@ impl<'a> Lower<'a> for MirGenerator<'a> {
         self.func.code.push(Inst::Line(line));
     }
 
-    fn jump_when(&mut self, (cond, lhs, rhs): Test, when: bool, label: AirId) {
+    fn jump_when(
+        &mut self,
+        (cond, lhs, rhs): Test,
+        when: bool,
+        label: LabelId,
+    ) {
         let cond = if when { cond } else { cond.negated() };
-        self.branch((cond, lhs, rhs), self.label(label));
+        self.branch((cond, lhs, rhs), label);
     }
 
     fn is_zero(&mut self, src: AirId) -> Test {
@@ -1442,83 +1448,81 @@ impl<'a> Lower<'a> for MirGenerator<'a> {
                 let src = self.value(*src);
                 self.copy_stack(SP, src, -1);
             }
-            air::Op::Atomic {
-                op: AtomicOp::Load,
-                ptr,
-                order,
-                dst: Some(dst),
-                ..
-            } => {
+            air::Op::AtomicLoad { ptr, order, dst } => {
                 let address = self.pointee(*ptr);
                 if *order == MemoryOrder::SeqCst {
-                    self.emit(Op::Fence("rw", "rw"));
+                    self.emit(Op::Fence(Fence::Full));
                 }
                 self.copy_from(*dst, address);
                 if *order != MemoryOrder::Relaxed {
-                    self.emit(Op::Fence("r", "rw"));
+                    self.emit(Op::Fence(Fence::Acquire));
                 }
             }
-            air::Op::Atomic {
-                op: AtomicOp::Store,
-                ty,
-                ptr,
-                value: Some(value),
-                order,
-                ..
-            } => {
+            air::Op::AtomicStore { ptr, value, order } => {
                 let address = self.pointee(*ptr);
                 if *order != MemoryOrder::Relaxed {
-                    self.emit(Op::Fence("rw", "w"));
+                    self.emit(Op::Fence(Fence::Release));
                 }
-                self.copy_to(ty, address, *value);
+                self.copy_to(&self.operand_type(*value), address, *value);
                 if *order == MemoryOrder::SeqCst {
-                    self.emit(Op::Fence("rw", "rw"));
+                    self.emit(Op::Fence(Fence::Full));
                 }
             }
-            air::Op::Atomic {
+            air::Op::AtomicUpdate {
                 op,
-                ty,
+                ptr,
+                value,
+                dst,
+            } => {
+                let op = match op {
+                    UpdateOp::Exchange => AtomicOp::Exchange,
+                    UpdateOp::Add => AtomicOp::Add,
+                };
+                self.atomic(op, *ptr, *value, None, *dst);
+            }
+            air::Op::CompareExchange {
                 ptr,
                 value,
                 expected,
                 dst,
-                ..
-            } => self.atomic(*op, ty, *ptr, *value, *expected, *dst),
+            } => {
+                let op = AtomicOp::CompareExchange;
+                self.atomic(op, *ptr, *value, Some(*expected), *dst);
+            }
             air::Op::Fence(order) => match order {
                 MemoryOrder::Relaxed => {}
-                MemoryOrder::Acquire => self.emit(Op::Fence("r", "rw")),
-                MemoryOrder::Release => self.emit(Op::Fence("rw", "w")),
-                _ => self.emit(Op::Fence("rw", "rw")),
+                MemoryOrder::Acquire => self.emit(Op::Fence(Fence::Acquire)),
+                MemoryOrder::Release => self.emit(Op::Fence(Fence::Release)),
+                _ => self.emit(Op::Fence(Fence::Full)),
             },
             air::Op::VaStart { list } => self.va_start(*list),
-            air::Op::VaArg { ty, list, dst } => self.va_arg(ty, *list, *dst),
-            air::Op::Jump(label) => self.emit(Op::Jump(self.label(*label))),
+            air::Op::VaArg { list, dst } => self.va_arg(*list, *dst),
+            air::Op::Jump(label) => self.emit(Op::Jump(*label)),
             air::Op::JumpIf { expr, when, label } => {
                 let is_zero = self.is_zero(*expr);
                 self.jump_when(is_zero, !when, *label);
             }
             air::Op::Switch {
-                ty,
                 expr,
                 cases,
                 default,
-            } => self.switch(ty, *expr, cases, *default),
+            } => self.switch(*expr, cases, *default),
             air::Op::Call {
-                ty,
                 func,
                 args,
                 nr_named,
                 dst,
-            } => self.call(ty, *func, args, *nr_named, *dst),
+            } => self.call(*func, args, *nr_named, *dst),
             air::Op::TailCall {
                 func,
                 args,
                 nr_named,
             } => self.tail_call(*func, args, *nr_named),
-            air::Op::Return(ty, value) => self.return_stmt(ty, *value),
-            // These were removed before starting.
+            air::Op::Return(value) => self.return_stmt(*value),
             // There's no instruction for this without an extension.
-            air::Op::Select { .. } | air::Op::Phi { .. } => unreachable!(),
+            air::Op::Select { .. } => unreachable!(),
+            // These were removed before starting.
+            air::Op::Phi { .. } => unreachable!(),
         }
     }
 
@@ -1540,14 +1544,13 @@ impl<'a> Lower<'a> for MirGenerator<'a> {
         };
         self.func = Function {
             name: function.name.clone(),
-            is_global: function.is_global,
+            is_global: function.visibility != Visibility::File,
             alignment: alignment.max(STACK_ALIGNMENT),
             stack: if is_aligned {
                 (ALIGNED_FRAME_START * self.word).next_multiple_of(32)
             } else {
                 FRAME_START * self.word
             },
-            word: self.word,
             ..Function::default()
         };
         self.place_variables(&function.name);
@@ -1671,11 +1674,10 @@ pub fn is_in_memory(ty: &TypeRef) -> bool {
 }
 
 pub fn lower(
-    mut stage: AirStage,
+    stage: AirStage,
     options: &Optimisations,
     output: Output,
 ) -> Program {
-    ssa::remove_phis(&mut stage);
     let mut generator = MirGenerator {
         is_purecap: is_purecap(),
         is_library: output.is_replaceable(),

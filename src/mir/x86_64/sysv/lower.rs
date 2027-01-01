@@ -33,9 +33,9 @@ use super::reloads::reuse_reloads;
 use super::shorten::extend_loads;
 use crate::abi::STACK_ALIGNMENT;
 use crate::air::optimise::Optimisations;
-use crate::air::ssa;
 use crate::air::{
-    self, Air, AirArena, AirId, AirStage, AtomicOp, MemoryOrder, UnaryOp,
+    self, Air, AirArena, AirId, AirStage, LabelId, MemoryOrder, UnaryOp,
+    UpdateOp, Visibility,
 };
 use crate::ast::BinaryOp;
 use crate::debug::{DebugInfo, Line};
@@ -724,14 +724,13 @@ impl MirGenerator<'_> {
 
     fn switch(
         &mut self,
-        ty: &TypeRef,
         expr: AirId,
-        cases: &[(u64, AirId)],
-        default: AirId,
+        cases: &[(u64, LabelId)],
+        default: LabelId,
     ) {
+        let ty = self.operand_type(expr);
         let value = self.operand(expr);
-        let steps =
-            switches::plan(self.air, ty, cases, default, &mut self.next_label);
+        let steps = switches::plan(&ty, cases, default, &mut self.next_label);
 
         for step in steps {
             match step {
@@ -741,7 +740,7 @@ impl MirGenerator<'_> {
                 }
                 Step::IfAtLeast(case, label) => {
                     self.cmp_imm(case, value);
-                    let cond = if is_signed(ty) {
+                    let cond = if is_signed(&ty) {
                         CondCode::GreaterOrEq
                     } else {
                         CondCode::AboveOrEq
@@ -870,41 +869,12 @@ impl MirGenerator<'_> {
         }
     }
 
-    // Returns where the old value of something in memory is.
-    fn atomic(
-        &mut self,
-        op: AtomicOp,
-        order: MemoryOrder,
-        object: OperandId,
-        value: Option<OperandId>,
-        expected: Option<OperandId>,
-    ) -> Option<OperandId> {
-        let size = self.size(object);
-        let rax = self.reg(Rax, size);
-        let Some(value) = value else {
-            return Some(object);
-        };
-        if op == AtomicOp::Store && order != MemoryOrder::SeqCst {
-            self.mov(value, object);
-            return None;
-        }
-
-        if let Some(expected) = expected {
-            let rcx = self.reg(Rcx, size);
-            self.mov(expected, rax);
-            self.mov(value, rcx);
-            self.emit(Op::Locked(Locked::CompareExchange, rcx, object));
-            return Some(rax);
-        }
-
+    // Exchanges the value in a register with what's in memory, as well as anything
+    // else the instruction does.
+    fn locked(&mut self, op: Locked, value: OperandId, object: OperandId) {
+        let rax = self.reg(Rax, self.size(object));
         self.mov(value, rax);
-        let op = if op == AtomicOp::Add {
-            Locked::Add
-        } else {
-            Locked::Exchange
-        };
         self.emit(Op::Locked(op, rax, object));
-        Some(rax)
     }
 }
 
@@ -1012,8 +982,7 @@ impl<'a> Lower<'a> for MirGenerator<'a> {
         })
     }
 
-    fn jump_when(&mut self, cond: Cond, when: bool, label: AirId) {
-        let label = self.label(label);
+    fn jump_when(&mut self, cond: Cond, when: bool, label: LabelId) {
         match if when { cond } else { cond.negated() } {
             Cond::Code(code) => self.jcc(code, label),
             Cond::FpEqual => {
@@ -1077,24 +1046,56 @@ impl<'a> Lower<'a> for MirGenerator<'a> {
                 let v1 = self.operand(*dst);
                 self.copy(ty, v0, v1);
             }
-            air::Op::Atomic {
+            air::Op::AtomicLoad { ptr, dst, .. } => {
+                let size = size_of(&self.operand_type(*dst));
+                let v0 = self.pointee(*ptr, size);
+                let v1 = self.operand(*dst);
+                self.mov(v0, v1);
+            }
+            air::Op::AtomicStore { ptr, value, order } => {
+                let size = size_of(&self.operand_type(*value));
+                let v0 = self.pointee(*ptr, size);
+                let v1 = self.operand(*value);
+                if *order == MemoryOrder::SeqCst {
+                    self.locked(Locked::Exchange, v1, v0);
+                } else {
+                    self.mov(v1, v0);
+                }
+            }
+            air::Op::AtomicUpdate {
                 op,
-                ty,
+                ptr,
+                value,
+                dst,
+            } => {
+                let size = size_of(&self.operand_type(*dst));
+                let v0 = self.pointee(*ptr, size);
+                let v1 = self.operand(*value);
+                let op = match op {
+                    UpdateOp::Exchange => Locked::Exchange,
+                    UpdateOp::Add => Locked::Add,
+                };
+                self.locked(op, v1, v0);
+                let v2 = self.operand(*dst);
+                let rax = self.reg(Rax, size);
+                self.mov(rax, v2);
+            }
+            air::Op::CompareExchange {
                 ptr,
                 value,
                 expected,
-                order,
                 dst,
             } => {
-                let size = size_of(ty);
+                let size = size_of(&self.operand_type(*dst));
                 let v0 = self.pointee(*ptr, size);
-                let v1 = value.map(|id| self.operand(id));
-                let v2 = expected.map(|id| self.operand(id));
-                let result = self.atomic(*op, *order, v0, v1, v2);
-                if let (Some(result), Some(dst)) = (result, dst) {
-                    let v3 = self.operand(*dst);
-                    self.mov(result, v3);
-                }
+                let [v1, v2] = self.operands([*value, *expected]);
+                let rax = self.reg(Rax, size);
+                let rcx = self.reg(Rcx, size);
+                self.mov(v2, rax);
+                self.mov(v1, rcx);
+                self.emit(Op::Locked(Locked::CompareExchange, rcx, v0));
+                let v3 = self.operand(*dst);
+                self.mov(rax, v3);
             }
             // Memory is already kept in every order but the strictest one.
             air::Op::Fence(order) => {
@@ -1103,7 +1104,7 @@ impl<'a> Lower<'a> for MirGenerator<'a> {
                 }
             }
             air::Op::VaStart { list } => self.va_start(*list),
-            air::Op::VaArg { ty, list, dst } => self.va_arg(ty, *list, *dst),
+            air::Op::VaArg { list, dst } => self.va_arg(*list, *dst),
             air::Op::Store { ty, src, dst } => {
                 let v0 = self.operand(*src);
                 let v1 = self.pointee(*dst, size_of(ty));
@@ -1124,34 +1125,28 @@ impl<'a> Lower<'a> for MirGenerator<'a> {
                 let v0 = self.operand(*src);
                 self.set_pointee(*dst, v0);
             }
-            air::Op::Jump(label) => {
-                let label = self.label(*label);
-                self.emit(Op::Jmp(label));
-            }
+            air::Op::Jump(label) => self.emit(Op::Jmp(*label)),
             air::Op::JumpIf { expr, when, label } => {
                 let cond = self.is_zero(*expr);
                 self.jump_when(cond, !when, *label);
             }
             air::Op::Switch {
-                ty,
                 expr,
                 cases,
                 default,
-            } => self.switch(ty, *expr, cases, *default),
+            } => self.switch(*expr, cases, *default),
             air::Op::Call {
-                ty,
                 func,
                 args,
                 nr_named,
                 dst,
-            } => self.call(ty, *func, args, nr_named.is_some(), *dst),
+            } => self.call(*func, args, nr_named.is_some(), *dst),
             air::Op::TailCall {
                 func,
                 args,
                 nr_named,
             } => self.tail_call(*func, args, nr_named.is_some()),
-            air::Op::Return(ty, value) => self.return_stmt(ty, *value),
-            // These were removed before starting.
+            air::Op::Return(value) => self.return_stmt(*value),
             air::Op::Select {
                 op,
                 ty,
@@ -1172,6 +1167,7 @@ impl<'a> Lower<'a> for MirGenerator<'a> {
                 self.emit(Op::Cmov(code, v0, result));
                 self.mov(result, v2);
             }
+            // These were removed before starting.
             air::Op::Phi { .. } => unreachable!(),
         }
     }
@@ -1184,7 +1180,7 @@ impl<'a> Lower<'a> for MirGenerator<'a> {
         };
         self.func = Function {
             name: function.name.clone(),
-            is_global: function.is_global,
+            is_global: function.visibility != Visibility::File,
             alignment: function.alignment.max(STACK_ALIGNMENT),
             ..Function::default()
         };
@@ -1214,16 +1210,13 @@ impl<'a> Lower<'a> for MirGenerator<'a> {
 }
 
 fn own_symbols(air: &AirArena, output: Output) -> HashSet<&str> {
-    air.top_level
+    air.objects
         .iter()
-        .filter_map(|id| match &air[*id] {
-            Air::Object(air::Object::Function(function)) => {
-                Some((&function.name, function.is_global))
+        .map(|object| match object {
+            air::Object::Function(function) => {
+                (&function.name, function.visibility != Visibility::File)
             }
-            Air::Object(air::Object::Data(data)) => {
-                Some((&data.name, data.is_global))
-            }
-            _ => None,
+            air::Object::Data(data) => (&data.name, data.is_global),
         })
         .filter(|(_, is_global)| !(*is_global && output.is_replaceable()))
         .map(|(name, _)| name.as_str())
@@ -1231,11 +1224,10 @@ fn own_symbols(air: &AirArena, output: Output) -> HashSet<&str> {
 }
 
 pub fn lower(
-    mut stage: AirStage,
+    stage: AirStage,
     options: &Optimisations,
     output: Output,
 ) -> Program {
-    ssa::remove_phis(&mut stage);
     let mut generator = MirGenerator {
         air: &stage.air,
         func: Function::default(),

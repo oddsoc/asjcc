@@ -27,10 +27,10 @@
 
 use std::collections::HashMap;
 
-use crate::air::block_order::never_returns;
-use crate::air::optimise::is_interchangeable;
+use super::block_order::never_returns;
+use super::is_interchangeable;
+use crate::air::cfg;
 use crate::air::*;
-use crate::air::{cfg, ssa};
 
 // How many arguments there are always registers for, whatever the target is.
 const MAX_INTS: usize = 6;
@@ -83,10 +83,10 @@ fn has_simple_args(
 fn is_last(
     air: &AirArena,
     body: &[AirId],
-    labels: &HashMap<usize, usize>,
+    labels: &HashMap<LabelId, usize>,
     call: usize,
 ) -> bool {
-    let Some(Op::Call { ty, dst, .. }) = air.op(body[call]) else {
+    let Some(Op::Call { dst, .. }) = air.op(body[call]) else {
         return false;
     };
     let mut result = *dst;
@@ -100,7 +100,7 @@ fn is_last(
         match air.op(*id) {
             None => {}
             Some(Op::Jump(label)) => {
-                pos = labels[&air.label(*label).unwrap()];
+                pos = labels[label];
             }
             Some(Op::Copy { src, dst })
                 if result.is_some_and(|result| is_same(air, *src, result))
@@ -112,11 +112,10 @@ fn is_last(
             {
                 result = Some(*dst);
             }
-            Some(Op::Return(_, None)) => return true,
-            Some(Op::Return(return_ty, Some(value))) => {
-                return is_unqualified_match(ty, return_ty)
-                    && result
-                        .is_some_and(|result| is_same(air, *value, result));
+            Some(Op::Return(None)) => return true,
+            Some(Op::Return(Some(value))) => {
+                return result
+                    .is_some_and(|result| is_same(air, *value, result));
             }
             _ => return false,
         }
@@ -127,14 +126,13 @@ fn is_last(
 
 // This has to come after the phis have been removed, as only then is it clear what's
 // done after a call.
-pub fn run(stage: &mut AirStage, is_purecap: bool) {
-    ssa::remove_phis(stage);
-    stage.air.update_functions(|air, _, body| {
+pub fn run(air: &mut AirArena, is_purecap: bool) {
+    air.update_functions(|air, _, body| {
         // Going back to one of its own calls needs the frame too.
         if shares_stack(air, body) || cfg::can_go_back(air, body) {
             return;
         }
-        let labels: HashMap<usize, usize> = body
+        let labels: HashMap<LabelId, usize> = body
             .iter()
             .enumerate()
             .filter_map(|(pos, id)| Some((air.label(*id)?, pos)))
@@ -143,17 +141,16 @@ pub fn run(stage: &mut AirStage, is_purecap: bool) {
 
         for pos in 0..body.len() {
             let Some(Op::Call {
-                ty,
                 func,
                 args,
                 nr_named,
-                ..
+                dst,
             }) = air.op(body[pos])
             else {
                 continue;
             };
             // It's more useful for a debugger to see what called abort().
-            if (is_void_type(ty) || fits_in_register(ty))
+            if dst.is_none_or(|dst| fits_in_register(&air.operand_type(dst)))
                 && !never_returns(air, *func)
                 && has_simple_args(air, args, *nr_named, is_purecap)
                 && is_last(air, body, &labels, pos)

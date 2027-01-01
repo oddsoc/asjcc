@@ -76,8 +76,7 @@ impl Joiner<'_> {
         let [a, b] = self.code.blocks[idx].succs[..] else {
             return None;
         };
-        let is_target =
-            |idx| self.code.label(idx) == self.code.air.label(*label);
+        let is_target = |idx| self.code.label(idx) == Some(*label);
         let (on_true, on_false) = if is_target(a) == *when {
             (a, b)
         } else {
@@ -156,7 +155,7 @@ impl Joiner<'_> {
             };
             let [a, b] = from.map(|from| {
                 srcs.iter()
-                    .find(|(label, _)| self.code.air.label(*label) == from)
+                    .find(|(label, _)| Some(*label) == from)
                     .and_then(|(_, src)| {
                         value_of(self.code.air, self.vars, *src)
                     })

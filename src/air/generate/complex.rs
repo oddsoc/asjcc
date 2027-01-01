@@ -179,7 +179,7 @@ impl AirGenerator<'_> {
         for (src, dst) in self.parts(called).into_iter().zip(result) {
             self.emit_copy(src, dst);
         }
-        self.emit(end);
+        self.emit_label(end);
         self.complex(result)
     }
 

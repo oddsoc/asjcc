@@ -55,7 +55,8 @@ const QUALIFIERS: u8 = CONST | VOLATILE | RESTRICT | ATOMIC;
 pub struct Type {
     pub kind: TypeKind,
     pub basetype: Option<TypeRef>,
-    pub alignment: usize,
+    // For a struct, this is only what the typedef it's from asked for, if it did.
+    alignment: usize,
     pub size: usize,
     pub flags: u8,
     // The enum which this integer type stands for, if it does.
@@ -63,12 +64,12 @@ pub struct Type {
 }
 
 // An enum is the same type as its integer type, so which one it is only matters
-// to a debugger.
+// to a debugger. The alignment follows from the rest, unless a typedef asked for
+// more, and that doesn't make it a different type.
 impl PartialEq for Type {
     fn eq(&self, other: &Self) -> bool {
         self.kind == other.kind
             && self.basetype == other.basetype
-            && self.alignment == other.alignment
             && self.size == other.size
             && self.flags == other.flags
     }
@@ -116,10 +117,10 @@ pub enum TypeKind {
     Struct(StructRef),
 }
 
-// Where a bit-field is, in bits from the start of its struct.
 // The difference between two pointers has to fit in a ptrdiff_t.
 const MAX_SIZE: usize = i64::MAX as usize;
 
+// Where a bit-field is, in bits from the start of its struct.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BitField {
     pub start: usize,
@@ -159,30 +160,37 @@ struct StructLayout {
     size: usize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum StructKind {
+    Struct,
+    Union,
+}
+
 // A struct or union type is only ever equal to itself, however similar its
 // members are to another's. The layout is filled in when the type is completed,
 // so types which referred to it while it was incomplete see it too.
 pub struct StructType {
     pub tag: Option<String>,
-    pub is_union: bool,
+    pub kind: StructKind,
     pub member_nodes: OnceCell<Vec<AstId>>,
-    // The alignment given to a typedef of it, which doesn't change its size.
-    pub name_alignment: Cell<usize>,
     layout: OnceCell<StructLayout>,
     // Whether the definition comes before what's being parsed or type checked.
     is_complete: Cell<bool>,
 }
 
 impl StructType {
-    pub fn new(tag: Option<String>, is_union: bool) -> Self {
+    pub fn new(tag: Option<String>, kind: StructKind) -> Self {
         Self {
             tag,
-            is_union,
+            kind,
             member_nodes: OnceCell::new(),
-            name_alignment: Cell::default(),
             layout: OnceCell::new(),
             is_complete: Cell::new(false),
         }
+    }
+
+    pub fn is_union(&self) -> bool {
+        self.kind == StructKind::Union
     }
 
     pub fn is_complete(&self) -> bool {
@@ -234,7 +242,7 @@ impl StructType {
             let is_loose = is_packed || max_alignment.is_some();
 
             let start = match width_bits {
-                _ if self.is_union => 0,
+                _ if self.is_union() => 0,
                 Some(0) => end.next_multiple_of(natural_align as u128 * 8),
                 Some(width) => {
                     let start = end.next_multiple_of(bit_align);
@@ -359,7 +367,7 @@ impl PartialEq for StructType {
 // Members can point back to the struct, so only print its name.
 impl fmt::Debug for StructType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let kind = if self.is_union { "union" } else { "struct" };
+        let kind = if self.is_union() { "union" } else { "struct" };
         write!(f, "{} {}", kind, self.tag.as_deref().unwrap_or("<unnamed>"))
     }
 }
@@ -539,10 +547,16 @@ pub fn size_of(ty: &TypeRef) -> usize {
 }
 
 pub fn alignment_of(ty: &TypeRef) -> usize {
+    own_alignment_of(ty).max(ty.alignment)
+}
+
+// The alignment of a type whatever name is used for it. This is what decides where
+// an argument goes, as a function and its caller could use different names.
+pub fn own_alignment_of(ty: &TypeRef) -> usize {
     let alignment = match &ty.kind {
-        TypeKind::Struct(def) => {
-            let alignment = def.layout.get().map_or(1, |l| l.alignment);
-            alignment.max(def.name_alignment.get())
+        TypeKind::Struct(def) => def.layout.get().map_or(1, |l| l.alignment),
+        TypeKind::Array(_) | TypeKind::VariableArray(_) => {
+            own_alignment_of(&as_base_type(ty))
         }
         _ => ty.alignment,
     };
@@ -577,12 +591,18 @@ pub fn function_type(param_tys: Vec<TypeRef>, return_ty: TypeRef) -> TypeRef {
 }
 
 pub fn struct_type(def: &StructRef) -> TypeRef {
-    new_type(TypeKind::Struct(def.clone()), None, 0, 0, 0)
+    struct_type_aligned(def, 0)
+}
+
+// The type which a typedef of a struct stands for, if it asked for an alignment.
+// That doesn't change the size.
+fn struct_type_aligned(def: &StructRef, alignment: usize) -> TypeRef {
+    new_type(TypeKind::Struct(def.clone()), None, 0, alignment, 0)
 }
 
 // A complete struct type, which wasn't declared by the program.
 pub fn struct_type_with(tag: &str, members: Vec<(String, TypeRef)>) -> TypeRef {
-    let def = StructType::new(Some(tag.to_string()), false);
+    let def = StructType::new(Some(tag.to_string()), StructKind::Struct);
     def.complete(
         members
             .into_iter()
@@ -1319,7 +1339,7 @@ fn is_flexible(ty: &TypeRef) -> bool {
     let TypeKind::Struct(def) = &ty.kind else {
         return false;
     };
-    if def.is_union {
+    if def.is_union() {
         def.members().iter().any(|member| is_flexible(&member.ty))
     } else {
         def.members()
@@ -1342,8 +1362,7 @@ fn has_unknown_length(arena: &AstArena, type_spec: AstId) -> bool {
     matches!(
         arena[type_spec].kind,
         AstKind::Array {
-            dimension: None,
-            is_variable: false,
+            length: ArrayLength::FromInitialiser(_),
             ..
         }
     )
@@ -1830,18 +1849,12 @@ impl TypeAnnotator {
                 undefined_type()
             }
 
-            AstKind::Void => void_type(),
-            AstKind::Char => char_type(),
-            AstKind::Int => int_type(true),
-
             AstKind::Struct {
                 def,
-                is_union,
                 members,
+                alignment,
                 ..
             } => {
-                check(arena, id, def.is_union == *is_union, TagKindMismatch)?;
-
                 if let Some(members) = members {
                     // These can define structs of their own.
                     for &member in members {
@@ -1850,7 +1863,7 @@ impl TypeAnnotator {
                     }
                     def.set_complete(true);
                 }
-                struct_type(def)
+                struct_type_aligned(def, *alignment)
             }
 
             AstKind::Pointer { base_type_spec } => {
@@ -2166,38 +2179,38 @@ impl TypeAnnotator {
                 return self.call(arena, symtab, id, *expr, args);
             }
 
-            AstKind::Array {
-                type_spec,
-                len,
-                dimension,
-                is_variable,
-            } => {
+            AstKind::Array { type_spec, length } => {
                 let ty = self.annotate(arena, symtab, *type_spec)?;
                 check(arena, id, !is_function_type(&ty), FunctionArray)?;
                 let is_complete = is_complete_type(&ty);
                 check(arena, id, is_complete, IncompleteArrayElement)?;
+                let place = length.expr().unwrap_or(id);
+                let is_aligned = has_variable_size(&ty)
+                    || size_of(&ty).is_multiple_of(alignment_of(&ty));
+                check(arena, place, is_aligned, MisalignedArrayElement)?;
                 warn_if_flexible(arena, id, &ty);
 
-                if *is_variable {
-                    // Parsing only has to know that it isn't constant.
-                    if let Some(dimension) = dimension
-                        && self.to_undo.is_none()
-                    {
-                        let len_ty = self.value(arena, symtab, *dimension)?;
-                        expect_integer(arena, id, &len_ty)?;
-                        cast_to(arena, *dimension, &long_type(false));
-                    }
-                    variable_array_type(&ty, dimension.unwrap_or(id))
-                } else {
+                if let ArrayLength::Constant { value: len, .. }
+                | ArrayLength::FromInitialiser(len) = *length
+                {
                     let size = if has_variable_size(&ty) {
                         Some(0)
                     } else {
-                        size_of(&ty).checked_mul(len.get())
+                        size_of(&ty).checked_mul(len)
                     };
                     let fits = size.is_some_and(|size| size <= MAX_SIZE);
-                    let place = dimension.unwrap_or(id);
                     check(arena, place, fits, TypeTooLarge)?;
-                    array_type(&ty, len.get())
+                    array_type(&ty, len)
+                } else {
+                    // Parsing only has to know that it isn't constant.
+                    if let Some(expr) = length.expr()
+                        && self.to_undo.is_none()
+                    {
+                        let len_ty = self.value(arena, symtab, expr)?;
+                        expect_integer(arena, id, &len_ty)?;
+                        cast_to(arena, expr, &long_type(false));
+                    }
+                    variable_array_type(&ty, place)
                 }
             }
 
@@ -2441,7 +2454,7 @@ impl TypeAnnotator {
             // The last member of a struct can be an array without a length, as
             // long as it isn't the only one.
             let is_flexible_array = matches!(ty.kind, TypeKind::Array(0))
-                && !def.is_union
+                && !def.is_union()
                 && !names.is_empty()
                 && idx + 1 == members.len();
 
@@ -2470,7 +2483,7 @@ impl TypeAnnotator {
                 DuplicateMember(name)
             } else {
                 names.extend(usable_names(&name, &ty));
-                if !def.is_union {
+                if !def.is_union() {
                     warn_if_flexible(arena, node, &ty);
                 }
                 fields.push(Field {

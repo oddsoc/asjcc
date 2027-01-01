@@ -40,9 +40,10 @@ pub struct Block {
 pub enum Flow {
     Next,
     Label(usize),
-    // Ends a block, with everywhere it can jump to and whether it can also
+    // These end a block, with everywhere they can jump to. Only the second can also
     // carry on with what comes next.
-    Jump(Vec<usize>, bool),
+    Jump(Vec<usize>),
+    Branch(Vec<usize>),
 }
 
 // Splits a function into blocks, the first of which is where it starts.
@@ -54,7 +55,7 @@ pub fn find_blocks(ops: &[Flow]) -> Vec<Block> {
     for (pos, op) in ops.iter().enumerate() {
         let end = match op {
             Flow::Next => continue,
-            Flow::Jump(..) => pos + 1,
+            Flow::Jump(_) | Flow::Branch(_) => pos + 1,
             Flow::Label(_) => pos,
         };
         if start < end {
@@ -78,9 +79,8 @@ pub fn find_blocks(ops: &[Flow]) -> Vec<Block> {
 
     for idx in 0..blocks.len() {
         let (targets, falls_through) = match &ops[blocks[idx].ops.end - 1] {
-            Flow::Jump(targets, falls_through) => {
-                (targets.as_slice(), *falls_through)
-            }
+            Flow::Jump(targets) => (targets.as_slice(), false),
+            Flow::Branch(targets) => (targets.as_slice(), true),
             _ => (&[][..], true),
         };
         let mut succs: Vec<usize> =

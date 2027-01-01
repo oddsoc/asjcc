@@ -21,7 +21,7 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
-use crate::air::{AirArena, AirId};
+use crate::air::LabelId;
 use crate::types::{TypeRef, is_signed};
 
 // A jump table needs this many cases to be worthwhile, and no more than this
@@ -45,24 +45,19 @@ pub enum Step {
 
 // Works out how to find the case for a value of some type.
 pub fn plan(
-    air: &AirArena,
     ty: &TypeRef,
-    cases: &[(u64, AirId)],
-    default: AirId,
-    next_label: &mut usize,
+    cases: &[(u64, LabelId)],
+    default: LabelId,
+    next_label: &mut LabelId,
 ) -> Vec<Step> {
-    let label = |id: AirId| air.label(id).unwrap();
-    let mut cases: Vec<(u64, usize)> = cases
-        .iter()
-        .map(|(value, id)| (*value, label(*id)))
-        .collect();
+    let mut cases = cases.to_vec();
     // This puts them in order whether they're signed or not.
     let bias = (is_signed(ty) as u64) << 63;
     cases.sort_by_key(|(value, _)| value ^ bias);
 
     let groups = group_cases(&cases);
     let mut planner = Planner {
-        default: label(default),
+        default,
         next_label,
         steps: Vec::new(),
     };

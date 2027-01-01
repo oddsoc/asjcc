@@ -25,7 +25,7 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fmt::{Display, Formatter, Result, Write};
 
-use crate::air::{AtomicOp, CapabilityOp};
+use crate::air::CapabilityOp;
 use crate::asm::dwarf::Machine;
 use crate::asm::syntax::{
     finish, fmt_symbol, fp_suffix, symbol_name, write_function, write_program,
@@ -221,7 +221,7 @@ fn fmt_atomic(op: AtomicOp, size: usize) -> String {
             code.push_str("bne a3, a2, 2f\n");
             "a1"
         }
-        _ => "a1",
+        AtomicOp::Exchange => "a1",
     };
     let mv = if size == 16 { "ymv" } else { "mv" };
     code.push_str(&format!(
@@ -244,10 +244,9 @@ fn fmt_small_atomic(op: AtomicOp, size: usize) -> String {
     if op == AtomicOp::CompareExchange {
         code.push_str("and a7, a6, a5\nbne a7, a2, 2f\n");
     }
-    code.push_str(if op == AtomicOp::Add {
-        "add a7, a6, a1\nxor a7, a7, a6\n"
-    } else {
-        "xor a7, a1, a6\n"
+    code.push_str(match op {
+        AtomicOp::Add => "add a7, a6, a1\nxor a7, a7, a6\n",
+        AtomicOp::Exchange | AtomicOp::CompareExchange => "xor a7, a1, a6\n",
     });
     code.push_str(
         "and a7, a7, a5\nxor a7, a7, a6\nsc.w.aqrl a7, a7, (a3)\n\
@@ -433,7 +432,9 @@ fn fmt_op(op: &Op) -> String {
         }
         Op::TailCall(Callee::Reg(reg), _) => format!("jr {reg}"),
         Op::Atomic(op, size) => fmt_atomic(*op, *size),
-        Op::Fence(before, after) => format!("fence {before}, {after}"),
+        Op::Fence(Fence::Full) => "fence rw, rw".to_string(),
+        Op::Fence(Fence::Acquire) => "fence r, rw".to_string(),
+        Op::Fence(Fence::Release) => "fence rw, w".to_string(),
         Op::Jump(label) => format!("j .L{label}"),
         Op::JumpReg(reg, _) => format!("jr {reg}"),
         Op::Branch {

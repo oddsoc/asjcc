@@ -23,7 +23,7 @@
 
 // What going from AIR to instructions has in common, whatever they are.
 
-use crate::air::{self, Air, AirArena, AirId, Op};
+use crate::air::{self, Air, AirArena, AirId, LabelId, Op};
 use crate::ast::BinaryOp;
 use crate::debug::{DebugInfo, Line, Storage};
 use crate::mir::addressing::{Variables, as_compare_and_jump};
@@ -46,7 +46,7 @@ pub trait Lower<'a> {
 
     fn function(&mut self, function: &air::Function) -> Self::Function;
     fn op(&mut self, op: &Op);
-    fn emit_label(&mut self, label: usize);
+    fn emit_label(&mut self, label: LabelId);
     fn emit_line(&mut self, line: Line);
     // Keeps a variable in memory, and returns its offset from the frame pointer.
     fn place_in_memory(
@@ -64,11 +64,7 @@ pub trait Lower<'a> {
         lhs: AirId,
         rhs: AirId,
     ) -> Self::Test;
-    fn jump_when(&mut self, test: Self::Test, when: bool, label: AirId);
-
-    fn label(&self, id: AirId) -> usize {
-        self.air().label(id).unwrap()
-    }
+    fn jump_when(&mut self, test: Self::Test, when: bool, label: LabelId);
 
     fn operand_type(&self, id: AirId) -> TypeRef {
         self.air().operand_type(id)
@@ -150,16 +146,13 @@ pub trait Lower<'a> {
     // Everything in the program, including what had to be added.
     fn objects(&mut self) -> Vec<Object<Self::Function>> {
         let air = self.air();
-        let mut objects = Vec::with_capacity(air.top_level.len());
-        for id in &air.top_level {
-            objects.push(match &air[*id] {
-                Air::Object(air::Object::Function(function)) => {
+        let mut objects = Vec::with_capacity(air.objects.len());
+        for object in &air.objects {
+            objects.push(match object {
+                air::Object::Function(function) => {
                     Object::Function(self.function(function))
                 }
-                Air::Object(air::Object::Data(data)) => {
-                    Object::Data(Data::new(air, data))
-                }
-                _ => unreachable!(),
+                air::Object::Data(data) => Object::Data(Data::new(air, data)),
             });
         }
         objects.extend(std::mem::take(self.tables()).into_objects());

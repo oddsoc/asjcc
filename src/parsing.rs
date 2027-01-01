@@ -21,7 +21,6 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
-use std::cell::Cell;
 use std::collections::HashMap;
 
 use crate::abi::abi;
@@ -104,11 +103,17 @@ pub struct Parser<'buf, 'sym> {
     arena: AstArena<'buf>,
     symtab: &'sym mut SymTab,
     errors: Vec<Error>,
-    // The undeclared names which don't need to be reported again, and whether that's
-    // so for the rest of the file rather than only for this declaration.
-    undeclared: HashMap<String, bool>,
+    // The undeclared names which don't need to be reported again.
+    undeclared: HashMap<String, Silenced>,
     // How many lengths have been given as *.
     nr_unspecified: usize,
+}
+
+// How much of the file an undeclared name isn't reported in again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Silenced {
+    ThisDeclaration,
+    WholeFile,
 }
 
 // Attributes which change what a program does.
@@ -410,7 +415,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         let mut prog: Vec<AstId> = vec![];
 
         while !self.eof() {
-            self.undeclared.retain(|_, is_global| *is_global);
+            self.undeclared
+                .retain(|_, until| *until == Silenced::WholeFile);
             let start = self.start();
             let result = self
                 .external_declaration()
@@ -538,13 +544,12 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         type_spec: AstId,
         declares: Declares,
     ) -> Result<AstId, Error> {
-        // Each one's expression, its length, and whether that's variable.
-        let mut dimensions = Vec::new();
+        let mut lengths = Vec::new();
         let mut qualifiers = 0;
 
         while accept!(self, Tag::LeftBracket) {
             // A parameter is really a pointer, which these are about.
-            if declares.is_parameter() && dimensions.is_empty() {
+            if declares.is_parameter() && lengths.is_empty() {
                 let mut is_static = false;
                 loop {
                     if accept!(self, Tag::Static) {
@@ -571,28 +576,26 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 && peek!(self, Tag::Asterisk)
                 && peek2!(self, Tag::RightBracket);
 
-            dimensions.push(if accept!(self, Tag::RightBracket) {
-                (None, 0, false)
+            lengths.push(if accept!(self, Tag::RightBracket) {
+                ArrayLength::FromInitialiser(0)
             } else if is_unspecified {
                 expect!(self, Tag::Asterisk);
                 expect!(self, Tag::RightBracket);
                 self.nr_unspecified += 1;
-                (None, 0, true)
+                ArrayLength::Unspecified
             } else {
                 let nr_unspecified = self.nr_unspecified;
-                let (dimension, len, is_variable) = self.dimension(declares)?;
+                let length = self.array_length(declares)?;
                 if self.nr_unspecified != nr_unspecified {
-                    self.arena.unspecified_dimensions.insert(dimension);
+                    self.arena.unspecified_lengths.extend(length.expr());
                 }
                 expect!(self, Tag::RightBracket);
-                (Some(dimension), len, is_variable)
+                length
             });
         }
 
         let mut elem_type_spec = type_spec;
-        for (idx, (dimension, len, is_variable)) in
-            dimensions.into_iter().enumerate().rev()
-        {
+        for (idx, length) in lengths.into_iter().enumerate().rev() {
             if idx == 0 && qualifiers != 0 {
                 let pointer = self.alloc(AstKind::Pointer {
                     base_type_spec: elem_type_spec,
@@ -602,28 +605,24 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
             elem_type_spec = self.alloc(AstKind::Array {
                 type_spec: elem_type_spec,
-                dimension,
-                len: Cell::new(len),
-                is_variable,
+                length,
             });
-            self.arena.has_variable_lengths |= is_variable;
+            self.arena.has_variable_lengths |= length.is_variable();
         }
 
         Ok(elem_type_spec)
     }
 
-    // Reads the length of an array, giving its expression, its value or 0 if that's
-    // not known, and whether it's variable. C has a narrower idea of what's constant
-    // than whether the value is known.
-    fn dimension(
+    // C has a narrower idea of what's constant than whether the value is known.
+    fn array_length(
         &mut self,
         declares: Declares,
-    ) -> Result<(AstId, usize, bool), Error> {
+    ) -> Result<ArrayLength, Error> {
         let start = self.snapshot();
         let expr = self.assignment_expr()?;
         let is_standard =
             eval_while_parsing(&mut self.arena, self.symtab, expr)?;
-        let len = Self::array_dimension(&self.arena, expr)?;
+        let value = Self::length_value(&self.arena, expr)?;
 
         let is_static = matches!(
             declares.storage_class(),
@@ -633,13 +632,13 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         let is_type_name = declares == Declares::TypeName;
         let can_vary = declares != Declares::Member && is_local && !is_static;
 
-        if let Some(len) = len
+        if let Some(value) = value
             && (is_standard || !can_vary)
         {
             if !is_standard && !is_type_name {
                 self.warn_not_standard(expr);
             }
-            return Ok((expr, len, false));
+            return Ok(ArrayLength::Constant { expr, value });
         }
         // The size of a type name might not be used.
         if declares == Declares::Member || !(is_local || is_type_name) {
@@ -648,7 +647,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
         // Trying to evaluate it has changed it.
         self.restore_state(start);
-        Ok((self.assignment_expr()?, len.unwrap_or(0), true))
+        let expr = self.assignment_expr()?;
+        Ok(ArrayLength::Variable { expr, value })
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
@@ -726,7 +726,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     fn skip_declarator(&mut self, declares: Declares) -> Result<(), Error> {
         let scope = self.state.scope;
         self.open_scope(ScopeKind::Block);
-        let tmp_type_spec = self.alloc(AstKind::Void);
+        let tmp_type_spec = self.alloc_typed(AstKind::BasicType, void_type());
         let without_symbols = self.state.without_symbols;
         self.state.without_symbols = true;
         self.declarator(tmp_type_spec, declares)?;
@@ -824,7 +824,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         Ok((type_spec, specs))
     }
 
-    fn array_dimension(
+    fn length_value(
         arena: &AstArena,
         expr: AstId,
     ) -> Result<Option<usize>, Error> {
@@ -851,6 +851,11 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         matches!(&self.arena[type_spec].kind, AstKind::Function { .. })
     }
 
+    fn is_void(&self, type_spec: AstId) -> bool {
+        matches!(&self.arena[type_spec].kind, AstKind::BasicType)
+            && is_void_type(&self.arena[type_spec].ty)
+    }
+
     fn is_struct(&self, type_spec: AstId) -> bool {
         matches!(&self.arena[type_spec].kind, AstKind::Struct { .. })
     }
@@ -859,8 +864,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         matches!(
             &self.arena[type_spec].kind,
             AstKind::Array {
-                dimension: None,
-                is_variable: false,
+                length: ArrayLength::FromInitialiser(_),
                 ..
             }
         )
@@ -871,27 +875,28 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     fn fixed_type_spec(&mut self, type_spec: AstId) -> Result<AstId, Error> {
         let AstKind::Array {
             type_spec: elem,
-            dimension,
-            len,
-            is_variable,
-        } = &self.arena[type_spec].kind
+            length,
+        } = self.arena[type_spec].kind
         else {
             return Ok(type_spec);
         };
-        let (elem, dimension) = (*elem, *dimension);
-        let (len, is_variable) = (len.clone(), *is_variable);
 
-        if is_variable {
-            match dimension {
-                Some(dimension) if len.get() > 0 => {
-                    self.warn_not_standard(dimension);
-                }
-                _ => return Err(self.error_at_next(VariableLengthInitialiser)),
+        let fixed_length = match length {
+            ArrayLength::Variable {
+                expr,
+                value: Some(value),
+            } if value > 0 => {
+                self.warn_not_standard(expr);
+                ArrayLength::Constant { expr, value }
             }
-        }
+            _ if length.is_variable() => {
+                return Err(self.error_at_next(VariableLengthInitialiser));
+            }
+            _ => length,
+        };
 
         let fixed_elem = self.fixed_type_spec(elem)?;
-        if !is_variable && fixed_elem == elem {
+        if !length.is_variable() && fixed_elem == elem {
             return Ok(type_spec);
         }
 
@@ -899,9 +904,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         let node = self.arena.alloc_clone(type_spec);
         self.arena[node].kind = AstKind::Array {
             type_spec: fixed_elem,
-            dimension,
-            len,
-            is_variable: false,
+            length: fixed_length,
         };
         Ok(node)
     }
@@ -914,46 +917,39 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             return type_spec;
         }
 
-        let length = self.symtab.visible_decls(FILE_SCOPE, sym).find_map(|s| {
+        let known = self.symtab.visible_decls(FILE_SCOPE, sym).find_map(|s| {
             let AstKind::Variable { type_spec, .. } =
                 self.arena[self.symtab[s].node?].kind
             else {
                 return None;
             };
-            match &self.arena[type_spec].kind {
+            match self.arena[type_spec].kind {
                 AstKind::Array {
-                    dimension: Some(dimension),
-                    len,
-                    is_variable: false,
+                    length: length @ ArrayLength::Constant { .. },
                     ..
-                } => Some((*dimension, len.get())),
+                } => Some(length),
                 _ => None,
             }
         });
-        let Some((length, value)) = length else {
+        let Some(known) = known else {
             return type_spec;
         };
 
         let node = self.arena.alloc_clone(type_spec);
-        if let AstKind::Array { dimension, len, .. } =
-            &mut self.arena[node].kind
-        {
-            *dimension = Some(length);
-            len.set(value);
+        if let AstKind::Array { length, .. } = &mut self.arena[node].kind {
+            *length = known;
         }
         node
     }
 
     // Gives an array a length if it wasn't declared with one.
-    fn set_length(&self, type_spec: AstId, new_len: usize) {
+    fn set_length(&mut self, type_spec: AstId, new_len: usize) {
         if let AstKind::Array {
-            dimension: None,
-            is_variable: false,
-            len,
+            length: ArrayLength::FromInitialiser(len),
             ..
-        } = &self.arena[type_spec].kind
+        } = &mut self.arena[type_spec].kind
         {
-            len.set(new_len);
+            *len = new_len;
         }
     }
 
@@ -983,12 +979,16 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         type_spec: AstId,
     ) -> Result<Option<usize>, Error> {
         match &self.arena[type_spec].kind {
-            AstKind::Array { dimension, len, .. } => {
-                Ok(dimension.map(|_| len.get()))
-            }
+            AstKind::Array { length, .. } => Ok(match length {
+                ArrayLength::Constant { value, .. } => Some(*value),
+                ArrayLength::Variable { value, .. } => value.or(Some(0)),
+                ArrayLength::FromInitialiser(_) | ArrayLength::Unspecified => {
+                    None
+                }
+            }),
             AstKind::Struct { def, .. } => {
                 let len = self.named_members(def).count();
-                Ok(Some(if def.is_union { len.min(1) } else { len }))
+                Ok(Some(if def.is_union() { len.min(1) } else { len }))
             }
             _ => unreachable!(),
         }
@@ -1480,20 +1480,20 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
     // The type which some specifiers stand for, whatever order they're in.
     fn normalise_type_spec(&mut self, specs: &[Tag]) -> Result<AstId, Error> {
-        let (kind, ty) = match specs {
-            [Tag::Void] => (AstKind::Void, void_type()),
-            [Tag::_Bool] => (AstKind::Int, bool_type()),
-            [Tag::Float] => (AstKind::Double, float_type()),
-            [Tag::VaList] => (AstKind::VaList, (abi().va_list_type)()),
+        let ty = match specs {
+            [Tag::Void] => void_type(),
+            [Tag::_Bool] => bool_type(),
+            [Tag::Float] => float_type(),
+            [Tag::VaList] => (abi().va_list_type)(),
             _ => {
                 Self::combined_type(specs).ok_or(error(InvalidTypeSpecifier))?
             }
         };
 
-        Ok(self.alloc_typed(kind, ty))
+        Ok(self.alloc_typed(AstKind::BasicType, ty))
     }
 
-    fn combined_type(specs: &[Tag]) -> Option<(AstKind, TypeRef)> {
+    fn combined_type(specs: &[Tag]) -> Option<TypeRef> {
         if specs.contains(&Tag::_Complex) {
             let part_ty = match specs.len() {
                 2 if specs.contains(&Tag::Float) => float_type(),
@@ -1505,7 +1505,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 }
                 _ => return None,
             };
-            return Some((AstKind::Double, complex_type(&part_ty)));
+            return Some(complex_type(&part_ty));
         }
 
         let count = |tag: Tag| specs.iter().filter(|t| **t == tag).count();
@@ -1529,26 +1529,20 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         }
 
         Some(match (base, nr_longs, sign) {
-            (None, 0, _) => (AstKind::Int, int_type(is_signed)),
-            (None, 1, _) => (AstKind::Int, long_type(is_signed)),
-            (None, 2, _) => (AstKind::Int, long_long_type(is_signed)),
-            (Some(Tag::Short), 0, _) => (AstKind::Int, short_type(is_signed)),
+            (None, 0, _) => int_type(is_signed),
+            (None, 1, _) => long_type(is_signed),
+            (None, 2, _) => long_long_type(is_signed),
+            (Some(Tag::Short), 0, _) => short_type(is_signed),
             _ if nr_ints > 0 => return None,
             (Some(Tag::IntCap), 0, _) if abi().has_capabilities() => {
-                (AstKind::Int, intcap_type(is_signed))
+                intcap_type(is_signed)
             }
             // Plain char is a distinct type from both signed and unsigned char.
-            (Some(Tag::Char), 0, None) => (AstKind::Char, char_type()),
-            (Some(Tag::Char), 0, Some(true)) => {
-                (AstKind::Char, signed_char_type())
-            }
-            (Some(Tag::Char), 0, Some(false)) => {
-                (AstKind::Char, unsigned_char_type())
-            }
-            (Some(Tag::Double), 0, None) => (AstKind::Double, double_type()),
-            (Some(Tag::Double), 1, None) => {
-                (AstKind::Double, long_double_type())
-            }
+            (Some(Tag::Char), 0, None) => char_type(),
+            (Some(Tag::Char), 0, Some(true)) => signed_char_type(),
+            (Some(Tag::Char), 0, Some(false)) => unsigned_char_type(),
+            (Some(Tag::Double), 0, None) => double_type(),
+            (Some(Tag::Double), 1, None) => long_double_type(),
             _ => return None,
         })
     }
@@ -1739,10 +1733,12 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
     fn struct_specifier(&mut self, is_first: bool) -> Result<AstId, Error> {
-        let is_union = accept!(self, Tag::Union);
-        if !is_union {
+        let kind = if accept!(self, Tag::Union) {
+            StructKind::Union
+        } else {
             expect!(self, Tag::Struct);
-        }
+            StructKind::Struct
+        };
         let mut attributes = self.attributes()?;
 
         let tag = self.optional_tag()?;
@@ -1765,16 +1761,15 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 let def = match visible {
                     Some(TagDef::Struct(def)) => Some(def),
                     Some(TagDef::Enum(_)) => None,
-                    None => {
-                        self.symtab.declare_struct_tag(scope, name, is_union)
-                    }
+                    None => self.symtab.declare_struct_tag(scope, name, kind),
                 };
+                let def = def.filter(|def| def.kind == kind);
                 def.ok_or(error_at(
                     tag.loc,
                     TypeCheckingError::TagKindMismatch,
                 ))?
             }
-            None => StructRef::new(StructType::new(None, is_union)),
+            None => StructRef::new(StructType::new(None, kind)),
         };
 
         let members = if is_definition {
@@ -1809,8 +1804,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         Ok(self.alloc(AstKind::Struct {
             tag,
             def,
-            is_union,
             members,
+            alignment: 0,
         }))
     }
 
@@ -1861,7 +1856,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             }
         };
 
-        Ok(self.alloc_typed(AstKind::Enum, ty))
+        Ok(self.alloc_typed(AstKind::BasicType, ty))
     }
 
     // Returns the name and value of each enumerator.
@@ -2148,24 +2143,59 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 self.align_symbol(*sym, attributes.alignment);
                 return Ok(());
             }
-            AstKind::Typedef { type_spec, .. } => {
-                // This is the only name which the struct has.
-                if let AstKind::Struct {
-                    tag: None,
-                    members: Some(_),
-                    def,
-                    ..
-                } = &self.arena[*type_spec].kind
-                {
-                    def.name_alignment.set(attributes.alignment);
+            AstKind::Typedef {
+                name,
+                type_spec,
+                previous,
+            } => {
+                let (name, type_spec) = (*name, *type_spec);
+                if self.is_struct(type_spec) {
+                    // If it's repeated, the strictest of them is used.
+                    let previous = previous.map_or(0, |id| self.asked_for(id));
+                    let alignment = attributes.alignment.max(previous);
+                    self.align_typedef(name, type_spec, alignment);
                     return Ok(());
                 }
-                *type_spec
+                type_spec
             }
             _ => decl,
         };
 
         self.expect_natural(type_spec, attributes.alignment, &token)
+    }
+
+    // The alignment which a typedef of a struct asked for, or zero.
+    fn asked_for(&self, type_spec: AstId) -> usize {
+        match self.arena[type_spec].kind {
+            AstKind::Struct { alignment, .. } => alignment,
+            _ => 0,
+        }
+    }
+
+    // Gives an alignment to what a typedef of a struct stands for. The struct can
+    // have other names, which this doesn't change.
+    fn align_typedef(
+        &mut self,
+        name: Token,
+        type_spec: AstId,
+        new_alignment: usize,
+    ) {
+        let name = name.as_str(self.buf);
+        let sym = self.symtab.current_scope_decl(self.state.scope, name);
+        let Some(sym) = sym.filter(|_| new_alignment > 0) else {
+            return;
+        };
+
+        let node = self.arena.alloc_clone(type_spec);
+        self.arena[node].ty = undefined_type();
+        if let AstKind::Struct {
+            members, alignment, ..
+        } = &mut self.arena[node].kind
+        {
+            *members = None;
+            *alignment = new_alignment;
+        }
+        self.symtab[sym].node = Some(node);
     }
 
     // The only alignment which can be asked for is what the type already has.
@@ -2483,7 +2513,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         // The void can also come from a typedef.
         if let [param] = params[..]
             && !is_variadic
-            && matches!(self.arena[param].kind, AstKind::Void)
+            && self.is_void(param)
         {
             if is_register || self.arena[param].qualifiers != 0 {
                 return Err(Self::error_at_token(start, QualifiedVoidParam));
@@ -2511,7 +2541,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         loop {
             let name = expect!(self, Tag::Identifier);
             // The type is replaced once it's known.
-            let type_spec = self.alloc(AstKind::Int);
+            let type_spec =
+                self.alloc_typed(AstKind::BasicType, int_type(true));
             params.push(self.alloc(AstKind::Parameter {
                 name,
                 sym: None,
@@ -2804,7 +2835,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         // Only one member of a union can be initialised.
         let is_union = matches!(
             &self.arena[type_spec].kind,
-            AstKind::Struct { def, .. } if def.is_union
+            AstKind::Struct { def, .. } if def.is_union()
         );
         if is_union {
             let others = ci.initialisers.extract_if(.., |e| e.index != index);
@@ -2936,7 +2967,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             return None;
         };
         let elem = &self.arena[*type_spec];
-        matches!(elem.kind, AstKind::Char | AstKind::Int | AstKind::Enum)
+        (matches!(elem.kind, AstKind::BasicType) && is_int_type(&elem.ty))
             .then(|| elem.ty.clone())
     }
 
@@ -3920,7 +3951,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
         let address = self.alloc(AstKind::AddrOf { expr: member });
         self.arena.offsets.insert(address);
-        let type_spec = self.alloc_typed(AstKind::Int, long_type(false));
+        let type_spec = self.alloc_typed(AstKind::BasicType, long_type(false));
 
         Ok(AstKind::Cast {
             type_spec: Some(type_spec),
@@ -4170,7 +4201,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
     // There aren't any constants with types like these, so it's converted from an
     // int.
     fn const_small(&mut self, value: i32, ty: TypeRef) -> AstId {
-        let type_spec = self.alloc_typed(AstKind::Int, ty);
+        let type_spec = self.alloc_typed(AstKind::BasicType, ty);
         let expr = self.alloc(AstKind::ConstInt(value));
         self.alloc(AstKind::Cast {
             type_spec: Some(type_spec),

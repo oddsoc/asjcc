@@ -21,7 +21,7 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
-use crate::air::{AtomicOp, CapabilityOp};
+use crate::air::CapabilityOp;
 pub use crate::mir::regalloc::Pseudo;
 use crate::mir::{code, data};
 
@@ -214,6 +214,26 @@ pub enum Callee {
     Reg(Reg),
 }
 
+// These all give the old value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AtomicOp {
+    Exchange,
+    Add,
+    // Only stores the value if the old one is what's expected.
+    CompareExchange,
+}
+
+// What's kept in order by a fence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Fence {
+    // Everything before it with everything after it.
+    Full,
+    // Loads before it with everything after it.
+    Acquire,
+    // Everything before it with stores after it.
+    Release,
+}
+
 // The destination always comes first. The sizes are in bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Op {
@@ -297,8 +317,7 @@ pub enum Op {
     // Uses the registers above, with the size of what's in memory. The rest of the
     // ones for arguments are used while doing so.
     Atomic(AtomicOp, usize),
-    // The kinds of access which have to be before it, and after it.
-    Fence(&'static str, &'static str),
+    Fence(Fence),
     // The registers are the ones which hold arguments. If the target gives
     // functions a capability for those on the stack, this also has their size.
     Call(Callee, Vec<Reg>, Option<usize>),
@@ -428,8 +447,6 @@ pub struct Function {
     // Whether it uses the capability for its arguments on the stack.
     pub has_args_ptr: bool,
     pub alignment: usize,
-    // How much of the stack a saved integer register needs.
-    pub word: usize,
     // The registers to put back at the end, and where they're kept.
     pub saved: Vec<(Reg, i64)>,
     // Labels after calls to setjmp and others like it, which any call after them could

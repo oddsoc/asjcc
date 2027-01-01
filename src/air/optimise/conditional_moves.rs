@@ -185,7 +185,7 @@ impl Chooser<'_> {
             };
             let [Some(on_true), Some(on_false)] = labels.map(|from| {
                 srcs.iter()
-                    .find(|(label, _)| self.code.air.label(*label) == from)
+                    .find(|(label, _)| Some(*label) == from)
                     .map(|(_, src)| *src)
             }) else {
                 return None;
@@ -252,11 +252,11 @@ impl Chooser<'_> {
         else {
             return None;
         };
-        let (expr, when, label) = (*expr, *when, self.code.air.label(*label));
+        let (expr, when, label) = (*expr, *when, *label);
         let [a, b] = self.code.blocks[branch].succs[..] else {
             return None;
         };
-        let (target, next) = if self.code.label(a) == label {
+        let (target, next) = if self.code.label(a) == Some(label) {
             (a, b)
         } else {
             (b, a)
@@ -334,9 +334,7 @@ impl Chooser<'_> {
             let choice = self.code.air.new_op(choice);
             self.code.contents[branch].push(choice);
 
-            srcs.retain(|(label, _)| {
-                !old_labels.contains(&self.code.air.label(*label))
-            });
+            srcs.retain(|(label, _)| !old_labels.contains(&Some(*label)));
             srcs.push((from, value));
             self.code.air[phi] = Air::Op(Op::Phi { srcs, dst });
         }

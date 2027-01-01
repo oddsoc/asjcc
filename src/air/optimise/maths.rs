@@ -26,7 +26,7 @@
 
 use std::collections::HashSet;
 
-use crate::air::inline::called_name;
+use super::inline::called_name;
 use crate::air::*;
 use crate::ast::BinaryOp;
 
@@ -53,7 +53,6 @@ impl Replacer<'_> {
     // Adds something which does the same as a call, if it's to one of these.
     fn replace(&mut self, id: AirId, body: &mut Vec<AirId>) -> bool {
         let Some(Op::Call {
-            ty,
             func,
             args,
             dst: Some(dst),
@@ -71,7 +70,8 @@ impl Replacer<'_> {
         let &[src] = &args[..] else {
             return false;
         };
-        if !is_unqualified_match(ty, &instruction_ty)
+        let dst = *dst;
+        if !is_unqualified_match(&self.air.operand_type(dst), &instruction_ty)
             || !is_unqualified_match(
                 &self.air.operand_type(src),
                 &instruction_ty,
@@ -80,7 +80,6 @@ impl Replacer<'_> {
             return false;
         }
 
-        let dst = *dst;
         let result = self.air.new_op(Op::Unary { op, src, dst });
         if op != UnaryOp::SquareRoot || !self.sets_errno {
             body.push(result);
@@ -112,20 +111,18 @@ impl Replacer<'_> {
             }),
             result,
             self.air.new_op(Op::Jump(end)),
-            call,
+            self.air.place_label(call),
             id,
-            end,
+            self.air.place_label(end),
         ]);
         true
     }
 }
 
-pub fn run(stage: &mut AirStage, sets_errno: bool) {
-    let air = &mut stage.air;
+pub fn run(air: &mut AirArena, sets_errno: bool) {
     let defined: HashSet<String> = air
-        .top_level
-        .iter()
-        .filter_map(|id| Some(air.function(*id)?.name.clone()))
+        .functions()
+        .map(|function| function.name.clone())
         .collect();
 
     air.update_functions(|air, _, body| {

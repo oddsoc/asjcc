@@ -27,6 +27,20 @@ SAME(float _Complex, narrow)
 SAME(double _Complex, normal)
 SAME(long double _Complex, wide)
 
+long by_name(int a, int b, int c, int d, int e, int f, int g, aligned_big h) {
+    return g + h.v[0] + h.v[1] + h.v[2];
+}
+
+long by_name_variadic(int n, ...) {
+    va_list args;
+    va_start(args, n);
+    for (int i = 0; i < 6; i++) va_arg(args, int);
+    aligned_big a = va_arg(args, aligned_big);
+    int last = va_arg(args, int);
+    va_end(args);
+    return a.v[0] + a.v[1] + a.v[2] + last;
+}
+
 double many(struct mixed a, struct pointer b, struct bytes c, struct big d,
             struct mixed e, struct bytes f, struct aligned g, struct floats h) {
     return a.d + a.s + *b.p + b.f + c.v[0] + c.v[10] + d.v[2] + e.d + e.s

@@ -45,24 +45,32 @@ fn is_plain_int(ty: &TypeRef) -> bool {
 }
 
 impl<'a> AirGenerator<'a> {
-    fn atomic(
+    // Loads something which there's an instruction for.
+    fn load_unit(
         &mut self,
-        op: AtomicOp,
-        ty: &TypeRef,
+        unit: &TypeRef,
         ptr: AirId,
-        value: Option<AirId>,
-        expected: Option<AirId>,
         order: MemoryOrder,
     ) -> AirId {
-        let dst = self.tmp_var(ty.clone());
-        self.emit_op(Op::Atomic {
+        let dst = self.tmp_var(unit.clone());
+        self.emit_op(Op::AtomicLoad { ptr, order, dst });
+        dst
+    }
+
+    // Changes something which there's an instruction for, and returns the old value.
+    fn update_unit(
+        &mut self,
+        op: UpdateOp,
+        unit: &TypeRef,
+        ptr: AirId,
+        value: AirId,
+    ) -> AirId {
+        let dst = self.tmp_var(unit.clone());
+        self.emit_op(Op::AtomicUpdate {
             op,
-            ty: ty.clone(),
             ptr,
             value,
-            expected,
-            order,
-            dst: (op != AtomicOp::Store).then_some(dst),
+            dst,
         });
         dst
     }
@@ -131,8 +139,7 @@ impl<'a> AirGenerator<'a> {
     ) -> AirId {
         let ty = &unqualified_type(ty);
         if let Some(unit) = &unit_type(ty) {
-            let op = AtomicOp::Load;
-            let bits = self.atomic(op, unit, ptr, None, None, order);
+            let bits = self.load_unit(unit, ptr, order);
             return self.object_value(bits, ty, unit);
         }
 
@@ -151,9 +158,8 @@ impl<'a> AirGenerator<'a> {
     ) {
         let ty = &unqualified_type(ty);
         if let Some(unit) = &unit_type(ty) {
-            let bits = self.unit_value(value, ty, unit);
-            let op = AtomicOp::Store;
-            self.atomic(op, unit, ptr, Some(bits), None, order);
+            let value = self.unit_value(value, ty, unit);
+            self.emit_op(Op::AtomicStore { ptr, value, order });
             return;
         }
 
@@ -172,8 +178,7 @@ impl<'a> AirGenerator<'a> {
     ) -> AirId {
         if let Some(unit) = &unit_type(ty) {
             let bits = self.unit_value(value, ty, unit);
-            let op = AtomicOp::Exchange;
-            let old = self.atomic(op, unit, ptr, Some(bits), None, order);
+            let old = self.update_unit(UpdateOp::Exchange, unit, ptr, bits);
             return self.object_value(old, ty, unit);
         }
 
@@ -195,14 +200,13 @@ impl<'a> AirGenerator<'a> {
         expected: AirId,
         value: AirId,
     ) -> (AirId, AirId) {
-        let seen = self.atomic(
-            AtomicOp::CompareExchange,
-            unit,
+        let seen = self.tmp_var(unit.clone());
+        self.emit_op(Op::CompareExchange {
             ptr,
-            Some(value),
-            Some(expected),
-            MemoryOrder::SeqCst,
-        );
+            value,
+            expected,
+            dst: seen,
+        });
         let is_capability = abi().has_capabilities()
             && (is_pointer_type(unit) || is_intcap_type(unit));
         let is_same = if is_capability {
@@ -240,7 +244,7 @@ impl<'a> AirGenerator<'a> {
         self.jump_when(is_same, true, end);
         let src = self.object_value(seen, ty, unit);
         self.store(ty, src, expected_ptr);
-        self.emit(end);
+        self.emit_label(end);
         self.cast(&int_type(true), &bool_type(), is_same)
     }
 
@@ -262,16 +266,16 @@ impl<'a> AirGenerator<'a> {
             let args = [ptr, old_address];
             let name = "__atomic_load";
             self.call_libatomic(name, ty, &args, &[order], void_type());
-            self.emit(retry);
+            self.emit_label(retry);
             let new = change(self, old);
             let is_done = self.compare_exchange(ptr, ty, old_address, new);
             self.jump_when(is_done, false, retry);
             return (old, new);
         };
 
-        let loaded = self.atomic(AtomicOp::Load, unit, ptr, None, None, order);
+        let loaded = self.load_unit(unit, ptr, order);
         let bits = self.copy_of(unit, loaded);
-        self.emit(retry);
+        self.emit_label(retry);
         let expected = self.copy_of(unit, bits);
         let old = self.object_value(expected, ty, unit);
         let new = change(self, old);
@@ -299,8 +303,7 @@ impl<'a> AirGenerator<'a> {
             by = self.unary(UnaryOp::Negate, &wide_ty, by);
         }
         let by = self.cast(&wide_ty, ty, by);
-        let order = MemoryOrder::SeqCst;
-        self.atomic(AtomicOp::Add, ty, ptr, Some(by), None, order)
+        self.update_unit(UpdateOp::Add, ty, ptr, by)
     }
 
     // Adds or subtracts one, and returns the old value and the new one.

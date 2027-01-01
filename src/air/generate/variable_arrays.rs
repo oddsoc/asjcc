@@ -56,11 +56,11 @@ impl AirGenerator<'_> {
         match self.ast[type_spec].kind {
             AstKind::Array {
                 type_spec: elem,
-                dimension,
-                is_variable,
-                ..
+                length,
             } => {
-                if let Some(dimension) = dimension.filter(|_| is_variable)
+                if let ArrayLength::Variable {
+                    expr: dimension, ..
+                } = length
                     && !self.typedef_lengths.contains(&dimension)
                 {
                     let value = self.expr_and_convert(dimension);
@@ -87,12 +87,8 @@ impl AirGenerator<'_> {
         let mut next = self.ast.variable_type(type_spec);
         while let Some(id) = next {
             let inner = match self.ast[id].kind {
-                AstKind::Array {
-                    type_spec,
-                    dimension,
-                    ..
-                } => {
-                    self.typedef_lengths.extend(dimension);
+                AstKind::Array { type_spec, length } => {
+                    self.typedef_lengths.extend(length.expr());
                     type_spec
                 }
                 AstKind::Pointer { base_type_spec } => base_type_spec,

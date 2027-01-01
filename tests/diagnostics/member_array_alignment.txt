@@ -1,0 +1,5 @@
+tests/diagnostics/member_array_alignment.c:6:12: error: the size of an array's elements has to be a multiple of their alignment
+ 4 │      struct tagged a[2];
+ 5 │      wide *b[2];
+ 6 │      wide c[2];
+   │             ^

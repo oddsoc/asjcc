@@ -58,7 +58,7 @@ fn add_parts(ty: &TypeRef, off: usize, parts: &mut Vec<Part>) -> bool {
         TypeKind::Array(len) => add_elements(*len),
         TypeKind::Complex => add_elements(2),
         TypeKind::Struct(def) => {
-            !def.is_union
+            !def.is_union()
                 && def.members().iter().all(|member| {
                     member.bits.is_none()
                         && add_parts(&member.ty, off + member.offset, parts)

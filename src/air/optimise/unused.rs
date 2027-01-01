@@ -21,25 +21,25 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::air::*;
 
 // What a function or some data refers to by name.
-pub fn references(air: &AirArena, object: AirId) -> Vec<&str> {
+pub fn references<'a>(air: &'a AirArena, object: &'a Object) -> Vec<&'a str> {
     let mut names = Vec::new();
-    let mut pending = vec![object];
+    let mut pending: Vec<AirId> = match object {
+        Object::Function(function) => air
+            .ops(&function.body)
+            .flat_map(|op| op.operands())
+            .collect(),
+        Object::Data(data) => {
+            data.inits.iter().map(|(_, value)| *value).collect()
+        }
+    };
 
     while let Some(id) = pending.pop() {
         match &air[id] {
-            Air::Object(Object::Function(function)) => {
-                pending.extend(
-                    air.ops(&function.body).flat_map(|op| op.operands()),
-                );
-            }
-            Air::Object(Object::Data(data)) => {
-                pending.extend(data.inits.iter().map(|(_, value)| *value));
-            }
             Air::Operand(Operand::SubObject { base, .. }) => {
                 pending.push(*base)
             }
@@ -56,43 +56,43 @@ pub fn references(air: &AirArena, object: AirId) -> Vec<&str> {
 // Removes the functions and data which only this file could use, but doesn't, and
 // those which could only be inlined.
 pub fn remove(air: &mut AirArena) {
-    let mut local: HashMap<&str, AirId> = HashMap::new();
+    let mut local: HashMap<&str, usize> = HashMap::new();
     let mut pending = Vec::new();
 
-    for id in &air.top_level {
-        match &air[*id] {
-            Air::Object(Object::Function(Function {
-                is_inline_definition: true,
+    for (idx, object) in air.objects.iter().enumerate() {
+        match object {
+            Object::Function(Function {
+                visibility: Visibility::InlineOnly,
                 ..
-            })) => {}
-            Air::Object(
-                Object::Function(Function {
-                    name,
-                    is_global: false,
-                    ..
-                })
-                | Object::Data(Data {
-                    name,
-                    is_global: false,
-                    ..
-                }),
-            ) => {
-                local.insert(name, *id);
+            }) => {}
+            Object::Function(Function {
+                name,
+                visibility: Visibility::File,
+                ..
+            })
+            | Object::Data(Data {
+                name,
+                is_global: false,
+                ..
+            }) => {
+                local.insert(name, idx);
             }
-            _ => pending.push(*id),
+            _ => pending.push(idx),
         }
     }
 
-    let mut used: HashSet<AirId> = pending.iter().copied().collect();
-    while let Some(id) = pending.pop() {
-        for name in references(air, id) {
-            if let Some(id) = local.get(name)
-                && used.insert(*id)
+    let mut used = vec![false; air.objects.len()];
+    pending.iter().for_each(|idx| used[*idx] = true);
+    while let Some(idx) = pending.pop() {
+        for name in references(air, &air.objects[idx]) {
+            if let Some(idx) = local.get(name)
+                && !std::mem::replace(&mut used[*idx], true)
             {
-                pending.push(*id);
+                pending.push(*idx);
             }
         }
     }
 
-    air.top_level.retain(|id| used.contains(id));
+    let mut used = used.into_iter();
+    air.objects.retain(|_| used.next() == Some(true));
 }

@@ -12,6 +12,17 @@ struct both { char a; long b; } __attribute__((packed, aligned(4)));
 struct most { char a; } __attribute__((aligned));
 typedef struct { char tag; struct event e; } __attribute__((packed)) nested;
 typedef struct { long a; } named __attribute__((aligned));
+typedef struct { long a; } plain;
+typedef plain aligned __attribute__((aligned(16)));
+typedef const aligned fixed;
+typedef struct { int a; } first __attribute__((aligned(32))), second;
+typedef struct later later __attribute__((aligned(8)));
+struct later { char c; };
+typedef struct later later __attribute__((aligned(4)));
+typedef struct later later;
+struct of_plain { char c; plain p; };
+struct of_aligned { char c; aligned a; };
+struct of_later { char c; later l; };
 typedef unsigned long number __attribute__((aligned(8)));
 
 struct bits global = {'g', -4000, 500000000, -123456789012345};
@@ -46,6 +57,20 @@ int main(void) {
     if (_Alignof(int[3]) != 4 || __alignof(char *) != sizeof(void *)) return 8;
     if (sizeof(struct moved) != 12) return 20;
     if (sizeof(named) != 8 || _Alignof(named) != 16) return 19;
+
+    /* A typedef only changes the alignment of its own name. */
+    if (_Alignof(plain) != 8 || _Alignof(aligned) != 16) return 22;
+    if (_Alignof(fixed) != 16 || sizeof(aligned) != 8) return 23;
+    if (_Alignof(first) != 32 || _Alignof(second) != 4) return 24;
+    if (_Alignof(later) != 8 || _Alignof(struct later) != 1) return 25;
+    if (sizeof(struct of_plain) != 16 || sizeof(struct of_aligned) != 32)
+        return 26;
+    if (sizeof(struct of_later) != 16) return 27;
+    plain from = {5}, *at_plain;
+    aligned to = from;
+    at_plain = &to;
+    from = to;
+    if (at_plain->a != 5 || from.a != 5 || (long)&to % 16) return 28;
 
     if (global.b != -4000 || global.c != 500000000) return 9;
     if (global.a != 'g' || global.d != -123456789012345) return 10;

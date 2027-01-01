@@ -29,7 +29,7 @@ use crate::errors::{Error, ParsingError, SymbolError, error_at};
 use crate::tokenising::Token;
 use crate::types::*;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ScopeId(pub usize);
 
 pub const FILE_SCOPE: ScopeId = ScopeId(0);
@@ -293,11 +293,11 @@ impl SymTab {
         &mut self,
         id: ScopeId,
         name: &str,
-        is_union: bool,
+        kind: StructKind,
     ) -> Option<StructRef> {
         let tag = self[id].tags.entry(name.to_string()).or_insert_with(|| {
             let name = Some(name.to_string());
-            TagDef::Struct(Rc::new(StructType::new(name, is_union)))
+            TagDef::Struct(Rc::new(StructType::new(name, kind)))
         });
 
         match tag {

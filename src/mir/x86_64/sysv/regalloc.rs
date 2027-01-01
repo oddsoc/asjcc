@@ -252,12 +252,12 @@ pub fn allocate(func: &mut Function, may_free_rbp: bool) {
         Inst::Label(label) => (OpInfo::default(), Flow::Label(*label)),
         Inst::Op(op) => {
             let next = match op {
-                Op::Jmp(label) => Flow::Jump(vec![*label], false),
-                Op::JmpIndirect(_, labels) => Flow::Jump(labels.clone(), false),
-                Op::Jcc(_, label) => Flow::Jump(vec![*label], true),
-                Op::TailCall(..) | Op::Ret(_) => Flow::Jump(Vec::new(), false),
+                Op::Jmp(label) => Flow::Jump(vec![*label]),
+                Op::JmpIndirect(_, labels) => Flow::Jump(labels.clone()),
+                Op::Jcc(_, label) => Flow::Branch(vec![*label]),
+                Op::TailCall(..) | Op::Ret(_) => Flow::Jump(Vec::new()),
                 Op::Call(..) if !func.returned_to.is_empty() => {
-                    Flow::Jump(func.returned_to.clone(), true)
+                    Flow::Branch(func.returned_to.clone())
                 }
                 _ => Flow::Next,
             };

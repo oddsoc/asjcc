@@ -27,17 +27,12 @@ use crate::long_double::LongDouble;
 use crate::symtab::*;
 use crate::types::*;
 
-pub mod block_order;
-pub mod cfg;
+mod cfg;
 mod generate;
-pub mod inline;
-pub mod maths;
 pub mod optimise;
-pub mod rotate;
-pub mod ssa;
-pub mod tail_calls;
-mod unused;
+mod ssa;
 
+pub use cfg::returns_twice;
 pub use generate::{generate, length_name};
 
 // What the names of string literals start with.
@@ -45,6 +40,9 @@ const STRING_PREFIX: &str = ".LS";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AirId(pub usize);
+
+// Every label in a program has its own number.
+pub type LabelId = usize;
 
 // What can be done to a capability by an instruction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -78,15 +76,10 @@ pub enum MemoryOrder {
     SeqCst = 5,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum AtomicOp {
-    Load,
-    Store,
-    // The rest give the old value, and always have the strictest order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateOp {
     Exchange,
     Add,
-    // Only stores the value if the old one is what's expected.
-    CompareExchange,
 }
 
 // The types are those of the operands.
@@ -110,16 +103,31 @@ pub enum UnaryOp {
 
 #[derive(Debug, Clone)]
 pub enum Op {
-    // Uses what a pointer points to, which is an integer or another pointer, in a
-    // way that other threads can't see part of.
-    Atomic {
-        op: AtomicOp,
-        ty: TypeRef,
+    // These use what a pointer points to, which is an integer or another pointer, in
+    // a way that other threads can't see part of.
+    AtomicLoad {
         ptr: AirId,
-        value: Option<AirId>,
-        expected: Option<AirId>,
         order: MemoryOrder,
-        dst: Option<AirId>,
+        dst: AirId,
+    },
+    AtomicStore {
+        ptr: AirId,
+        value: AirId,
+        order: MemoryOrder,
+    },
+    // This and the next one give the old value, and always have the strictest order.
+    AtomicUpdate {
+        op: UpdateOp,
+        ptr: AirId,
+        value: AirId,
+        dst: AirId,
+    },
+    // Only stores the value if the old one is what's expected.
+    CompareExchange {
+        ptr: AirId,
+        value: AirId,
+        expected: AirId,
+        dst: AirId,
     },
     // Keeps what's before it and what's after it in order.
     Fence(MemoryOrder),
@@ -137,11 +145,11 @@ pub enum Op {
         dst: AirId,
     },
     Call {
-        ty: TypeRef,
         func: AirId,
         args: Vec<AirId>,
         // How many of the arguments aren't variadic, if any of them could be.
         nr_named: Option<usize>,
+        // This is only left out if nothing is returned.
         dst: Option<AirId>,
     },
     // Calls something which returns to where this function was called from. All of
@@ -198,21 +206,20 @@ pub enum Op {
         off: usize,
         dst: AirId,
     },
-    Jump(AirId),
+    Jump(LabelId),
     // Jumps if an expression is true, or if it isn't.
     JumpIf {
         expr: AirId,
         when: bool,
-        label: AirId,
+        label: LabelId,
     },
     // Jumps to the label of the case with the same value as the expression.
     Switch {
-        ty: TypeRef,
         expr: AirId,
-        cases: Vec<(u64, AirId)>,
-        default: AirId,
+        cases: Vec<(u64, LabelId)>,
+        default: LabelId,
     },
-    Return(TypeRef, Option<AirId>),
+    Return(Option<AirId>),
     GetAddr {
         src: AirId,
         dst: AirId,
@@ -228,7 +235,6 @@ pub enum Op {
     },
     // Gets the next argument, and moves the va_list on to the one after it.
     VaArg {
-        ty: TypeRef,
         list: AirId,
         dst: AirId,
     },
@@ -241,7 +247,7 @@ pub enum Op {
     // is given by its label. A block which isn't here doesn't have a value.
     // These are only used in SSA form, and come straight after a label.
     Phi {
-        srcs: Vec<(AirId, AirId)>,
+        srcs: Vec<(LabelId, AirId)>,
         dst: AirId,
     },
 }
@@ -273,19 +279,22 @@ macro_rules! sources {
                 ..
             } => vec![lhs, rhs, on_true, on_false],
             Self::JumpIf { expr, .. } | Self::Switch { expr, .. } => vec![expr],
-            Self::Return(_, expr) => expr.into_iter().collect(),
+            Self::Return(expr) => expr.into_iter().collect(),
             Self::Phi { srcs, .. } => {
                 srcs.into_iter().map(|(_, src)| src).collect()
             }
             Self::Capability { src, argument, .. } => {
                 [src].into_iter().chain(argument).collect()
             }
-            Self::Atomic {
+            Self::AtomicLoad { ptr, .. } => vec![ptr],
+            Self::AtomicStore { ptr, value, .. }
+            | Self::AtomicUpdate { ptr, value, .. } => vec![ptr, value],
+            Self::CompareExchange {
                 ptr,
                 value,
                 expected,
                 ..
-            } => [ptr].into_iter().chain(value).chain(expected).collect(),
+            } => vec![ptr, value, expected],
             Self::Jump(_)
             | Self::GetAddr { .. }
             | Self::GetStack { .. }
@@ -297,9 +306,7 @@ macro_rules! sources {
 macro_rules! target {
     ($op:expr) => {
         match $op {
-            Self::Call { dst, .. } | Self::Atomic { dst, .. } => {
-                dst.into_iter().next()
-            }
+            Self::Call { dst, .. } => dst.into_iter().next(),
             Self::Unary { dst, .. }
             | Self::Copy { dst, .. }
             | Self::CopyToOffset { dst, .. }
@@ -308,12 +315,16 @@ macro_rules! target {
             | Self::GetStack { dst }
             | Self::Capability { dst, .. }
             | Self::Load { dst, .. }
+            | Self::AtomicLoad { dst, .. }
+            | Self::AtomicUpdate { dst, .. }
+            | Self::CompareExchange { dst, .. }
             | Self::VaArg { dst, .. }
             | Self::Binary { dst, .. }
             | Self::Select { dst, .. }
             | Self::AddPtr { dst, .. }
             | Self::Phi { dst, .. } => Some(dst),
             Self::Store { .. }
+            | Self::AtomicStore { .. }
             | Self::SetStack { .. }
             | Self::Fence(_)
             | Self::VaStart { .. }
@@ -321,7 +332,7 @@ macro_rules! target {
             | Self::JumpIf { .. }
             | Self::Switch { .. }
             | Self::TailCall { .. }
-            | Self::Return(..) => None,
+            | Self::Return(_) => None,
         }
     };
 }
@@ -344,7 +355,14 @@ impl Op {
     // Whether other threads could have written to memory by the end of this, or be
     // able to see what was written before it.
     pub fn synchronises(&self) -> bool {
-        matches!(self, Self::Atomic { .. } | Self::Fence(_))
+        matches!(
+            self,
+            Self::AtomicLoad { .. }
+                | Self::AtomicStore { .. }
+                | Self::AtomicUpdate { .. }
+                | Self::CompareExchange { .. }
+                | Self::Fence(_)
+        )
     }
 
     // Whether this could write to memory without saying which variable is there.
@@ -406,12 +424,12 @@ impl Op {
     }
 
     // Everywhere this could jump to.
-    pub fn jump_labels(&self) -> Vec<AirId> {
-        let labels: Vec<&AirId> = jump_labels!(self);
+    pub fn jump_labels(&self) -> Vec<LabelId> {
+        let labels: Vec<&LabelId> = jump_labels!(self);
         labels.into_iter().copied().collect()
     }
 
-    pub fn jump_labels_mut(&mut self) -> Vec<&mut AirId> {
+    pub fn jump_labels_mut(&mut self) -> Vec<&mut LabelId> {
         jump_labels!(self)
     }
 }
@@ -461,14 +479,21 @@ pub enum Section {
     ThreadLocal,
 }
 
+// Who can use a function.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Visibility {
+    File,
+    Program,
+    // The same, but another file has to define it as well, so that this can only be
+    // inlined.
+    InlineOnly,
+}
+
 #[derive(Debug, Clone)]
 pub struct Function {
     pub name: String,
-    pub is_global: bool,
+    pub visibility: Visibility,
     pub inlining: Inlining,
-    // Whether another file has to define it as well, so that this can only be
-    // inlined.
-    pub is_inline_definition: bool,
     pub return_ty: TypeRef,
     // The most which anything it keeps on the stack needs.
     pub alignment: usize,
@@ -512,7 +537,8 @@ impl Air {
 
 #[derive(Debug, Clone)]
 pub enum Meta {
-    Label(usize),
+    // What a jump to the label runs next.
+    Label(LabelId),
     // This always comes after any labels on the same code.
     Line(Line),
 }
@@ -521,7 +547,6 @@ pub enum Meta {
 pub enum Air {
     Op(Op),
     Operand(Operand),
-    Object(Object),
     Meta(Meta),
 }
 
@@ -534,9 +559,10 @@ impl Air {
 #[derive(Debug, Default)]
 pub struct AirArena {
     pub arena: Vec<Air>,
-    pub top_level: Vec<AirId>,
+    // The functions and data of the program.
+    pub objects: Vec<Object>,
     // The first number which isn't used by a label.
-    pub next_label: usize,
+    pub next_label: LabelId,
     // Whether variables have to stay in memory, for a debugger to find.
     pub keep_variables: bool,
 }
@@ -600,18 +626,28 @@ impl AirArena {
         self[id].operand_type()
     }
 
+    // The type of what a call with this result returns.
+    pub fn returned_type(&self, dst: Option<AirId>) -> TypeRef {
+        dst.map_or_else(void_type, |dst| self.operand_type(dst))
+    }
+
     // Whether a local variable has to stay in memory. The names of those which
     // aren't in the program start with a dot.
     pub fn is_kept(&self, name: &str) -> bool {
         self.keep_variables && !name.starts_with('.')
     }
 
-    pub fn new_label(&mut self) -> AirId {
+    pub fn new_label(&mut self) -> LabelId {
         self.next_label += 1;
-        self.alloc(Air::Meta(Meta::Label(self.next_label - 1)))
+        self.next_label - 1
     }
 
-    pub fn label(&self, id: AirId) -> Option<usize> {
+    // Says where a label is, when it's put in a function's body.
+    pub fn place_label(&mut self, label: LabelId) -> AirId {
+        self.alloc(Air::Meta(Meta::Label(label)))
+    }
+
+    pub fn label(&self, id: AirId) -> Option<LabelId> {
         match &self[id] {
             Air::Meta(Meta::Label(idx)) => Some(*idx),
             _ => None,
@@ -634,49 +670,40 @@ impl AirArena {
 
     // Changes one label to another, for a jump or for where a phi gets its values
     // from.
-    pub fn redirect(&mut self, id: AirId, from: Option<usize>, to: AirId) {
-        let Some(mut op) = self.op(id).cloned() else {
-            return;
-        };
-        let labels = match &mut op {
-            Op::Phi { srcs, .. } => {
+    pub fn redirect(&mut self, id: AirId, from: LabelId, to: LabelId) {
+        let labels = match self.op_mut(id) {
+            Some(Op::Phi { srcs, .. }) => {
                 srcs.iter_mut().map(|(label, _)| label).collect()
             }
-            op => op.jump_labels_mut(),
+            Some(op) => op.jump_labels_mut(),
+            None => Vec::new(),
         };
         for label in labels {
-            if self.label(*label) == from {
+            if *label == from {
                 *label = to;
             }
         }
-        self[id] = Air::Op(op);
     }
 
     pub fn ops(&self, body: &[AirId]) -> impl Iterator<Item = &Op> {
         body.iter().filter_map(|id| self.op(*id))
     }
 
-    pub fn function(&self, id: AirId) -> Option<&Function> {
-        match &self[id] {
-            Air::Object(Object::Function(function)) => Some(function),
-            _ => None,
-        }
+    pub fn functions(&self) -> impl Iterator<Item = &Function> {
+        self.objects.iter().filter_map(|object| match object {
+            Object::Function(function) => Some(function),
+            Object::Data(_) => None,
+        })
     }
 
-    pub fn function_mut(&mut self, id: AirId) -> Option<&mut Function> {
-        match &mut self[id] {
-            Air::Object(Object::Function(function)) => Some(function),
-            _ => None,
-        }
-    }
-
-    // Changes the body of each function, given its parameters.
+    // Changes the body of each function, given its parameters. The function doesn't
+    // have a body while that's being done.
     pub fn update_functions(
         &mut self,
         mut update: impl FnMut(&mut Self, &[AirId], &mut Vec<AirId>),
     ) {
-        for id in self.top_level.clone() {
-            let Some(function) = self.function_mut(id) else {
+        for idx in 0..self.objects.len() {
+            let Object::Function(function) = &mut self.objects[idx] else {
                 continue;
             };
             let params = function.params.clone();
@@ -684,7 +711,7 @@ impl AirArena {
 
             update(self, &params, &mut body);
 
-            if let Some(function) = self.function_mut(id) {
+            if let Object::Function(function) = &mut self.objects[idx] {
                 function.body = body;
             }
         }

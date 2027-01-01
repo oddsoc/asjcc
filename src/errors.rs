@@ -348,6 +348,8 @@ errors! {
             "only a cast can convert between a pointer to a function and a \
              void pointer in standard C",
         IncompleteArrayElement => "cannot have an array of an incomplete type",
+        MisalignedArrayElement =>
+            "the size of an array's elements has to be a multiple of their alignment",
         PointerToIncompleteType =>
             "cannot use a pointer to an incomplete type here",
         ExpectedPointerType => "expected a pointer type",

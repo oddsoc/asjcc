@@ -34,7 +34,6 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
 use crate::air::cfg::{self, Block};
-use crate::air::ssa;
 use crate::air::*;
 use crate::ast::BinaryOp;
 use crate::flow;
@@ -111,7 +110,7 @@ struct Guesser<'a> {
     air: &'a AirArena,
     body: &'a [AirId],
     blocks: &'a [Block],
-    labels: HashMap<usize, usize>,
+    labels: HashMap<LabelId, usize>,
     // The blocks of the innermost loop which each is in.
     loops: Vec<Option<usize>>,
     all_loops: Vec<flow::Loop>,
@@ -280,7 +279,7 @@ impl<'a> Guesser<'a> {
         if let Some(Op::JumpIf { expr, when, label }) = self.last(idx)
             && succs.len() == 2
         {
-            let to = self.labels[&self.air.label(*label).unwrap()];
+            let to = self.labels[label];
             let taken = self.jump_chance(idx, *expr, *when, to);
             return succs
                 .iter()
@@ -417,23 +416,6 @@ fn choose_order(
         .collect()
 }
 
-// The label at the start of a block, which is given one if it doesn't have any.
-fn label_of(
-    air: &mut AirArena,
-    contents: &mut [Vec<AirId>],
-    idx: usize,
-) -> AirId {
-    // A block can be empty, if it only jumped to what now comes after it.
-    if let Some(first) = contents[idx].first()
-        && air.label(*first).is_some()
-    {
-        return *first;
-    }
-    let label = air.new_label();
-    contents[idx].insert(0, label);
-    label
-}
-
 // Puts the blocks in a new order, changing the jumps at the ends of them so that
 // each still goes to the same places.
 fn reorder(
@@ -455,7 +437,7 @@ fn reorder(
 
         match air.op(last).cloned() {
             Some(Op::Jump(label)) => {
-                if air.label(label).map(|label| labels[&label]) == next {
+                if Some(labels[&label]) == next {
                     contents[idx].pop();
                 }
             }
@@ -463,8 +445,8 @@ fn reorder(
                 let Some(fall) = fall.filter(|fall| Some(*fall) != next) else {
                     continue;
                 };
-                let to = labels[&air.label(label).unwrap()];
-                let fall_label = label_of(air, &mut contents, fall);
+                let to = labels[&label];
+                let fall_label = cfg::label_contents(air, &mut contents[fall]);
                 if Some(to) == next {
                     let jump = air.new_op(Op::JumpIf {
                         expr,
@@ -480,7 +462,8 @@ fn reorder(
             Some(Op::Switch { .. } | Op::TailCall { .. } | Op::Return(..)) => {}
             _ => {
                 if let Some(fall) = fall.filter(|fall| Some(*fall) != next) {
-                    let fall_label = label_of(air, &mut contents, fall);
+                    let fall_label =
+                        cfg::label_contents(air, &mut contents[fall]);
                     let jump = air.new_op(Op::Jump(fall_label));
                     contents[idx].push(jump);
                 }
@@ -501,7 +484,10 @@ fn skip_meta(air: &AirArena, body: &[AirId], pos: usize) -> usize {
 }
 
 // Where each label leads to, if all that's there is a jump to somewhere else.
-fn find_destinations(air: &AirArena, body: &[AirId]) -> HashMap<usize, AirId> {
+fn find_destinations(
+    air: &AirArena,
+    body: &[AirId],
+) -> HashMap<LabelId, LabelId> {
     let mut next = HashMap::new();
     for (pos, id) in body.iter().enumerate() {
         if let Some(label) = air.label(*id)
@@ -512,10 +498,10 @@ fn find_destinations(air: &AirArena, body: &[AirId]) -> HashMap<usize, AirId> {
         }
     }
 
-    let last = |first: AirId| {
+    let last = |first: LabelId| {
         let mut seen = HashSet::new();
         let mut to = first;
-        while let Some(after) = air.label(to).and_then(|to| next.get(&to)) {
+        while let Some(after) = next.get(&to) {
             // An empty loop never gets anywhere.
             if !seen.insert(to) {
                 return first;
@@ -532,17 +518,11 @@ fn find_destinations(air: &AirArena, body: &[AirId]) -> HashMap<usize, AirId> {
 fn shorten_jumps(air: &mut AirArena, body: &mut Vec<AirId>) {
     let destinations = find_destinations(air, body);
     for id in body.iter() {
-        let new_labels: Vec<Option<AirId>> = cfg::jump_targets(air, *id)
-            .iter()
-            .map(|label| destinations.get(label).copied())
-            .collect();
         let Some(op) = air.op_mut(*id) else {
             continue;
         };
-        for (label, new_label) in
-            op.jump_labels_mut().into_iter().zip(new_labels)
-        {
-            *label = new_label.unwrap_or(*label);
+        for label in op.jump_labels_mut() {
+            *label = *destinations.get(label).unwrap_or(label);
         }
     }
 
@@ -559,7 +539,7 @@ fn turn_round_jumps(air: &mut AirArena, body: &mut Vec<AirId>) {
         let Some(Op::JumpIf { expr, when, label }) = air.op(body[pos]) else {
             continue;
         };
-        let (expr, when, past) = (*expr, !*when, air.label(*label));
+        let (expr, when, past) = (*expr, !*when, *label);
         let next = skip_meta(air, body, pos + 1);
         let is_reached = body[pos + 1..next]
             .iter()
@@ -570,7 +550,9 @@ fn turn_round_jumps(air: &mut AirArena, body: &mut Vec<AirId>) {
         };
         let label = *label;
         let after = next + 1..skip_meta(air, body, next + 1);
-        if !is_reached && body[after].iter().any(|id| air.label(*id) == past) {
+        if !is_reached
+            && body[after].iter().any(|id| air.label(*id) == Some(past))
+        {
             body[pos] = air.new_op(Op::JumpIf { expr, when, label });
             removed.insert(body[next]);
         }
@@ -578,9 +560,8 @@ fn turn_round_jumps(air: &mut AirArena, body: &mut Vec<AirId>) {
     body.retain(|id| !removed.contains(id));
 }
 
-pub fn run(stage: &mut AirStage) {
-    ssa::remove_phis(stage);
-    stage.air.update_functions(|air, _, body| {
+pub fn run(air: &mut AirArena) {
+    air.update_functions(|air, _, body| {
         shorten_jumps(air, body);
         let blocks = cfg::build(air, body);
         // Nothing could go after a block which runs off the end of the function.

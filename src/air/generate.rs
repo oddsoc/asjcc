@@ -67,12 +67,25 @@ impl From<Base> for Place {
     }
 }
 
+// What a jump in the program goes to.
+#[derive(Debug, PartialEq, Eq, Hash)]
+enum JumpTarget {
+    Named(String),
+    Case(AstId),
+    // The end of a loop's body, and what comes after a loop or a switch.
+    Continue(ScopeId),
+    Break(ScopeId),
+}
+
 struct AirGenerator<'a> {
     ast: &'a AstArena<'a>,
     symtab: &'a SymTab,
     air: AirArena,
+    // What's been generated of the current function.
+    body: Vec<AirId>,
     tmp_idx: usize,
-    label_map: HashMap<String, usize>,
+    // Those of the current function.
+    labels: HashMap<JumpTarget, LabelId>,
     // The lengths which were worked out where a typedef was declared.
     typedef_lengths: HashSet<AstId>,
     // The name of a function is separate from a string which is the same.
@@ -102,8 +115,9 @@ pub fn generate(
             keep_variables: preprocessor.is_some(),
             ..AirArena::default()
         },
+        body: Vec::new(),
         tmp_idx: 0,
-        label_map: HashMap::new(),
+        labels: HashMap::new(),
         typedef_lengths: HashSet::new(),
         str_consts: HashMap::new(),
         literals: Vec::new(),
@@ -138,11 +152,20 @@ pub fn generate(
 impl<'a> AirGenerator<'a> {
     // Records that what follows is from this offset into the source.
     fn emit_line(&mut self, offset: usize, scope: ScopeId) {
+        self.emit_line_for(offset, scope, false);
+    }
+
+    fn emit_line_for(
+        &mut self,
+        offset: usize,
+        scope: ScopeId,
+        is_body_start: bool,
+    ) {
         if let Some(place) = self.debug.as_mut().and_then(|d| d.place(offset)) {
             let line = self.alloc(Air::Meta(Meta::Line(Line {
                 place,
                 scope,
-                is_body_start: false,
+                is_body_start,
             })));
             self.emit(line);
         }
@@ -177,14 +200,8 @@ impl<'a> AirGenerator<'a> {
             .iter()
             .find_map(|stmt| self.first_code(*stmt))
             .or_else(|| Some(self.ast.stmt_loc(body)?.end - 1));
-        let start = self.air.top_level.len();
         if let Some(offset) = offset {
-            self.emit_line(offset, scope);
-        }
-        for id in &self.air.top_level[start..] {
-            if let Air::Meta(Meta::Line(line)) = &mut self.air.arena[id.0] {
-                line.is_body_start = true;
-            }
+            self.emit_line_for(offset, scope, true);
         }
     }
 
@@ -371,7 +388,7 @@ impl<'a> AirGenerator<'a> {
         });
     }
 
-    fn jump_when(&mut self, expr: AirId, when: bool, label: AirId) {
+    fn jump_when(&mut self, expr: AirId, when: bool, label: LabelId) {
         self.emit_op(Op::JumpIf { expr, when, label });
     }
 
@@ -414,36 +431,36 @@ impl<'a> AirGenerator<'a> {
         is_function_name: bool,
     ) -> AirId {
         let key = (encoding, bytes.to_vec(), is_function_name);
-        let next = self.air.next_label;
-        let idx = *self.str_consts.entry(key).or_insert(next);
-        self.air.next_label = next.max(idx + 1);
+        let idx = *self
+            .str_consts
+            .entry(key)
+            .or_insert_with(|| self.air.new_label());
 
         let name = format!("{STRING_PREFIX}{idx}");
         self.operand(Operand::Sym(string_type(encoding, bytes), name))
     }
 
-    fn named_label(&mut self, name: &str) -> AirId {
-        let next = self.air.next_label;
-        let idx = *self.label_map.entry(name.to_string()).or_insert(next);
-        self.air.next_label = next.max(idx + 1);
-        self.alloc(Air::Meta(Meta::Label(idx)))
+    fn label_for(&mut self, target: JumpTarget) -> LabelId {
+        *self
+            .labels
+            .entry(target)
+            .or_insert_with(|| self.air.new_label())
     }
 
-    fn continue_label(&mut self, scope: ScopeId) -> AirId {
+    fn named_label(&mut self, name: &Token) -> LabelId {
+        let name = self.ast.token_str(name).to_string();
+        self.label_for(JumpTarget::Named(name))
+    }
+
+    fn continue_label(&mut self, scope: ScopeId) -> LabelId {
         let scope = self.symtab.upto(scope, &[ScopeKind::Loop]).unwrap();
-        self.named_label(&format!(".continue.{}", scope.0))
+        self.label_for(JumpTarget::Continue(scope))
     }
 
-    fn break_label(&mut self, scope: ScopeId) -> AirId {
+    fn break_label(&mut self, scope: ScopeId) -> LabelId {
         let kinds = [ScopeKind::Loop, ScopeKind::Switch];
         let scope = self.symtab.upto(scope, &kinds).unwrap();
-        self.named_label(&format!(".break.{}", scope.0))
-    }
-
-    fn case_label(&mut self, case: AstId) -> AirId {
-        let scope = self.ast[case].scope;
-        let scope = self.symtab.upto(scope, &[ScopeKind::Switch]).unwrap();
-        self.named_label(&format!(".case.{}.{}", case.0, scope.0))
+        self.label_for(JumpTarget::Break(scope))
     }
 
     // The most which is needed by the variables used since this point, and the
@@ -831,7 +848,7 @@ impl<'a> AirGenerator<'a> {
 
     // Jumps to a label if a condition is true, or if it's false. Otherwise
     // carries on with what comes next.
-    fn jump_if(&mut self, cond: AstId, when: bool, label: AirId) {
+    fn jump_if(&mut self, cond: AstId, when: bool, label: LabelId) {
         match &self.ast[cond].kind {
             AstKind::Not { expr } => self.jump_if(*expr, !when, label),
             AstKind::LogicAnd { left, right } => {
@@ -866,7 +883,7 @@ impl<'a> AirGenerator<'a> {
         rhs: AstId,
         deciding: bool,
         when: bool,
-        label: AirId,
+        label: LabelId,
     ) {
         if deciding == when {
             self.jump_if(lhs, when, label);
@@ -875,7 +892,7 @@ impl<'a> AirGenerator<'a> {
             let end_label = self.air.new_label();
             self.jump_if(lhs, deciding, end_label);
             self.jump_if(rhs, when, label);
-            self.emit(end_label);
+            self.emit_label(end_label);
         }
     }
 
@@ -893,9 +910,9 @@ impl<'a> AirGenerator<'a> {
         self.jump_if(rhs, deciding, decided_label);
         self.copy_bool(ty, !deciding, result);
         self.emit_op(Op::Jump(end_label));
-        self.emit(decided_label);
+        self.emit_label(decided_label);
         self.copy_bool(ty, deciding, result);
-        self.emit(end_label);
+        self.emit_label(end_label);
         result
     }
 
@@ -962,12 +979,12 @@ impl<'a> AirGenerator<'a> {
         }
         let end_label = self.air.new_label();
         self.emit_op(Op::Jump(end_label));
-        self.emit(else_label);
+        self.emit_label(else_label);
         let else_val = self.expr_and_convert(rhs);
         if !is_void_type(ty) {
             self.emit_copy(else_val, result);
         }
-        self.emit(end_label);
+        self.emit_label(end_label);
         result
     }
 
@@ -1206,13 +1223,13 @@ impl<'a> AirGenerator<'a> {
         nr_named: Option<usize>,
         ty: TypeRef,
     ) -> AirId {
-        let result = self.tmp_var(ty.clone());
+        let returns_value = !is_void_type(&ty);
+        let result = self.tmp_var(ty);
         self.emit_op(Op::Call {
             func,
             args,
             nr_named,
-            dst: (!is_void_type(&ty)).then_some(result),
-            ty,
+            dst: returns_value.then_some(result),
         });
         result
     }
@@ -1246,13 +1263,13 @@ impl<'a> AirGenerator<'a> {
         self.emit_unary(UnaryOp::FpToInt, lhs, dst);
         self.emit_op(Op::Jump(end));
 
-        self.emit(out_of_range);
+        self.emit_label(out_of_range);
         let reduced = self.binary(BinaryOp::Subtract, from_ty, lhs, limit);
         let converted = self.unary(UnaryOp::FpToInt, ty, reduced);
         let bias = self.integer(ty, 1 << 63);
         let biased = self.binary(BinaryOp::Add, ty, converted, bias);
         self.emit_copy(biased, dst);
-        self.emit(end);
+        self.emit_label(end);
     }
 
     fn cast_ulong_to_fp(&mut self, ty: &TypeRef, lhs: AirId, dst: AirId) {
@@ -1267,7 +1284,7 @@ impl<'a> AirGenerator<'a> {
         self.emit_op(Op::Jump(end));
 
         // Halves it, keeping the lowest bit so that it's rounded correctly.
-        self.emit(out_of_range);
+        self.emit_label(out_of_range);
         let saved = self.copy_of(&long_ty, lhs);
         let shifted = self.copy_of(&long_ty, saved);
         let one = self.integer(&long_ty, 1);
@@ -1278,7 +1295,7 @@ impl<'a> AirGenerator<'a> {
         let as_fp = self.unary(UnaryOp::IntToFp, ty, fixed);
         let doubled = self.binary(BinaryOp::Add, ty, as_fp, as_fp);
         self.emit_copy(doubled, dst);
-        self.emit(end);
+        self.emit_label(end);
     }
 
     // Anything other than zero is true, so none of the value can be ignored.
@@ -1605,7 +1622,7 @@ impl<'a> AirGenerator<'a> {
                 self.lengths(*type_spec);
                 let list = self.va_list(*list);
                 let dst = self.tmp_var(ty.clone());
-                self.emit_op(Op::VaArg { ty, list, dst });
+                self.emit_op(Op::VaArg { list, dst });
                 dst
             }
             AstKind::StatementExpr { body } => {
@@ -1689,8 +1706,7 @@ impl<'a> AirGenerator<'a> {
             return;
         }
 
-        let saved_label_map = std::mem::take(&mut self.label_map);
-        let body_start = self.air.top_level.len();
+        self.labels.clear();
         let arena_start = self.air.arena.len();
 
         let TypeKind::Function {
@@ -1703,9 +1719,14 @@ impl<'a> AirGenerator<'a> {
         };
         let mut air_params: Vec<AirId> = vec![];
 
-        let is_global =
-            self.symtab[sym].storage_class != Some(StorageClass::Static);
-        self.debug_function(sym, name, node, is_global);
+        let visibility = if is_inline_definition {
+            Visibility::InlineOnly
+        } else if self.symtab[sym].storage_class == Some(StorageClass::Static) {
+            Visibility::File
+        } else {
+            Visibility::Program
+        };
+        self.debug_function(sym, name, node, visibility != Visibility::File);
 
         for (idx, &param) in params.iter().enumerate() {
             // One without a name still takes up its register or its place
@@ -1748,27 +1769,23 @@ impl<'a> AirGenerator<'a> {
         }
 
         let ret = if is_void_type(return_ty) || is_in_parts(return_ty) {
-            Op::Return(void_type(), None)
+            Op::Return(None)
         } else {
             let zero = self.integer(&int_type(true), 0);
-            Op::Return(int_type(true), Some(zero))
+            Op::Return(Some(zero))
         };
         self.emit_op(ret);
 
-        let body = self.air.top_level.drain(body_start..).collect();
-        self.label_map = saved_label_map;
-
-        let func = self.alloc(Air::Object(Object::Function(Function {
+        let function = Function {
             name: self.symtab.assembly_name(sym).to_string(),
-            is_global,
+            visibility,
             inlining: self.symtab.inlining(sym),
-            is_inline_definition,
             return_ty: return_ty.clone(),
             alignment: self.stack_alignment(arena_start),
             params: air_params,
-            body,
-        })));
-        self.emit(func);
+            body: std::mem::take(&mut self.body),
+        };
+        self.air.objects.push(Object::Function(function));
     }
 
     fn if_stmt(&mut self, cond: AstId, then: AstId, otherwise: Option<AstId>) {
@@ -1778,22 +1795,21 @@ impl<'a> AirGenerator<'a> {
         self.stmt_or_decl(then);
         if let (Some(otherwise), Some(else_label)) = (otherwise, else_label) {
             self.emit_op(Op::Jump(end_label));
-            self.emit(else_label);
+            self.emit_label(else_label);
             self.stmt_or_decl(otherwise);
         }
-        self.emit(end_label);
+        self.emit_label(end_label);
     }
 
     fn switch_stmt(&mut self, cond: AstId, body: AstId, case_ids: &[AstId]) {
-        let ty = self.ast[cond].ty.clone();
         let cond_val = self.expr_and_convert(cond);
-        let switch_val = self.copy_of(&ty, cond_val);
+        let switch_val = self.copy_of(&self.ast[cond].ty, cond_val);
 
         let break_label = self.break_label(self.ast[body].scope);
         let mut cases = Vec::new();
         let mut default = break_label;
         for &c in case_ids {
-            let label = self.case_label(c);
+            let label = self.label_for(JumpTarget::Case(c));
             if let AstKind::Case { expr, .. } = &self.ast[c].kind {
                 let value = const_int_value(self.ast, *expr).unwrap();
                 cases.push((value as u64, label));
@@ -1803,37 +1819,36 @@ impl<'a> AirGenerator<'a> {
         }
 
         self.emit_op(Op::Switch {
-            ty,
             expr: switch_val,
             cases,
             default,
         });
         self.stmt_or_decl(body);
-        self.emit(break_label);
+        self.emit_label(break_label);
     }
 
     fn do_while_stmt(&mut self, stmt: AstId, cond: AstId, body: AstId) {
         let start_label = self.air.new_label();
-        self.emit(start_label);
+        self.emit_label(start_label);
         self.stmt_or_decl(body);
         let continue_label = self.continue_label(self.ast[body].scope);
-        self.emit(continue_label);
+        self.emit_label(continue_label);
         let end = self.ast.stmt_loc(stmt).map(|loc| loc.end - 1);
         self.emit_cond_line(cond, end, self.ast[stmt].scope);
         self.jump_if(cond, true, start_label);
         let break_label = self.break_label(self.ast[body].scope);
-        self.emit(break_label);
+        self.emit_label(break_label);
     }
 
     fn while_stmt(&mut self, stmt: AstId, cond: AstId, body: AstId) {
         let continue_label = self.continue_label(self.ast[body].scope);
-        self.emit(continue_label);
+        self.emit_label(continue_label);
         self.emit_stmt_line(stmt);
         let break_label = self.break_label(self.ast[body].scope);
         self.jump_if(cond, false, break_label);
         self.stmt_or_decl(body);
         self.emit_op(Op::Jump(continue_label));
-        self.emit(break_label);
+        self.emit_label(break_label);
     }
 
     fn for_stmt(
@@ -1848,7 +1863,7 @@ impl<'a> AirGenerator<'a> {
             self.stmt_or_decl(*init_id);
         }
         let start_label = self.air.new_label();
-        self.emit(start_label);
+        self.emit_label(start_label);
         let break_label = self.break_label(self.ast[body].scope);
         if let Some(cond_id) = cond {
             let start = self.start_of_stmt(stmt);
@@ -1857,12 +1872,12 @@ impl<'a> AirGenerator<'a> {
         }
         self.stmt_or_decl(body);
         let continue_label = self.continue_label(self.ast[body].scope);
-        self.emit(continue_label);
+        self.emit_label(continue_label);
         if let Some(post_id) = post {
             self.stmt_or_decl(*post_id);
         }
         self.emit_op(Op::Jump(start_label));
-        self.emit(break_label);
+        self.emit_label(break_label);
         self.leave_arrays(stmt);
     }
 
@@ -2158,21 +2173,21 @@ impl<'a> AirGenerator<'a> {
             } => self.for_stmt(ast, init, cond, post, *body),
             AstKind::Return { expr } => {
                 let value = expr.map(|e| self.expr_and_convert(e));
-                self.emit_op(Op::Return(node.ty.clone(), value));
+                self.emit_op(Op::Return(value));
             }
             AstKind::GoTo { label } => {
-                let label = self.named_label(self.ast.token_str(label));
+                let label = self.named_label(label);
                 self.leave_arrays(ast);
                 self.emit_op(Op::Jump(label));
             }
             AstKind::Label { name, stmt } => {
-                let label = self.named_label(self.ast.token_str(name));
-                self.emit(label);
+                let label = self.named_label(name);
+                self.emit_label(label);
                 self.stmt_or_decl(*stmt);
             }
             AstKind::Case { stmt, .. } | AstKind::Default { stmt } => {
-                let label = self.case_label(ast);
-                self.emit(label);
+                let label = self.label_for(JumpTarget::Case(ast));
+                self.emit_label(label);
                 self.stmt_or_decl(*stmt);
             }
             AstKind::Break => {
@@ -2207,12 +2222,16 @@ impl<'a> AirGenerator<'a> {
     }
 
     fn emit(&mut self, ir: AirId) {
-        self.air.top_level.push(ir);
+        self.body.push(ir);
+    }
+
+    fn emit_label(&mut self, label: LabelId) {
+        let label = self.air.place_label(label);
+        self.emit(label);
     }
 
     fn emit_data(&mut self, data: Data) {
-        let data = self.alloc(Air::Object(Object::Data(data)));
-        self.emit(data);
+        self.air.objects.push(Object::Data(data));
     }
 
     // Emits a variable with static storage, if this file defines it.

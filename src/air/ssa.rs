@@ -38,7 +38,7 @@ use crate::air::*;
 use crate::bitset::BitSet;
 use crate::flow::{self, Live};
 
-pub use phis::remove_phis;
+pub(super) use phis::remove_phis;
 
 // Finds which values are live at each end of each block. A phi reads its values
 // at the end of the blocks which they come from.
@@ -59,7 +59,7 @@ fn find_live(
         for op in air.ops(&body[block.ops.clone()]) {
             if let Op::Phi { srcs, .. } = op {
                 for (label, src) in srcs {
-                    let pred = labels[&air.label(*label).unwrap()];
+                    let pred = labels[label];
                     if let Some(var) = vars.value(*src) {
                         ends[pred].insert(var);
                     }
@@ -88,7 +88,7 @@ fn find_live(
 struct Phi {
     var: VarId,
     dst: AirId,
-    srcs: Vec<(AirId, AirId)>,
+    srcs: Vec<(LabelId, AirId)>,
 }
 
 struct Builder<'a> {
@@ -101,7 +101,7 @@ struct Builder<'a> {
     // The phis at the start of each block.
     phis: Vec<Vec<Phi>>,
     // A label for each of the blocks which a phi gets a value from.
-    labels: Vec<Option<AirId>>,
+    labels: Vec<Option<LabelId>>,
     // The values of each variable which reach the current block, with the
     // latest last, and how many there have been.
     values: Vec<Vec<AirId>>,
@@ -173,10 +173,9 @@ impl Builder<'_> {
                     continue;
                 }
                 let first = body[self.blocks[pred].ops.start];
-                self.labels[pred] = Some(match self.air.label(first) {
-                    Some(_) => first,
-                    None => self.air.new_label(),
-                });
+                let label = self.air.label(first);
+                self.labels[pred] =
+                    label.or_else(|| Some(self.air.new_label()));
             }
         }
     }
@@ -295,8 +294,8 @@ impl Builder<'_> {
             if self.air.label(ops[0]).is_some() {
                 new_body.push(ops[0]);
                 ops = &ops[1..];
-            } else {
-                new_body.extend(label);
+            } else if let Some(label) = label {
+                new_body.push(self.air.place_label(label));
             }
             for Phi { srcs, dst, .. } in phis {
                 new_body.push(self.air.new_op(Op::Phi { srcs, dst }));
@@ -308,6 +307,8 @@ impl Builder<'_> {
     }
 }
 
+// Splits variables which are set more than once. It can be used again when more
+// of them no longer have to be in memory.
 pub(super) fn build_function(
     air: &mut AirArena,
     params: &[AirId],
@@ -318,7 +319,8 @@ pub(super) fn build_function(
 
     // Nothing can jump to where the parameters are set.
     if !blocks[0].preds.is_empty() {
-        body.insert(0, air.new_label());
+        let label = air.new_label();
+        body.insert(0, air.place_label(label));
         blocks = cfg::build(air, body);
     }
 
@@ -395,10 +397,4 @@ pub(super) fn is_valid(
             !std::mem::replace(&mut is_set[var], true)
                 && !live.starts[0].contains(var)
         })
-}
-
-// Splits variables which are set more than once. It can be used again when more
-// of them no longer have to be in memory.
-pub fn build(stage: &mut AirStage) {
-    stage.air.update_functions(build_function);
 }

@@ -26,9 +26,9 @@
 // processors which don't mind.
 
 use super::constant_folding::int_constant;
+use super::inline::called_name;
 use super::is_volatile_access;
 use super::string_lengths::is_defined;
-use crate::air::inline::called_name;
 use crate::air::*;
 
 // The most loads and stores of each kind to use instead of a call.

@@ -220,16 +220,16 @@ impl PhiRemover<'_> {
         from: &Block,
         to: &Block,
     ) -> Vec<AirId> {
-        let from = self.air.label(body[from.ops.start]);
+        let Some(from) = self.air.label(body[from.ops.start]) else {
+            return Vec::new();
+        };
         let mut copies = Vec::new();
 
         for id in &body[to.ops.clone()] {
             let Air::Op(Op::Phi { srcs, dst }) = &self.air[*id] else {
                 continue;
             };
-            let src = srcs
-                .iter()
-                .find(|(label, _)| self.air.label(*label) == from);
+            let src = srcs.iter().find(|(label, _)| *label == from);
             if let Some((_, src)) = src
                 && self.name(*src) != self.name(*dst)
             {
@@ -291,13 +291,11 @@ impl PhiRemover<'_> {
                 }
 
                 let target = self.air.label(body[blocks[succ].ops.start]);
-                if target.is_some_and(|label| targets.contains(&label)) {
+                if let Some(target) = target.filter(|t| targets.contains(t)) {
                     let label = self.air.new_label();
-                    let jump =
-                        self.air.new_op(Op::Jump(body[blocks[succ].ops.start]));
-                    new_blocks.push(label);
+                    new_blocks.push(self.air.place_label(label));
                     new_blocks.extend(&copies);
-                    new_blocks.push(jump);
+                    new_blocks.push(self.air.new_op(Op::Jump(target)));
                     self.air.redirect(last, target, label);
                 }
 
@@ -315,7 +313,9 @@ impl PhiRemover<'_> {
     }
 }
 
-fn remove_from_function(
+// Replaces phis with copies, for when generating code. Most of the copies
+// aren't needed, as the values can share a name.
+pub fn remove_phis(
     air: &mut AirArena,
     params: &[AirId],
     body: &mut Vec<AirId>,
@@ -364,17 +364,11 @@ fn remove_from_function(
     remover.rename();
 }
 
-// Replaces phis with copies, for when generating code. Most of the copies
-// aren't needed, as the values can share a name.
-pub fn remove_phis(stage: &mut AirStage) {
-    stage.air.update_functions(remove_from_function);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::abi::set_abi;
-    use crate::air::ssa::build;
+    use crate::air::ssa::build_function;
     use crate::ast::BinaryOp;
     use crate::symtab::Inlining;
     use crate::target::Target;
@@ -411,15 +405,10 @@ mod tests {
             self.stage.air.new_integer(int_type(true), value)
         }
 
-        fn label(&mut self, idx: usize) -> AirId {
+        fn start(&mut self, label: LabelId) {
             let air = &mut self.stage.air;
-            air.next_label = air.next_label.max(idx + 1);
-            air.alloc(Air::Meta(Meta::Label(idx)))
-        }
-
-        fn start(&mut self, idx: usize) {
-            let label = self.label(idx);
-            self.body.push(label);
+            air.next_label = air.next_label.max(label + 1);
+            self.body.push(air.place_label(label));
         }
 
         fn op(&mut self, op: Op) {
@@ -445,17 +434,14 @@ mod tests {
             });
         }
 
-        fn phi(&mut self, dst: &str, srcs: &[(usize, AirId)]) {
-            let srcs = srcs
-                .iter()
-                .map(|(label, src)| (self.label(*label), *src))
-                .collect();
+        fn phi(&mut self, dst: &str, srcs: &[(LabelId, AirId)]) {
+            let srcs = srcs.to_vec();
             let dst = self.var(dst);
             self.op(Op::Phi { srcs, dst });
         }
 
-        fn jump_if(&mut self, expr: &str, label: usize) {
-            let (expr, label) = (self.var(expr), self.label(label));
+        fn jump_if(&mut self, expr: &str, label: LabelId) {
+            let expr = self.var(expr);
             self.op(Op::JumpIf {
                 expr,
                 when: true,
@@ -465,27 +451,25 @@ mod tests {
 
         fn ret(&mut self, value: &str) {
             let value = self.var(value);
-            self.op(Op::Return(int_type(true), Some(value)));
+            self.op(Op::Return(Some(value)));
         }
 
         fn finish(&mut self) {
             let func = Object::Function(Function {
                 name: "f".to_string(),
-                is_global: true,
+                visibility: Visibility::Program,
                 inlining: Inlining::IfShort,
-                is_inline_definition: false,
                 return_ty: int_type(true),
                 alignment: 1,
                 params: self.params.clone(),
                 body: std::mem::take(&mut self.body),
             });
-            let func = self.stage.air.alloc(Air::Object(func));
-            self.stage.air.top_level.push(func);
+            self.stage.air.objects.push(func);
         }
 
         fn ops(&self) -> Vec<&Air> {
             let air = &self.stage.air;
-            let function = air.function(air.top_level[0]).unwrap();
+            let function = air.functions().next().unwrap();
             function.body.iter().map(|id| &air[*id]).collect()
         }
 
@@ -515,12 +499,11 @@ mod tests {
             }
 
             let ops = self.ops();
-            let jump = |label: AirId| {
-                let label = air.label(label);
+            let jump = |label: LabelId| {
                 ops.iter()
                     .position(|op| {
-                        matches!(op, Air::Meta(Meta::Label(idx))
-                            if Some(*idx) == label)
+                        matches!(op, Air::Meta(Meta::Label(other))
+                            if *other == label)
                     })
                     .unwrap()
             };
@@ -554,7 +537,7 @@ mod tests {
                         };
                         continue;
                     }
-                    Air::Op(Op::Return(_, value)) => return get(value.unwrap()),
+                    Air::Op(Op::Return(value)) => return get(value.unwrap()),
                     op => unreachable!("{op:?}"),
                 };
                 vars.insert(name(dst), value);
@@ -579,7 +562,7 @@ mod tests {
         code.sub("r", "a", b);
         code.ret("r");
         code.finish();
-        remove_phis(&mut code.stage);
+        code.stage.air.update_functions(remove_phis);
 
         assert_eq!(code.run(&[1, 10, 3]), 7);
         assert_eq!(code.run(&[2, 10, 3]), -7);
@@ -599,7 +582,7 @@ mod tests {
         // This is the value from before the last time it was changed.
         code.ret("i");
         code.finish();
-        remove_phis(&mut code.stage);
+        code.stage.air.update_functions(remove_phis);
 
         assert_eq!(code.run(&[4]), 1);
     }
@@ -615,7 +598,7 @@ mod tests {
         code.phi("a", &[(0, five), (1, six)]);
         code.ret("a");
         code.finish();
-        remove_phis(&mut code.stage);
+        code.stage.air.update_functions(remove_phis);
 
         assert_eq!(code.run(&[1]), 5);
         assert_eq!(code.run(&[0]), 6);
@@ -631,7 +614,7 @@ mod tests {
         code.phi("a", &[(0, five)]);
         code.ret("a");
         code.finish();
-        remove_phis(&mut code.stage);
+        code.stage.air.update_functions(remove_phis);
 
         assert_eq!(code.run(&[1]), 5);
         assert_eq!(code.run(&[0]), 5);
@@ -659,7 +642,7 @@ mod tests {
     fn sets_values_once() {
         let mut code = countdown();
         assert_eq!(code.run(&[4, 100]), 90);
-        build(&mut code.stage);
+        code.stage.air.update_functions(build_function);
         assert_eq!(code.nr_phis(), 2);
 
         let mut names: Vec<String> = vec!["n".into(), "x".into()];
@@ -679,8 +662,8 @@ mod tests {
     fn shares_names() {
         let mut code = countdown();
         let nr_copies = code.nr_copies();
-        build(&mut code.stage);
-        remove_phis(&mut code.stage);
+        code.stage.air.update_functions(build_function);
+        code.stage.air.update_functions(remove_phis);
 
         assert_eq!(code.run(&[4, 100]), 90);
         assert_eq!(code.nr_phis(), 0);

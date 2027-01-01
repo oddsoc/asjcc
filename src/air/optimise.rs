@@ -22,27 +22,34 @@
  */
 
 mod block_copies;
+mod block_order;
 mod common_subexpressions;
 mod conditional_moves;
 mod constant_folding;
 mod copy_propagation;
 mod dead_stores;
+mod inline;
 mod known_branches;
 mod loop_invariants;
 mod loops;
+mod maths;
 mod range_checks;
+mod rotate;
 mod running_totals;
 mod simpler_arithmetic;
 mod split_structs;
 mod stepped_addresses;
 mod string_lengths;
+mod tail_calls;
 mod unreachable_code;
+mod unused;
 
 use std::collections::HashMap;
 
 use crate::air::ssa;
 use crate::air::*;
 use crate::bitset::BitSet;
+use crate::target::{Output, Target};
 
 macro_rules! optimisations {
     ($($name:ident,)*) => {
@@ -70,7 +77,7 @@ macro_rules! optimisations {
 }
 
 optimisations! {
-    // These are done before the others, by air::maths and air::inline.
+    // These are done before the code is in SSA form.
     use_maths_instructions,
     inline_functions,
     inline_longer_functions,
@@ -88,7 +95,7 @@ optimisations! {
     step_addresses,
     combine_range_checks,
     use_conditional_moves,
-    // These are done after the others, by air::tail_calls and air::block_order.
+    // These are done once it no longer is.
     use_tail_calls,
     reorder_blocks,
     eliminate_dead_stores,
@@ -397,13 +404,39 @@ fn optimise_function(
     debug_assert!(ssa::is_valid(air, params, body));
 }
 
-// The code has to be in SSA form, and is kept in it.
-pub fn optimise(stage: &mut AirStage, options: &Optimisations) {
-    if *options == Optimisations::default() {
-        return;
+// Gets a program ready for a backend. It's only in SSA form in between, so there
+// aren't any phis in what this leaves.
+pub fn optimise(
+    stage: &mut AirStage,
+    options: &Optimisations,
+    target: Target,
+    output: Output,
+) {
+    let air = &mut stage.air;
+
+    if options.use_maths_instructions {
+        maths::run(air, target.maths_sets_errno());
+    }
+    if options.inlines() {
+        let with_longer = options.inline_longer_functions;
+        inline::run(air, with_longer, output.is_replaceable());
+    }
+    if options.rotate_loops {
+        rotate::run(air);
     }
 
-    stage.air.update_functions(|air, params, body| {
-        optimise_function(air, params, body, options)
-    });
+    air.update_functions(ssa::build_function);
+    if *options != Optimisations::default() {
+        air.update_functions(|air, params, body| {
+            optimise_function(air, params, body, options)
+        });
+    }
+    air.update_functions(ssa::remove_phis);
+
+    if options.use_tail_calls {
+        tail_calls::run(air, target.is_purecap());
+    }
+    if options.reorder_blocks {
+        block_order::run(air);
+    }
 }

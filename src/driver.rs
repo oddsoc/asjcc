@@ -29,11 +29,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::abi::set_abi;
+use crate::air;
 use crate::air::optimise::{Optimisations, optimise};
-use crate::air::{self, block_order, inline, maths, rotate, ssa, tail_calls};
 use crate::errors::Error;
 use crate::expr::Folder;
-use crate::jumps::check_jumps;
 use crate::preprocessing::{Preprocessor, PreprocessorOption, pad};
 use crate::standard::Standard;
 use crate::target::{Output, Target};
@@ -476,29 +475,9 @@ fn codegen(files: &[PathBuf], config: &Config) {
         verify(&mut stage, &source);
 
         let preprocessor = config.debug.then_some(&source.preprocessor);
-        let inlines = config.optimise.inlines();
-        let mut ir = air::generate(&stage, preprocessor, inlines);
-        if config.optimise.use_maths_instructions {
-            maths::run(&mut ir, config.target.maths_sets_errno());
-        }
-        if inlines {
-            inline::run(
-                &mut ir,
-                config.optimise.inline_longer_functions,
-                config.code_for().is_replaceable(),
-            );
-        }
-        if config.optimise.rotate_loops {
-            rotate::run(&mut ir);
-        }
-        ssa::build(&mut ir);
-        optimise(&mut ir, &config.optimise);
-        if config.optimise.use_tail_calls {
-            tail_calls::run(&mut ir, config.target.is_purecap());
-        }
-        if config.optimise.reorder_blocks {
-            block_order::run(&mut ir);
-        }
+        let mut ir =
+            air::generate(&stage, preprocessor, config.optimise.inlines());
+        optimise(&mut ir, &config.optimise, config.target, config.code_for());
         if debug {
             println!("Air: {:#?}", ir);
         }

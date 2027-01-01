@@ -33,7 +33,7 @@
 
 use super::mir::*;
 use super::regalloc::{Place, allocate};
-use crate::abi::STACK_ALIGNMENT;
+use crate::abi::{STACK_ALIGNMENT, abi};
 use crate::mir::code::Cfi;
 
 struct Rewriter {
@@ -59,7 +59,7 @@ pub fn finish(func: &mut Function, has_cfi: bool, may_free_fp: bool) {
         places,
         pseudos: std::mem::take(&mut func.pseudos),
         code: Vec::with_capacity(old_code.len()),
-        word: func.word,
+        word: abi().pointer_size,
         has_cfi,
         freed: is_freed.then(|| size.next_multiple_of(STACK_ALIGNMENT) as i64),
     };

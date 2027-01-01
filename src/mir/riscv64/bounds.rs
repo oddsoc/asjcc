@@ -33,24 +33,12 @@ use crate::types::size_of;
 // This includes the variables which are only used through a pointer, and what a
 // call returns even if that isn't used.
 pub fn largest_object(air: &AirArena, body: &[AirId]) -> usize {
-    let size_of_objects = |op: &air::Op| {
-        let pointee = match op {
-            air::Op::GetAddr { src, .. } => Some(*src),
-            _ => None,
-        };
-        let result = match op {
-            air::Op::Call { ty, .. } => size_of(ty),
-            _ => 0,
-        };
-        op.sources()
-            .into_iter()
-            .chain(op.target())
-            .chain(pointee)
-            .filter(|id| pseudo_name(air, *id).is_some())
-            .map(|id| size_of(&air.operand_type(id)))
-            .fold(result, usize::max)
-    };
-    air.ops(body).map(size_of_objects).max().unwrap_or(0)
+    air.ops(body)
+        .flat_map(|op| op.operands())
+        .filter(|id| pseudo_name(air, *id).is_some())
+        .map(|id| size_of(&air.operand_type(id)))
+        .max()
+        .unwrap_or(0)
 }
 
 // Finds the pointers to variables which are only ever used at a known offset

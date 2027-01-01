@@ -36,7 +36,7 @@ const MAX_SIZE: usize = 12;
 impl BlockEditor<'_> {
     // The test at the start of a loop, if the loop always ends there. Gives when to
     // leave it, and where for.
-    fn test(&self, each: &Loop) -> Option<(AirId, bool, AirId)> {
+    fn test(&self, each: &Loop) -> Option<(AirId, bool, LabelId)> {
         let ops = &self.contents[each.first];
         let Op::JumpIf { expr, when, label } = self.air.op(*ops.last()?)?
         else {
@@ -59,7 +59,7 @@ impl BlockEditor<'_> {
     // jump there.
     fn rotate(&mut self, each: &Loop) -> Option<()> {
         let (expr, when, exit) = self.test(each)?;
-        let first_label = self.label(each.first);
+        let first_label = self.label(each.first)?;
         let end = *each.ends.last()?;
         let jump = *self.contents[end].last()?;
         if !matches!(self.air.op(jump), Some(Op::Jump(_)))
@@ -91,15 +91,15 @@ impl BlockEditor<'_> {
 
         let ops = &mut self.contents[end];
         ops.pop();
-        ops.push(test_label);
+        ops.push(self.air.place_label(test_label));
         ops.extend(test);
         ops.extend([jump_back, leave]);
         Some(())
     }
 }
 
-pub fn run(stage: &mut AirStage) {
-    stage.air.update_functions(|air, _, body| {
+pub fn run(air: &mut AirArena) {
+    air.update_functions(|air, _, body| {
         let mut editor = BlockEditor::new(air, body);
         for each in &flow::find_loops(&editor.blocks) {
             editor.rotate(each);

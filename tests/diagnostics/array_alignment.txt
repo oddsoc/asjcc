@@ -1,0 +1,5 @@
+tests/diagnostics/array_alignment.c:5:8: error: the size of an array's elements has to be a multiple of their alignment
+ 3 │  three a[2];
+ 4 │  four *b[2];
+ 5 │  four c[2];
+   │         ^

@@ -21,6 +21,8 @@
  *  DEALINGS IN THE SOFTWARE.
  */
 
+mod jumps;
+
 use std::collections::HashSet;
 
 use crate::ast::*;
@@ -33,6 +35,8 @@ use crate::expr::*;
 use crate::symtab::*;
 use crate::types::{CONST, has_qualifier, is_callable_type, type_of};
 use crate::walk::Pass;
+
+pub use jumps::check_jumps;
 
 #[derive(Default)]
 pub struct Analyser {

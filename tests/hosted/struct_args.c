@@ -65,5 +65,9 @@ int main(void) {
     k.l = 0.5L;
     if (many(d, e, j, l, d, j, k, b) != -609.0) return 14;
     if (variadic(1, d, k, f, l, b, k) != -302.0) return 15;
+    aligned_big n = {{4, 5, 6}};
+    if (by_name(1, 2, 3, 4, 5, 6, 7, l) != 13) return 27;
+    if (by_name(1, 2, 3, 4, 5, 6, 7, n) != 22) return 28;
+    if (by_name_variadic(1, 2, 3, 4, 5, 6, 7, n, 8) != 23) return 29;
     return complex_numbers();
 }

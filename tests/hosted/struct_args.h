@@ -12,6 +12,8 @@ struct __attribute__((packed)) packed { char c; double d; };
 struct bytes { signed char v[11]; };
 struct aligned { long double l; };
 struct big { long v[3]; };
+/* Where this is passed doesn't depend on which of its names is used. */
+typedef struct big aligned_big __attribute__((aligned(16)));
 union either { double d; long l; };
 struct with_complex { float x; float _Complex z; };
 struct long_complex { long double _Complex z; };
@@ -34,6 +36,9 @@ struct long_complex long_complex(int n, struct long_complex a, int last);
 float _Complex narrow(int n, float _Complex a, int last);
 double _Complex normal(int n, double _Complex a, int last);
 long double _Complex wide(int n, long double _Complex a, int last);
+
+long by_name(int a, int b, int c, int d, int e, int f, int g, aligned_big h);
+long by_name_variadic(int n, ...);
 
 /* These use up the registers, so that some of the last are on the stack. */
 double many(struct mixed a, struct pointer b, struct bytes c, struct big d,
