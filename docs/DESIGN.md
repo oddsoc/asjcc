@@ -439,7 +439,7 @@ Some choices which aren't obvious:
 
 - Qualifiers on an array are kept on its elements, which is what C says they apply to.
 - Two structs are the same type only if they're the same definition. `Struct` holds a shared `StructType`, and two are equal if they're the same object in memory. The layout is filled in when the definition is complete, and everything that refers to the struct sees it. This is the one part of a type that does change, and it's what lets a struct have a pointer to itself.
-- An enum is the same as its integer type. The enum it came from is kept, but only so a debugger can be told about it. C says that they're compatible, so there's little to gain from keeping them apart.
+- An enum is the same as its integer type. The enum it came from is kept, but only so a debugger can be told about it. C says that they're compatible, so there's little to gain from keeping them apart. If a value doesn't fit in an `int`, the enum and all of its enumerators have the smallest type that holds every value, which is what C23 says. C17 doesn't allow it, so there's a warning, but system headers such as `<sys/epoll.h>` rely on it.
 - `long` and `long long` are different types, although they're the same size on every target, because C says so and `_Generic` can tell.
 - `_Atomic` is kept with the qualifiers, and is dropped along with them when a value is read. Unlike the others it makes a different type, so `_Atomic int *` can't be converted to `int *`, and it can need more alignment.
 

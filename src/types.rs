@@ -77,7 +77,7 @@ impl PartialEq for Type {
 #[derive(Debug)]
 pub struct EnumType {
     pub tag: Option<String>,
-    pub enumerators: Vec<(String, i32)>,
+    pub enumerators: Vec<(String, i128)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -439,13 +439,44 @@ pub fn int_type(is_signed: bool) -> TypeRef {
     arithmetic_type(TypeKind::Int, is_signed, INT_SIZE)
 }
 
-// An enum is unsigned unless any of its values are negative.
-pub fn enum_type(def: EnumType) -> TypeRef {
-    let has_negative = def.enumerators.iter().any(|(_, value)| *value < 0);
+// The smallest type an enumerator can have for some values, if there is one. An int
+// is used whenever it can be.
+pub fn enumerator_type(min: i128, max: i128) -> Option<TypeRef> {
+    [
+        int_type(true),
+        int_type(false),
+        long_type(true),
+        long_type(false),
+    ]
+    .into_iter()
+    .find(|ty| {
+        let bits = size_of(ty) * 8;
+        let (low, high) = if is_signed(ty) {
+            (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
+        } else {
+            (0, (1i128 << bits) - 1)
+        };
+        low <= min && max <= high
+    })
+}
 
+// The type of an enum, which is unsigned unless any of its values are negative.
+pub fn enum_range_type(enumerators: &[(String, i128)]) -> Option<TypeRef> {
+    let values = || enumerators.iter().map(|(_, value)| *value);
+    let min = values().min().unwrap_or(0);
+    let ty = enumerator_type(min, values().max().unwrap_or(0))?;
+    Some(if min < 0 {
+        ty
+    } else {
+        unsigned_type(size_of(&ty))
+    })
+}
+
+pub fn enum_type(def: EnumType) -> TypeRef {
+    let ty = enum_range_type(&def.enumerators).unwrap();
     Rc::new(Type {
         enum_def: Some(Rc::new(def)),
-        ..Type::clone(&int_type(has_negative))
+        ..Type::clone(&ty)
     })
 }
 

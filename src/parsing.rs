@@ -227,6 +227,16 @@ pub fn supports_attribute(name: &str) -> bool {
 
 const ASSIGNMENT_PRECEDENCE: i32 = 1;
 
+// An integer constant with a type which its value fits in.
+fn integer_constant(value: i128, ty: &TypeRef) -> AstKind {
+    match (size_of(ty), is_signed(ty)) {
+        (4, true) => AstKind::ConstInt(value as i32),
+        (4, false) => AstKind::ConstUnsignedInt(value as u32),
+        (_, true) => AstKind::ConstLong(value as i64),
+        (_, false) => AstKind::ConstUnsignedLong(value as u64),
+    }
+}
+
 // How tightly what comes after an expression binds, if it carries it on.
 fn precedence_of(tag: &Tag) -> Option<i32> {
     Some(match tag {
@@ -1834,9 +1844,11 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
     // Returns the name and value of each enumerator.
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
-    fn enumerator_list(&mut self) -> Result<Vec<(String, i32)>, Error> {
+    fn enumerator_list(&mut self) -> Result<Vec<(String, i128)>, Error> {
         let mut enumerators = Vec::new();
-        let mut value: i64 = 0;
+        let mut nodes = Vec::new();
+        let mut too_large = None;
+        let mut value: i128 = 0;
 
         expect!(self, Tag::LeftBrace);
 
@@ -1850,25 +1862,47 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             self.ignored_attributes()?;
 
             if accept!(self, Tag::Assign) {
-                value = self.constant(&token)?;
+                let expr = self.assignment_expr()?;
+                value = self.full_constant_value(expr, &token)?;
             }
 
-            let Ok(int_value) = i32::try_from(value) else {
+            if i32::try_from(value).is_err() {
+                too_large.get_or_insert(token);
+            }
+            enumerators.push((name.to_string(), value));
+
+            // Until the end of the list, each has a type which suits its value.
+            let Some(ty) = enumerator_type(value, value) else {
                 return Err(error_at(
                     token.loc,
-                    EnumeratorOutOfRange(name.to_string()),
+                    EnumeratorTooLarge(name.to_string()),
                 ));
             };
-
-            let node =
-                self.alloc_typed(AstKind::ConstInt(int_value), int_type(true));
+            let node = self.alloc_typed(integer_constant(value, &ty), ty);
             self.declare(token, SymKind::Enumerator, None, Some(node))?;
-
-            enumerators.push((name.to_string(), int_value));
+            nodes.push((node, value));
             value += 1;
 
             if !peek!(self, Tag::RightBrace) {
                 expect!(self, Tag::Comma);
+            }
+        }
+
+        // If they don't all fit in an int, they all have the type of the enum.
+        if let Some(token) = too_large {
+            let name = token.as_str(self.buf).to_string();
+            if self.standard < Standard::C23 {
+                self.warn_at(
+                    Some(token),
+                    SemanticError::EnumeratorOutOfRange(name.clone()),
+                );
+            }
+            let Some(ty) = enum_range_type(&enumerators) else {
+                return Err(error_at(token.loc, EnumeratorTooLarge(name)));
+            };
+            for (node, value) in nodes {
+                self.arena[node].kind = integer_constant(value, &ty);
+                self.arena[node].ty = ty.clone();
             }
         }
 
@@ -1913,6 +1947,15 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         expr: AstId,
         token: &Token,
     ) -> Result<i64, Error> {
+        let value = self.full_constant_value(expr, token)?;
+        Ok(value.min(i64::MAX as i128) as i64)
+    }
+
+    fn full_constant_value(
+        &mut self,
+        expr: AstId,
+        token: &Token,
+    ) -> Result<i128, Error> {
         let is_standard =
             eval_while_parsing(&mut self.arena, self.symtab, expr)?;
 
@@ -1922,7 +1965,7 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
             if !is_standard {
                 self.warn_not_standard(expr);
             }
-            return Ok(value.min(i64::MAX as i128) as i64);
+            return Ok(value);
         }
 
         Err(error_at(token.loc, SemanticError::NotAConstExpression))

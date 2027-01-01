@@ -1,0 +1,9 @@
+tests/diagnostics/wide_enumerators.c:2:23: warning: the value of 'HIGH' doesn't fit in an int, which it has to in C17
+ 1 │  /* C17 only allows values which fit in an int. */
+ 2 │  enum flags { LOW = 1, HIGH = 1u << 31, HIGHER };
+   │                        ~~~^
+tests/diagnostics/wide_enumerators.c:3:27: warning: the value of 'AFTER' doesn't fit in an int, which it has to in C17
+ 1 │  /* C17 only allows values which fit in an int. */
+ 2 │  enum flags { LOW = 1, HIGH = 1u << 31, HIGHER };
+ 3 │  enum { LAST = 0x7fffffff, AFTER };
+   │                            ~~~~^

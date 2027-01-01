@@ -226,8 +226,8 @@ errors! {
         MissingParameterType(name: String) =>
             "the parameter '{name}' hasn't been given a type",
         EmptyEnumeratorList => "an enum must have at least one enumerator",
-        EnumeratorOutOfRange(name: String) =>
-            "the value of '{name}' doesn't fit in an int",
+        EnumeratorTooLarge(name: String) =>
+            "there's no type for an enum with the value of '{name}'",
         UndefinedEnum(name: String) => "enum '{name}' hasn't been defined",
         EnumRedefinition(name: String) =>
             "tag '{name}' has already been declared",
@@ -378,6 +378,8 @@ errors! {
         StaticUsedInInline(name: String) =>
             "'{name}' is static, so can't be used in an inline function which \
              isn't",
+        EnumeratorOutOfRange(name: String) =>
+            "the value of '{name}' doesn't fit in an int, which it has to in C17",
         JumpPastVariableLength =>
             "this jumps past the declaration of something with a variable \
              length",

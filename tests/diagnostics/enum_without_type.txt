@@ -1,0 +1,4 @@
+tests/diagnostics/enum_without_type.c:2:20: error: there's no type for an enum with the value of 'LARGE'
+ 1 │  /* No integer type has both of these values. */
+ 2 │  enum { MINUS = -1, LARGE = 1ul << 63 };
+   │                     ~~~~^
