@@ -1,0 +1,5 @@
+tests/diagnostics/statement_expr_case.c:5:38: error: this jumps into the statements in an expression
+ 3 │      switch (n) {
+ 4 │      default:
+ 5 │          return __extension__ ({ case 1: n++; n; });
+   │                                       ^

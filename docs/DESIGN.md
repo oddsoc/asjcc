@@ -417,6 +417,12 @@ Missing braces are the awkward part. In `struct outer x = { a, 1 }`, `a` might b
 
 `aligned`, `noinline` and `packed` are supported. Most of the others only affect warnings or optimisation, so they're ignored. There's a list of those which would change what the program does, such as `section`, `cleanup` and `vector_size`, and using one is an error. Ignoring them would mean compiling a different program from the one that was written.
 
+### Statements in expressions
+
+`({ int x = f(); x * 2; })` is an extension which glibc uses for macros such as `CPU_SET`. It becomes a `StatementExpr`, which has a list of statements like a block does. If the last one is an expression, `value_of_body` finds it, and that gives the value. The statements share the function's scopes and labels, so `break`, `goto` and `return` can leave one. Jumping into one is an error, as the rest of the expression wouldn't have been worked out.
+
+There's a warning for these, other than after `__extension__` or when they're from a system header. glibc does put `__extension__` before them, but removes it for compilers that it doesn't know.
+
 ### C23
 
 `-std=c23` turns on the parts of C23 that asjcc has. Without it, new syntax such as an empty initialiser or a parameter without a name is reported as needing `-std=c23`, and parsing carries on as though it had been given. That's more use than a syntax error. The new keywords can't be dealt with like this, since a C17 program can use `bool` as a name of its own.
@@ -1664,7 +1670,7 @@ This copy of SQLite has already been preprocessed, so that stage has less to do 
 What the language support leaves out:
 
 - C23 is only partly done.
-- GNU extensions aren't supported, other than some attributes, names for the assembler and a few things which headers rely on. There's no inline assembly.
+- GNU extensions aren't supported, other than some attributes, statements in expressions, names for the assembler and a few things which headers rely on. There's no inline assembly.
 - Attributes such as `section` and `cleanup` are errors.
 
 What the generated code can't do:

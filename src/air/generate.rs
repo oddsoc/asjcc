@@ -1608,6 +1608,9 @@ impl<'a> AirGenerator<'a> {
                 self.emit_op(Op::VaArg { ty, list, dst });
                 dst
             }
+            AstKind::StatementExpr { body } => {
+                self.statement_expr(id, &ty, body)
+            }
             AstKind::LeadingZeros { size, expr } => {
                 let val = self.expr_and_convert(*expr);
                 self.leading_zeros(*size, val)
@@ -2035,6 +2038,33 @@ impl<'a> AirGenerator<'a> {
         let object = self.aligned_object(&ty, alignment);
         self.initialise_object(init, object);
         object
+    }
+
+    fn statement_expr(
+        &mut self,
+        id: AstId,
+        ty: &TypeRef,
+        body: &[AstId],
+    ) -> AirId {
+        let mut result = None;
+        for &stmt in body {
+            if Some(&stmt) == body.last()
+                && let Some(value) = self.ast.value_of_body(body)
+            {
+                self.emit_stmt_line(stmt);
+                result = Some(self.expr_and_convert(value));
+            } else {
+                self.stmt_or_decl(stmt);
+            }
+        }
+
+        // What it's from could be changed before this is used.
+        let result = match result {
+            Some(result) if !is_void_type(ty) => self.copy_of(ty, result),
+            _ => self.tmp_var(ty.clone()),
+        };
+        self.leave_arrays(id);
+        result
     }
 
     fn literal_name(id: AstId) -> String {

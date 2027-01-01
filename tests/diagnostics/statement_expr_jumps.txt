@@ -1,0 +1,5 @@
+tests/diagnostics/statement_expr_jumps.c:14:17: error: this jumps into the statements in an expression
+ 12 │  
+ 13 │  int jump_into(int n) {
+ 14 │      if (n) goto inside;
+    │                  ~~~~~^

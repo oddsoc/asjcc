@@ -1,0 +1,9 @@
+tests/diagnostics/statement_expr_outside.c:2:16: error: statements can only be in an expression inside a function
+ 1 │  /* There's nowhere for these to run. */
+ 2 │  int outside = ({ 1; });
+   │                 ^
+tests/diagnostics/statement_expr_outside.c:3:12: error: statements can only be in an expression inside a function
+ 1 │  /* There's nowhere for these to run. */
+ 2 │  int outside = ({ 1; });
+ 3 │  int array[({ 2; })];
+   │             ^

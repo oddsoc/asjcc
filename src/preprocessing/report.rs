@@ -25,7 +25,10 @@ use super::macros::unquote;
 use super::scanner::token_end;
 use super::source::{Context, Origin};
 use super::{Failure, Preprocessor};
-use crate::errors::{Error, Excerpt, MAX_ERRORS, Report, SourceLoc, print};
+use crate::errors::{
+    Error, ErrorClass, Excerpt, MAX_ERRORS, Report, SemanticError, SourceLoc,
+    print,
+};
 
 // How many lines are shown before the one with the error.
 const NR_LINES_BEFORE: usize = 2;
@@ -65,7 +68,19 @@ impl Preprocessor {
             let place = warning.loc.and_then(|loc| self.find_in_output(loc));
             place.is_none_or(|(origin, _)| {
                 let place = self.outside_system_macros(origin);
-                !self.sources.get(place.file).is_system.get()
+                let is_system = |origin: Origin| {
+                    self.sources.get(origin.file).is_system.get()
+                };
+                // Only the C library can do anything about this. Its headers say
+                // not to warn about it, but only to compilers that they know.
+                let is_library = is_system(origin)
+                    && matches!(
+                        warning.class,
+                        ErrorClass::Semantic(
+                            SemanticError::StatementsInExpression
+                        )
+                    );
+                !is_library && !is_system(place)
             })
         };
         let reports: Vec<_> = warnings

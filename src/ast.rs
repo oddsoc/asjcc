@@ -458,6 +458,10 @@ pub enum AstKind {
         size: usize,
         expr: AstId,
     },
+    // Some statements in an expression, which value_of_body finds the value of.
+    StatementExpr {
+        body: Vec<AstId>,
+    },
     // How many zeros are above the highest bit which is set.
     LeadingZeros {
         size: usize,
@@ -566,6 +570,15 @@ impl<'src> AstArena<'src> {
             qualifiers: 0,
         });
         id
+    }
+
+    // The expression which gives some statements in an expression their value. That's
+    // the last of them, if it's an expression.
+    pub fn value_of_body(&self, body: &[AstId]) -> Option<AstId> {
+        match self[*body.last()?].kind {
+            AstKind::ExprStmt { expr } => Some(expr),
+            _ => None,
+        }
     }
 
     pub fn type_spec_of_member(&self, member: AstId) -> AstId {

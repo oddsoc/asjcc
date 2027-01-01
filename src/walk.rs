@@ -131,7 +131,9 @@ impl AstArena<'_> {
             AstKind::CompoundLiteral {
                 type_spec, init, ..
             } => [self.variable_type(*type_spec), Some(*init), None, None],
-            AstKind::Block { body } => return body.get(index).copied(),
+            AstKind::Block { body } | AstKind::StatementExpr { body } => {
+                return body.get(index).copied();
+            }
             AstKind::Atomic { args, .. } => return args.get(index).copied(),
             AstKind::Call { expr, args } => {
                 return std::iter::once(expr).chain(args).nth(index).copied();

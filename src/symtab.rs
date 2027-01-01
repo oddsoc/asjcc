@@ -151,6 +151,8 @@ pub enum ScopeKind {
     File,
     Function,
     Block,
+    // The statements in an expression.
+    Expression,
     Loop,
     Switch,
 }
@@ -252,6 +254,13 @@ impl SymTab {
     pub fn upto(&self, id: ScopeId, kinds: &[ScopeKind]) -> Option<ScopeId> {
         self.enclosing(id)
             .find(|&id| kinds.contains(&self[id].kind))
+    }
+
+    // Whether any statements in an expression which have one scope in them have
+    // another one in them too.
+    pub fn is_in_same_expr(&self, id: ScopeId, other: ScopeId) -> bool {
+        self.upto(id, &[ScopeKind::Expression])
+            .is_none_or(|expr| self.enclosing(other).any(|scope| scope == expr))
     }
 
     pub fn add_label(

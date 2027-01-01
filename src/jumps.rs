@@ -113,24 +113,34 @@ impl Jumps {
                 }
             }
             AstKind::If {
-                then, otherwise, ..
+                cond,
+                then,
+                otherwise,
             } => {
+                self.stmt(arena, cond)?;
                 self.stmt(arena, then)?;
                 if let Some(otherwise) = otherwise {
                     self.stmt(arena, otherwise)?;
                 }
             }
-            AstKind::While { body, .. } | AstKind::DoWhile { body, .. } => {
+            AstKind::While { cond, body } | AstKind::DoWhile { cond, body } => {
+                self.stmt(arena, cond)?;
                 self.loop_body(arena, body)?;
             }
-            AstKind::For { init, body, .. } => {
-                if let Some(init) = init {
-                    self.stmt(arena, init)?;
+            AstKind::For {
+                init,
+                cond,
+                post,
+                body,
+            } => {
+                for part in [init, cond, post].into_iter().flatten() {
+                    self.stmt(arena, part)?;
                 }
                 self.loop_body(arena, body)?;
                 self.close(arena, id, nr_before);
             }
-            AstKind::Switch { body, .. } => {
+            AstKind::Switch { cond, body, .. } => {
+                self.stmt(arena, cond)?;
                 self.breaks.push(nr_before);
                 self.switches.push(nr_before);
                 self.stmt(arena, body)?;
@@ -160,7 +170,17 @@ impl Jumps {
                 let nr_kept = *self.continues.last().unwrap();
                 leave(arena, id, &self.in_scope[nr_kept..]);
             }
-            _ => {}
+            // Anything else can have an expression in it with its own statements.
+            kind => {
+                let mut index = 0;
+                while let Some(child) = arena.child(id, index) {
+                    self.stmt(arena, child)?;
+                    index += 1;
+                }
+                if let AstKind::StatementExpr { .. } = kind {
+                    self.close(arena, id, nr_before);
+                }
+            }
         }
         Ok(())
     }

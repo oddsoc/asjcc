@@ -1486,6 +1486,17 @@ fn converted_type(ty: &TypeRef) -> TypeRef {
     }
 }
 
+// Uses the address of an array or a function in place of it. This isn't inlined, so
+// that deeply nested expressions need less of the stack.
+#[inline(never)]
+fn replace_with_address(arena: &mut AstArena, id: AstId, ty: &TypeRef) {
+    let expr = arena.alloc_clone(id);
+    let scope = arena[id].scope;
+    let address =
+        arena.alloc(AstKind::AddrOf { expr }, Some(ty.clone()), scope);
+    arena.replace(id, address);
+}
+
 #[derive(Default)]
 pub struct TypeAnnotator {
     decls: HashSet<String>,
@@ -2083,6 +2094,10 @@ impl TypeAnnotator {
                 unqualified_type(&ty)
             }
 
+            AstKind::StatementExpr { body } => {
+                self.statement_expr(arena, symtab, body)?
+            }
+
             AstKind::LeadingZeros { size, expr } => {
                 let ty = self.value(arena, symtab, *expr)?;
                 expect_integer(arena, id, &ty)?;
@@ -2513,6 +2528,24 @@ impl TypeAnnotator {
         Ok(ty)
     }
 
+    fn statement_expr(
+        &mut self,
+        arena: &mut AstArena,
+        symtab: &SymTab,
+        body: &[AstId],
+    ) -> Result<TypeRef, Error> {
+        // While parsing, only the type of the value is needed.
+        if self.to_undo.is_none() {
+            for &stmt in body {
+                self.annotate(arena, symtab, stmt)?;
+            }
+        }
+        Ok(match arena.value_of_body(body) {
+            Some(value) => unqualified_type(&self.value(arena, symtab, value)?),
+            None => void_type(),
+        })
+    }
+
     fn atomic(
         &mut self,
         arena: &mut AstArena,
@@ -2728,11 +2761,7 @@ impl TypeAnnotator {
         let value_ty = converted_type(&ty);
 
         if is_array_type(&ty) || is_function_type(&ty) {
-            let expr = arena.alloc_clone(id);
-            let address = AstKind::AddrOf { expr };
-            let scope = arena[id].scope;
-            let address = arena.alloc(address, Some(value_ty.clone()), scope);
-            arena.replace(id, address);
+            replace_with_address(arena, id, &value_ty);
         }
         Ok(value_ty)
     }

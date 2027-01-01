@@ -255,6 +255,8 @@ errors! {
             "only something with linkage can have another name in the assembly",
         DifferentAssemblyName =>
             "this was given another name in the assembly before",
+        StatementsOutsideFunction =>
+            "statements can only be in an expression inside a function",
     }
 }
 
@@ -384,6 +386,10 @@ errors! {
              isn't",
         EnumeratorOutOfRange(name: String) =>
             "the value of '{name}' doesn't fit in an int, which it has to in C17",
+        StatementsInExpression =>
+            "standard C doesn't allow statements in an expression",
+        JumpIntoExpression =>
+            "this jumps into the statements in an expression",
         JumpPastVariableLength =>
             "this jumps past the declaration of something with a variable \
              length",

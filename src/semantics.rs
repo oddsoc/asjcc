@@ -64,6 +64,7 @@ impl Analyser {
         | AstKind::PreStep { .. }
         | AstKind::PostStep { .. }
         | AstKind::Comma { .. }
+        | AstKind::StatementExpr { .. }
         | AstKind::Call { .. } = arena[id].kind
         {
             return true;
@@ -191,10 +192,16 @@ impl Pass for Analyser {
             }
             AstKind::GoTo { label } => {
                 let name = arena.token_str(label);
-                if symtab.get_label(scope, name).is_some() {
-                    return Ok(());
+                match symtab.get_label(scope, name) {
+                    Some(label)
+                        if symtab
+                            .is_in_same_expr(arena[label].scope, scope) =>
+                    {
+                        return Ok(());
+                    }
+                    Some(_) => SemanticError::JumpIntoExpression,
+                    None => SemanticError::LabelNotFound(name.to_string()),
                 }
-                SemanticError::LabelNotFound(name.to_string())
             }
             AstKind::Variable {
                 init: Some(init), ..

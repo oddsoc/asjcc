@@ -3680,6 +3680,8 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
     fn factor(&mut self) -> Result<AstId, Error> {
+        let has_extension = self.state.tokens[0]
+            .is_some_and(|token| token.tag == Tag::Extension);
         let expr = if let Some(number) = self.number()? {
             number
         } else if peek!(self, Tag::ConstString(_)) {
@@ -3720,7 +3722,9 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         } else if accept!(self, Tag::AlignOf) {
             return self.align_of();
         } else if accept!(self, Tag::LeftParen) {
-            if self.is_declspec() {
+            if peek!(self, Tag::LeftBrace) {
+                self.statement_expr(has_extension)?
+            } else if self.is_declspec() {
                 let (type_spec, specs) = self.literal_type_name()?;
                 expect!(self, Tag::RightParen);
 
@@ -3766,6 +3770,34 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
         };
 
         self.postfix(expr)
+    }
+
+    // The rest of a ({ }), which has the value of its last statement if that's an
+    // expression. Headers put __extension__ before one to avoid a warning.
+    fn statement_expr(&mut self, has_extension: bool) -> Result<AstId, Error> {
+        let brace = self.state.tokens[1];
+        let scope = self.state.scope;
+        if self.symtab.upto(scope, &[ScopeKind::Function]).is_none() {
+            return Err(Self::error_at_token(brace, StatementsOutsideFunction));
+        }
+        if !has_extension {
+            self.warn_at(brace, SemanticError::StatementsInExpression);
+        }
+
+        // A case in here can't be for a switch which is outside.
+        self.state.cases.push(vec![]);
+        self.open_scope(ScopeKind::Expression);
+        let body = self.block_items()?;
+        let cases = self.state.cases.pop().unwrap();
+        if let Some(&case) = cases.first() {
+            let error = SemanticError::JumpIntoExpression;
+            return Err(self.arena.node_error(case, error.into()));
+        }
+
+        let expr = self.alloc(AstKind::StatementExpr { body });
+        self.close_scope();
+        expect!(self, Tag::RightParen);
+        Ok(expr)
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]

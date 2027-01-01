@@ -1,0 +1,5 @@
+tests/diagnostics/statement_exprs.c:3:13: warning: standard C doesn't allow statements in an expression
+ 1 │  /* Statements in expressions are an extension. */
+ 2 │  int warned(int n) {
+ 3 │      return ({ n++; n; });
+   │              ^
