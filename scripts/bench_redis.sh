@@ -182,6 +182,8 @@ measure() {
     case $name in get | zrange | lrange) clients=20 ;; esac
     # It always sends this many at once, even if that's too many.
     [ "$requests" -lt $pipeline ] && pipeline=1
+    # If it sends more than it was asked to, it sometimes says that it was cut off.
+    requests=$((requests / pipeline * pipeline))
     before=$(processor_time)
     $DIR/redis-benchmark -s $SOCKET -q -c $clients -P $pipeline -r 100000 --seed 1 \
         -n "$requests" "$@" >$DIR/redis-benchmark.log 2>&1 \
