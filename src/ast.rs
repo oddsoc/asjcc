@@ -456,6 +456,11 @@ pub enum AstKind {
         size: usize,
         expr: AstId,
     },
+    // How many zeros are above the highest bit which is set.
+    LeadingZeros {
+        size: usize,
+        expr: AstId,
+    },
     // One of the builtin functions which are atomic.
     Atomic {
         function: AtomicFn,

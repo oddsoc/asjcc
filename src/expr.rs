@@ -353,6 +353,14 @@ fn fold_value(arena: &AstArena, id: AstId) -> Option<Value> {
             let unused_bits = 64 - size * 8;
             Some(Value::Unsigned(bits.swap_bytes() >> unused_bits))
         }
+        // There's no answer for zero.
+        AstKind::LeadingZeros { size, expr } => {
+            let bits = Value::of(arena, *expr)?.bits()?;
+            let unused_bits = 64 - *size as u32 * 8;
+            (bits != 0).then(|| {
+                Value::Signed((bits.leading_zeros() - unused_bits) as i64)
+            })
+        }
         AstKind::Plus { expr } | AstKind::Cast { expr, .. } => {
             Value::of(arena, *expr)
         }
@@ -820,6 +828,7 @@ fn is_int_const_expr(arena: &AstArena, id: AstId) -> bool {
         | AstKind::Negate { expr }
         | AstKind::Complement { expr }
         | AstKind::SwapBytes { expr, .. }
+        | AstKind::LeadingZeros { expr, .. }
         | AstKind::Not { expr } => is_const(expr),
         AstKind::Cast { expr, .. } => {
             is_const(expr)

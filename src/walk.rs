@@ -155,6 +155,7 @@ impl AstArena<'_> {
             | AstKind::Deref { expr }
             | AstKind::Alloca { size: expr }
             | AstKind::SwapBytes { expr, .. }
+            | AstKind::LeadingZeros { expr, .. }
             | AstKind::Member { expr, .. } => [Some(*expr), None, None, None],
             AstKind::While {
                 cond: left,

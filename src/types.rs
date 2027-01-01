@@ -2049,6 +2049,13 @@ impl TypeAnnotator {
                 unqualified_type(&ty)
             }
 
+            AstKind::LeadingZeros { size, expr } => {
+                let ty = self.value(arena, symtab, *expr)?;
+                expect_integer(arena, id, &ty)?;
+                cast_to(arena, *expr, &unsigned_type(*size));
+                int_type(true)
+            }
+
             AstKind::Atomic { function, args } => {
                 self.atomic(arena, symtab, *function, args)?
             }

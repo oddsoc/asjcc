@@ -3753,6 +3753,10 @@ impl<'buf, 'sym> Parser<'buf, 'sym> {
                 let expr = self.assignment_expr()?;
                 AstKind::SwapBytes { size, expr }
             }
+            BuiltinFn::LeadingZeros(_, size) => {
+                let expr = self.assignment_expr()?;
+                AstKind::LeadingZeros { size, expr }
+            }
             BuiltinFn::Atomic(function) => self.atomic_builtin(function)?,
             BuiltinFn::Capability(function) => {
                 let value = self.assignment_expr()?;

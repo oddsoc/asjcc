@@ -584,6 +584,34 @@ impl<'a> AirGenerator<'a> {
         self.cast(work_ty, ty, val)
     }
 
+    // Counts the zeros at the top of an unsigned value, by setting every bit below
+    // the highest one and then counting those which still aren't set.
+    fn leading_zeros(&mut self, size: usize, mut val: AirId) -> AirId {
+        let ty = &unsigned_type(size);
+        let all = u64::MAX >> (64 - size * 8);
+        let mut width = 1;
+        while width < size * 8 {
+            let low = self.shift_by(BinaryOp::RightShift, ty, val, width);
+            val = self.binary(BinaryOp::Or, ty, val, low);
+            width *= 2;
+        }
+        val = self.unary(UnaryOp::Complement, ty, val);
+
+        // Adds up the bits in each pair, then in each four, and then in each byte.
+        for width in [1, 2, 4] {
+            let mask = all / ((1 << width) + 1);
+            let high = self.shift_by(BinaryOp::RightShift, ty, val, width);
+            let high = self.mask(ty, high, mask);
+            let low = self.mask(ty, val, mask);
+            val = self.binary(BinaryOp::Add, ty, high, low);
+        }
+        // The top byte of this is the sum of all of them.
+        let ones = self.integer(ty, all / 255);
+        val = self.binary(BinaryOp::Multiply, ty, val, ones);
+        val = self.shift_by(BinaryOp::RightShift, ty, val, size * 8 - 8);
+        self.cast(ty, &int_type(true), val)
+    }
+
     // Gets some of the bits of an unsigned value, as the value of a bit-field.
     fn extract_bits(
         &mut self,
@@ -1572,6 +1600,10 @@ impl<'a> AirGenerator<'a> {
                 let dst = self.tmp_var(ty.clone());
                 self.emit_op(Op::VaArg { ty, list, dst });
                 dst
+            }
+            AstKind::LeadingZeros { size, expr } => {
+                let val = self.expr_and_convert(*expr);
+                self.leading_zeros(*size, val)
             }
             AstKind::Atomic { function, args } => {
                 self.atomic_builtin(&ty, *function, args)

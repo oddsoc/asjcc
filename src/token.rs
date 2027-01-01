@@ -42,6 +42,9 @@ pub enum BuiltinFn {
     Alloca,
     // Reverses the bytes of an integer which has this many.
     SwapBytes(usize),
+    // Counts the zeros above the highest bit which is set in an integer of this
+    // many bytes.
+    LeadingZeros(&'static str, usize),
     Atomic(AtomicFn),
     Capability(CapabilityFn),
 }
@@ -196,6 +199,7 @@ impl std::fmt::Display for BuiltinFn {
             BuiltinFn::SwapBytes(2) => "__builtin_bswap16",
             BuiltinFn::SwapBytes(4) => "__builtin_bswap32",
             BuiltinFn::SwapBytes(_) => "__builtin_bswap64",
+            BuiltinFn::LeadingZeros(name, _) => name,
             BuiltinFn::Atomic(function) => function.name(),
             BuiltinFn::Capability(function) => function.name(),
         };
